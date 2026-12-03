@@ -41,22 +41,16 @@ type Resolution struct {
 // (account/target/directory mapping) with the root's S3 backend auth
 // (ExtractBackendAuth), mirroring exactly what `kest swoop` applies so
 // `kestci` and `kest swoop list` resolve identically.
-// A root bound under `roots:` falls back to its target's account in place of environment.
+// A root bound under `roots:` uses its target in place of environment.
 func EffectiveProfiles(cfg *config.Config, root Root, environment string) Resolution {
 	bound := cfg.RootTarget(root.Path)
 	var kube resolve.Kube
-	boundAccount := ""
 	if bound != "" {
-		t := cfg.Targets[bound]
-		kube = resolve.KubeForTarget(cfg, t)
-		boundAccount = resolve.AccountForTarget(t, kube)
-		environment = ""
+		kube = resolve.KubeForTarget(cfg, cfg.Targets[bound])
+		environment = bound
 	}
 
 	provider := resolve.AWSProfileForRoot(cfg, root.Dir, root.AccountID, environment)
-	if provider == "" && boundAccount != "" {
-		provider = cfg.ResolveAccountProfile(boundAccount)
-	}
 
 	auth := ExtractBackendAuth(root.AbsPath)
 	backend := ""
@@ -77,9 +71,6 @@ func EffectiveProfiles(cfg *config.Config, root Root, environment string) Resolu
 	}
 
 	accountID := resolve.AccountIDForRoot(cfg, root.Dir, root.AccountID, environment)
-	if accountID == "" {
-		accountID = boundAccount
-	}
 	if accountID == "" {
 		accountID = auth.AccountID
 	}

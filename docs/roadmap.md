@@ -69,7 +69,7 @@ Guardrail: the fleet layer reads and reports by default. Any fleet-wide apply st
 - A caller-exported `KUBE_CTX` / `KUBE_CONFIG_PATH(S)` that differs is an error, not overridden.
 - Set under kestci too, matching `--kube-context` on `kestci deploy`; an unmapped cluster name is used as the context, so CI needs no global config.
 - The saved-plan sidecar records the `KUBE_*` env terraform actually ran with (kest's or the caller's), so `apply --plan` refuses if any of it changed.
-- A bound target's AWS account resolves without a `kubernetes.contexts` entry, as deploys do. `-e` on an unbound root still goes through `config.ResolveTarget`, which needs one; aligning the two is open.
+- A target's AWS account resolves without a `kubernetes.contexts` entry, as deploys do, both for a bound root and for the `-e` fallback (`resolve.AccountForTarget`). `exec` and `profile` still use `config.ResolveTarget`, which errors on an unmapped cluster since they switch to that context.
 
 Open:
 - `kest config init` could scaffold `roots:` for `live/<env>` layouts, where the env dir already names a target.

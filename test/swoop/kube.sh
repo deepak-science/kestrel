@@ -78,7 +78,6 @@ cat >"$XDG_CONFIG_HOME/kest/config.yaml" <<'EOF'
 kubernetes:
   contexts:
     my-cluster: admin@my-cluster
-    eks-prod: admin@eks-prod
 aws:
   accounts:
     "111122223333":
@@ -158,7 +157,7 @@ echo "▶ kest swoop: unbound roots"
 
 out=$(run "$KEST" -e prod swoop plan network)
 assert_contains "-e never sets a kube context" "KUBE_CTX=<unset> KUBE_CONFIG_PATH=<unset> KUBE_CONFIG_PATHS=<unset>" "$out"
-assert_contains "unbound root still uses -e for AWS" "AWS_PROFILE=prod-admin" "$out"
+assert_contains "unbound root uses -e for AWS, though its cluster is unmapped" "AWS_PROFILE=prod-admin" "$out"
 assert_not_contains "no kube line in the context block" "kube:" "$out"
 out=$(KUBE_CTX=eks-prod run "$KEST" swoop plan network)
 assert_contains "caller's KUBE_CTX passes through on an unbound root" "KUBE_CTX=eks-prod " "$out"

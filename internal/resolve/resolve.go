@@ -32,13 +32,20 @@ func AWSProfileForRoot(cfg *config.Config, rootDir string, rootAccountID string,
 	}
 
 	// 3. Active target fallback.
-	if activeTarget != "" {
-		if resolved, err := cfg.ResolveTarget(activeTarget); err == nil && resolved.AwsProfile != "" {
-			return resolved.AwsProfile
-		}
+	if acct := targetAccountID(cfg, activeTarget); acct != "" {
+		return cfg.ResolveAccountProfile(acct)
 	}
 
 	return ""
+}
+
+// targetAccountID is AccountForTarget for a target by name; empty for an unknown target.
+func targetAccountID(cfg *config.Config, name string) string {
+	t, ok := cfg.Targets[name]
+	if name == "" || !ok {
+		return ""
+	}
+	return AccountForTarget(t, KubeForTarget(cfg, t))
 }
 
 // Kube is the cluster access a target resolves to.
@@ -64,7 +71,7 @@ func KubeForTarget(cfg *config.Config, target config.TargetConfig) Kube {
 }
 
 // AccountForTarget returns a target's AWS account: its aws_account, else the account in an EKS ARN kube context.
-// It needs no contexts mapping, unlike cfg.ResolveTarget.
+// It needs no contexts mapping, unlike cfg.ResolveTarget, so an unmapped cluster doesn't silently drop the account.
 func AccountForTarget(target config.TargetConfig, kube Kube) string {
 	if target.AWSAccount != "" {
 		return target.AWSAccount
@@ -88,11 +95,5 @@ func AccountIDForRoot(cfg *config.Config, rootDir string, rootAccountID string, 
 		return rootAccountID
 	}
 
-	if activeTarget != "" {
-		if resolved, err := cfg.ResolveTarget(activeTarget); err == nil && resolved.AccountID != "" {
-			return resolved.AccountID
-		}
-	}
-
-	return ""
+	return targetAccountID(cfg, activeTarget)
 }
