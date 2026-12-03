@@ -88,19 +88,10 @@ func Resolve(cfg *config.Config, targetName string) (Resolution, error) {
 
 	kube := resolve.KubeForTarget(cfg, t)
 	res := Resolution{KubeContext: kube.Context, Kubeconfig: kube.Kubeconfig}
-
-	// AWS profile: explicit account wins, else extract from an EKS ARN context.
-	switch {
-	case t.AWSAccount != "":
-		res.AccountID = t.AWSAccount
-		res.AwsProfile = cfg.ResolveAccountProfile(t.AWSAccount)
-	case res.KubeContext != "":
-		if acct := config.ExtractAccountIDFromARN(res.KubeContext); acct != "" {
-			res.AccountID = acct
-			res.AwsProfile = cfg.ResolveAccountProfile(acct)
-		}
+	if acct := resolve.AccountForTarget(t, kube); acct != "" {
+		res.AccountID = acct
+		res.AwsProfile = cfg.ResolveAccountProfile(acct)
 	}
-
 	return res, nil
 }
 

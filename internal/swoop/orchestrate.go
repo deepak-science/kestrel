@@ -41,16 +41,22 @@ type Resolution struct {
 // (account/target/directory mapping) with the root's S3 backend auth
 // (ExtractBackendAuth), mirroring exactly what `kest swoop` applies so
 // `kestci` and `kest swoop list` resolve identically.
-// A root bound under `roots:` uses its target in place of environment.
+// A root bound under `roots:` falls back to its target's account in place of environment.
 func EffectiveProfiles(cfg *config.Config, root Root, environment string) Resolution {
 	bound := cfg.RootTarget(root.Path)
 	var kube resolve.Kube
+	boundAccount := ""
 	if bound != "" {
-		kube = resolve.KubeForTarget(cfg, cfg.Targets[bound])
-		environment = bound
+		t := cfg.Targets[bound]
+		kube = resolve.KubeForTarget(cfg, t)
+		boundAccount = resolve.AccountForTarget(t, kube)
+		environment = ""
 	}
 
 	provider := resolve.AWSProfileForRoot(cfg, root.Dir, root.AccountID, environment)
+	if provider == "" && boundAccount != "" {
+		provider = cfg.ResolveAccountProfile(boundAccount)
+	}
 
 	auth := ExtractBackendAuth(root.AbsPath)
 	backend := ""
@@ -71,6 +77,9 @@ func EffectiveProfiles(cfg *config.Config, root Root, environment string) Resolu
 	}
 
 	accountID := resolve.AccountIDForRoot(cfg, root.Dir, root.AccountID, environment)
+	if accountID == "" {
+		accountID = boundAccount
+	}
 	if accountID == "" {
 		accountID = auth.AccountID
 	}
@@ -118,6 +127,7 @@ func Execute(cfg *config.Config, root Root, baseDir, action string, res Resoluti
 	if err != nil {
 		return nil, err
 	}
+	kubeEnv := kubeEnvSeen(env, os.LookupEnv)
 
 	if pol.PrintContext {
 		printContext(pol.out(), root, res, pol)
@@ -139,7 +149,7 @@ func Execute(cfg *config.Config, root Root, baseDir, action string, res Resoluti
 		}
 		args = append(args, "-out="+PlanPath(root))
 	case applyPlan:
-		meta, err := CheckPlan(root, res)
+		meta, err := CheckPlan(root, res, kubeEnv)
 		if err != nil {
 			return nil, err
 		}
@@ -161,7 +171,7 @@ func Execute(cfg *config.Config, root Root, baseDir, action string, res Resoluti
 		result.Changes = true
 	}
 	if err == nil && savePlan {
-		err = finishSavedPlan(command, root, env, res, pol)
+		err = finishSavedPlan(command, root, env, res, kubeEnv, pol)
 	}
 	if err == nil && applyPlan {
 		// Terraform won't reapply a used plan; removing it keeps `--plan` from pointing at one.
@@ -171,8 +181,8 @@ func Execute(cfg *config.Config, root Root, baseDir, action string, res Resoluti
 	return result, err
 }
 
-func finishSavedPlan(command string, root Root, env map[string]string, res Resolution, pol Policy) error {
-	if err := writePlanMeta(root, res); err != nil {
+func finishSavedPlan(command string, root Root, env map[string]string, res Resolution, kubeEnv map[string]string, pol Policy) error {
+	if err := writePlanMeta(root, res, kubeEnv); err != nil {
 		return err
 	}
 	if !pol.Summary {

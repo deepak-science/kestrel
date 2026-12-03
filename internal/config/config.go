@@ -571,14 +571,19 @@ func (c *Config) ResolveClusterContext(cluster string) string {
 
 // validateRoots requires every `roots:` entry to name a target defined in the same file.
 func (c *Config) validateRoots() error {
+	seen := map[string]string{}
 	for _, p := range sortedKeys(c.Roots) {
 		r := c.Roots[p]
+		norm := strings.Trim(filepath.ToSlash(p), "/")
 		switch {
-		case strings.Trim(p, "/") == "":
+		case norm == "":
 			return fmt.Errorf("roots: an entry has an empty path")
+		case seen[norm] != "":
+			return fmt.Errorf("roots: %q and %q name the same path", seen[norm], p)
 		case r.Target == "":
 			return fmt.Errorf("roots.%s: target is required", p)
 		}
+		seen[norm] = p
 		if _, ok := c.Targets[r.Target]; !ok {
 			return fmt.Errorf("roots.%s: target %q is not defined under targets", p, r.Target)
 		}
@@ -595,7 +600,7 @@ func (c *Config) RootTarget(rootPath string) string {
 	rootPath = strings.Trim(filepath.ToSlash(rootPath), "/")
 	best, target := -1, ""
 	for k, r := range c.Roots {
-		key := strings.Trim(k, "/")
+		key := strings.Trim(filepath.ToSlash(k), "/")
 		if (rootPath == key || strings.HasPrefix(rootPath, key+"/")) && len(key) > best {
 			best, target = len(key), r.Target
 		}

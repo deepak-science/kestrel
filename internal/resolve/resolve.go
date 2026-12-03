@@ -63,6 +63,15 @@ func KubeForTarget(cfg *config.Config, target config.TargetConfig) Kube {
 	return k
 }
 
+// AccountForTarget returns a target's AWS account: its aws_account, else the account in an EKS ARN kube context.
+// It needs no contexts mapping, unlike cfg.ResolveTarget.
+func AccountForTarget(target config.TargetConfig, kube Kube) string {
+	if target.AWSAccount != "" {
+		return target.AWSAccount
+	}
+	return config.ExtractAccountIDFromARN(kube.Context)
+}
+
 // AccountIDForRoot returns the raw AWS account ID for a terraform root,
 // using the same priority as AWSProfileForRoot but returning the account ID
 // instead of the profile name.

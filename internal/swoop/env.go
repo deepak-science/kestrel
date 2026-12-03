@@ -59,11 +59,33 @@ func buildEnv(res Resolution, ambient bool, lookup func(string) (string, bool)) 
 			return env, nil
 		}
 	}
+	// terraform runs in the root's directory, so a relative $KUBECONFIG entry must be resolved here.
 	paths := kubeconfig.ConfigPaths()
+	for i, p := range paths {
+		if abs, err := filepath.Abs(p); err == nil {
+			paths[i] = abs
+		}
+	}
 	if len(paths) == 1 {
 		env[envKubeConfigPath] = paths[0]
 	} else {
 		env[envKubeConfigPaths] = strings.Join(paths, string(filepath.ListSeparator))
 	}
 	return env, nil
+}
+
+// kubeEnvSeen is the KUBE_* settings terraform receives: kest's own, else the caller's.
+func kubeEnvSeen(env map[string]string, lookup func(string) (string, bool)) map[string]string {
+	seen := map[string]string{}
+	for _, name := range []string{envKubeCtx, envKubeConfigPath, envKubeConfigPaths} {
+		if v := env[name]; v != "" {
+			seen[name] = v
+		} else if v, ok := lookup(name); ok && v != "" {
+			seen[name] = v
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	return seen
 }

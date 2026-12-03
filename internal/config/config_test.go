@@ -884,3 +884,14 @@ roots:
 		t.Fatalf("Load() error = %v, want unknown-target rejection", err)
 	}
 }
+
+func TestRoots_DuplicateNormalizedPathRejected(t *testing.T) {
+	cfg := &Config{
+		Targets: map[string]TargetConfig{"dev": {}, "prod": {}},
+		Roots:   map[string]RootConfig{"k8s": {Target: "dev"}, "k8s/": {Target: "prod"}},
+	}
+	err := cfg.validateRoots()
+	if err == nil || !strings.Contains(err.Error(), `"k8s" and "k8s/" name the same path`) {
+		t.Fatalf("validateRoots() = %v, want duplicate-path rejection", err)
+	}
+}

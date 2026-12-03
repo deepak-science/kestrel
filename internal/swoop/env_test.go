@@ -99,3 +99,28 @@ func TestEffectiveProfiles_Bound(t *testing.T) {
 		t.Errorf("unbound root picked up kube from -e: %+v", res)
 	}
 }
+
+func TestBuildEnv_RelativeKubeconfigMadeAbsolute(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("KUBECONFIG", "kubeconfig")
+	env, err := buildEnv(Resolution{Target: "dev", Kube: resolve.Kube{Context: "my-cluster"}}, false, lookupFrom(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(dir, "kubeconfig"); env[envKubeConfigPath] != want {
+		t.Errorf("KUBE_CONFIG_PATH = %q, want %q (terraform runs from the root dir)", env[envKubeConfigPath], want)
+	}
+}
+
+// A bound target's account must resolve without a kubernetes.contexts entry, as deploys do.
+func TestEffectiveProfiles_BoundUnmappedCluster(t *testing.T) {
+	cfg := cfgWithAccount("111122223333", "dev-admin")
+	cfg.Targets = map[string]config.TargetConfig{"dev": {Cluster: "eks-dev", AWSAccount: "111122223333"}}
+	cfg.Roots = map[string]config.RootConfig{"k8s": {Target: "dev"}}
+
+	res := EffectiveProfiles(cfg, writeRoot(t, "k8s", "terraform {}\n"), "")
+	if res.Kube.Context != "eks-dev" || res.Effective != "dev-admin" || res.AccountID != "111122223333" {
+		t.Errorf("got context %q, profile %q, account %q; want eks-dev, dev-admin, 111122223333", res.Kube.Context, res.Effective, res.AccountID)
+	}
+}

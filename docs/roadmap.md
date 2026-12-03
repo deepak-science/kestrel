@@ -68,7 +68,8 @@ Guardrail: the fleet layer reads and reports by default. Any fleet-wide apply st
 - Only a binding sets the kube context, never `-e`, so a batch or `--changed` run can't put every root on one cluster.
 - A caller-exported `KUBE_CTX` / `KUBE_CONFIG_PATH(S)` that differs is an error, not overridden.
 - Set under kestci too, matching `--kube-context` on `kestci deploy`; an unmapped cluster name is used as the context, so CI needs no global config.
-- The saved-plan sidecar records the kube context and kubeconfig.
+- The saved-plan sidecar records the `KUBE_*` env terraform actually ran with (kest's or the caller's), so `apply --plan` refuses if any of it changed.
+- A bound target's AWS account resolves without a `kubernetes.contexts` entry, as deploys do. `-e` on an unbound root still goes through `config.ResolveTarget`, which needs one; aligning the two is open.
 
 Open:
 - `kest config init` could scaffold `roots:` for `live/<env>` layouts, where the env dir already names a target.
