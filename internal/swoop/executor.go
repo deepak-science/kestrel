@@ -40,21 +40,14 @@ type TFVersionCheck struct {
 	VersionManagerAvailable bool
 }
 
-// RunTerraform executes the given terraform-compatible command with the given
-// args in the root's directory. Output is streamed to stdout/stderr. The
-// awsProfile is injected as AWS_PROFILE if non-empty. Plan output is also
-// captured so the summary line can be parsed.
-func RunTerraform(command string, root Root, awsProfile string, args ...string) (*ExecResult, error) {
-	return runTerraform(command, root, awsProfile, false, args...)
-}
-
-// runTerraform is RunTerraform with an option to keep plan stdout off the terminal.
-func runTerraform(command string, root Root, awsProfile string, quiet bool, args ...string) (*ExecResult, error) {
+// runTerraform runs command in the root's directory with env added, streaming output.
+// Plan stdout is also captured for the summary line; quiet keeps it off the terminal.
+func runTerraform(command string, root Root, env map[string]string, quiet bool, args ...string) (*ExecResult, error) {
 	isPlan := len(args) > 0 && args[0] == "plan"
 
 	res, err := runner.RunWithOpts(command, args, runner.Options{
 		Dir:           root.AbsPath,
-		Env:           profileEnv(awsProfile),
+		Env:           env,
 		CaptureStdout: isPlan,
 		Silent:        isPlan && quiet,
 	})
@@ -66,18 +59,11 @@ func runTerraform(command string, root Root, awsProfile string, quiet bool, args
 	return out, err
 }
 
-func profileEnv(awsProfile string) map[string]string {
-	if awsProfile == "" {
-		return nil
-	}
-	return map[string]string{"AWS_PROFILE": awsProfile}
-}
-
 // ShowPlanSummary renders the root's saved planfile via `show -json`.
-func ShowPlanSummary(command string, root Root, awsProfile string) (string, error) {
+func ShowPlanSummary(command string, root Root, env map[string]string) (string, error) {
 	res, err := runner.RunWithOpts(command, []string{"show", "-json", PlanPath(root)}, runner.Options{
 		Dir:           root.AbsPath,
-		Env:           profileEnv(awsProfile),
+		Env:           env,
 		CaptureStdout: true,
 		Silent:        true,
 	})

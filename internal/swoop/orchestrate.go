@@ -30,6 +30,10 @@ type Resolution struct {
 	// AccountID is the AWS account the root is expected to act in, for echoing
 	// under ambient (CI) credentials so a mismatch fails legibly.
 	AccountID string
+	// Target is the target bound to the root under `roots:`; empty when unbound.
+	Target string
+	// Kube is the bound target's cluster access. Only a binding sets it: `-e` never does, so a batch can't put every root on one cluster.
+	Kube resolve.Kube
 }
 
 // EffectiveProfiles resolves the credential picture for a root. environment is
@@ -37,7 +41,15 @@ type Resolution struct {
 // (account/target/directory mapping) with the root's S3 backend auth
 // (ExtractBackendAuth), mirroring exactly what `kest swoop` applies so
 // `kestci` and `kest swoop list` resolve identically.
+// A root bound under `roots:` uses its target in place of environment.
 func EffectiveProfiles(cfg *config.Config, root Root, environment string) Resolution {
+	bound := cfg.RootTarget(root.Path)
+	var kube resolve.Kube
+	if bound != "" {
+		kube = resolve.KubeForTarget(cfg, cfg.Targets[bound])
+		environment = bound
+	}
+
 	provider := resolve.AWSProfileForRoot(cfg, root.Dir, root.AccountID, environment)
 
 	auth := ExtractBackendAuth(root.AbsPath)
@@ -68,6 +80,8 @@ func EffectiveProfiles(cfg *config.Config, root Root, environment string) Resolu
 		BackendProfile:  backend,
 		Effective:       effective,
 		AccountID:       accountID,
+		Target:          bound,
+		Kube:            kube,
 	}
 }
 
@@ -100,10 +114,9 @@ type Policy struct {
 // `kest swoop` and `kestci`: the only differences between the two are carried
 // in Policy and in the resolved Resolution, not in forked control flow.
 func Execute(cfg *config.Config, root Root, baseDir, action string, res Resolution, pol Policy) (*ExecResult, error) {
-	profile := res.Effective
-	if pol.Ambient {
-		// Credentials come from the environment; never override AWS_PROFILE.
-		profile = ""
+	env, err := terraformEnv(res, pol.Ambient)
+	if err != nil {
+		return nil, err
 	}
 
 	if pol.PrintContext {
@@ -126,13 +139,13 @@ func Execute(cfg *config.Config, root Root, baseDir, action string, res Resoluti
 		}
 		args = append(args, "-out="+PlanPath(root))
 	case applyPlan:
-		meta, err := CheckPlan(root, res.Effective)
+		meta, err := CheckPlan(root, res)
 		if err != nil {
 			return nil, err
 		}
 		p := func(format string, a ...any) { _, _ = fmt.Fprintf(pol.out(), format, a...) }
 		p("applying saved plan from %s (%s ago)\n", meta.CreatedAt.Local().Format("2006-01-02 15:04:05"), time.Since(meta.CreatedAt).Round(time.Second))
-		if summary, err := ShowPlanSummary(command, root, profile); err == nil {
+		if summary, err := ShowPlanSummary(command, root, env); err == nil {
 			p("%s\n", summary)
 		}
 	}
@@ -142,13 +155,13 @@ func Execute(cfg *config.Config, root Root, baseDir, action string, res Resoluti
 		args = append(args, PlanPath(root))
 	}
 
-	result, err := runTerraform(command, root, profile, pol.Summary && savePlan, args...)
+	result, err := runTerraform(command, root, env, pol.Summary && savePlan, args...)
 	if action == "plan" && result.ExitCode == 2 && DetailedExitCode(pol.ExtraArgs) {
 		err = nil
 		result.Changes = true
 	}
 	if err == nil && savePlan {
-		err = finishSavedPlan(command, root, profile, res.Effective, pol)
+		err = finishSavedPlan(command, root, env, res, pol)
 	}
 	if err == nil && applyPlan {
 		// Terraform won't reapply a used plan; removing it keeps `--plan` from pointing at one.
@@ -158,14 +171,14 @@ func Execute(cfg *config.Config, root Root, baseDir, action string, res Resoluti
 	return result, err
 }
 
-func finishSavedPlan(command string, root Root, profile, planProfile string, pol Policy) error {
-	if err := writePlanMeta(root, planProfile); err != nil {
+func finishSavedPlan(command string, root Root, env map[string]string, res Resolution, pol Policy) error {
+	if err := writePlanMeta(root, res); err != nil {
 		return err
 	}
 	if !pol.Summary {
 		return nil
 	}
-	summary, err := ShowPlanSummary(command, root, profile)
+	summary, err := ShowPlanSummary(command, root, env)
 	if err != nil {
 		return err
 	}
@@ -209,6 +222,13 @@ func printContext(out io.Writer, root Root, res Resolution, pol Policy) {
 		}
 	case res.Effective != "":
 		p("aws:     %s\n", res.Effective)
+	}
+
+	if res.Kube.Context != "" {
+		p("kube:    %s (target %s)\n", res.Kube.Context, res.Target)
+		if res.Kube.Kubeconfig != "" {
+			p("kubecfg: %s\n", res.Kube.Kubeconfig)
+		}
 	}
 
 	if root.TFVersion != "" {

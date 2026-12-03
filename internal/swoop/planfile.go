@@ -28,6 +28,8 @@ type planMeta struct {
 	Fingerprint string    `json:"fingerprint"`
 	GitHead     string    `json:"git_head,omitempty"`
 	AWSProfile  string    `json:"aws_profile,omitempty"`
+	KubeContext string    `json:"kube_context,omitempty"`
+	Kubeconfig  string    `json:"kubeconfig,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 }
 
@@ -107,12 +109,19 @@ func gitHead(dir string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func currentPlanMeta(root Root, profile string, now time.Time) (planMeta, error) {
+func currentPlanMeta(root Root, res Resolution, now time.Time) (planMeta, error) {
 	fp, err := rootFingerprint(root.AbsPath)
 	if err != nil {
 		return planMeta{}, fmt.Errorf("fingerprint %s: %w", root.Path, err)
 	}
-	return planMeta{Fingerprint: fp, GitHead: gitHead(root.AbsPath), AWSProfile: profile, CreatedAt: now}, nil
+	return planMeta{
+		Fingerprint: fp,
+		GitHead:     gitHead(root.AbsPath),
+		AWSProfile:  res.Effective,
+		KubeContext: res.Kube.Context,
+		Kubeconfig:  res.Kube.Kubeconfig,
+		CreatedAt:   now,
+	}, nil
 }
 
 // clearPlan removes a saved plan so a failed re-plan can't leave an older one behind.
@@ -121,9 +130,9 @@ func clearPlan(root Root) {
 	_ = os.Remove(planMetaPath(root))
 }
 
-func writePlanMeta(root Root, profile string) error {
+func writePlanMeta(root Root, res Resolution) error {
 	_ = os.Chmod(PlanPath(root), 0o600)
-	m, err := currentPlanMeta(root, profile, time.Now())
+	m, err := currentPlanMeta(root, res, time.Now())
 	if err != nil {
 		return err
 	}
@@ -135,7 +144,7 @@ func writePlanMeta(root Root, profile string) error {
 }
 
 // CheckPlan returns the saved plan's metadata, or an error if the planfile is missing or was made from different inputs.
-func CheckPlan(root Root, profile string) (planMeta, error) {
+func CheckPlan(root Root, res Resolution) (planMeta, error) {
 	replan := fmt.Sprintf("re-run: kest swoop plan %s --out", root.Path)
 	if _, err := os.Stat(PlanPath(root)); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -151,7 +160,7 @@ func CheckPlan(root Root, profile string) (planMeta, error) {
 	if err := json.Unmarshal(data, &saved); err != nil {
 		return planMeta{}, fmt.Errorf("read plan metadata: %w — %s", err, replan)
 	}
-	now, err := currentPlanMeta(root, profile, time.Now())
+	now, err := currentPlanMeta(root, res, time.Now())
 	if err != nil {
 		return planMeta{}, err
 	}
@@ -169,6 +178,10 @@ func comparePlanMeta(saved, now planMeta) error {
 		return errors.New("root or local module config changed since the plan")
 	case saved.AWSProfile != now.AWSProfile:
 		return fmt.Errorf("planned with AWS profile %q, now %q", saved.AWSProfile, now.AWSProfile)
+	case saved.KubeContext != now.KubeContext:
+		return fmt.Errorf("planned with kube context %q, now %q", saved.KubeContext, now.KubeContext)
+	case saved.Kubeconfig != now.Kubeconfig:
+		return fmt.Errorf("planned with kubeconfig %q, now %q", saved.Kubeconfig, now.Kubeconfig)
 	}
 	return nil
 }

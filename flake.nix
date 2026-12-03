@@ -184,6 +184,24 @@
               bash ${./test/deploy/deploy.sh} ${pkgs.kest}/bin/kest
               touch $out
             '';
+        # Swoop kube smoke: the KUBE_* env swoop, kestci and drift give terraform for roots bound under `roots:`.
+        # terraform is stubbed by the script itself.
+        swoop-kube-smoke =
+          pkgs.runCommand "kest-swoop-kube-smoke"
+            {
+              nativeBuildInputs = [
+                pkgs.kest
+                pkgs.kestci
+                pkgs.bash
+                pkgs.gnused
+              ];
+            }
+            ''
+              export HOME=$TMPDIR
+              export KESTCI=${pkgs.kestci}/bin/kestci
+              bash ${./test/swoop/kube.sh} ${pkgs.kest}/bin/kest
+              touch $out
+            '';
       });
 
       devShells = eachSystem (pkgs: {

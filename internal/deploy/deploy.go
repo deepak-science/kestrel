@@ -8,12 +8,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/deepak-science/kestrel/internal/config"
+	"github.com/deepak-science/kestrel/internal/resolve"
 	"github.com/deepak-science/kestrel/internal/runner"
 )
 
@@ -86,19 +86,8 @@ func Resolve(cfg *config.Config, targetName string) (Resolution, error) {
 		return Resolution{}, fmt.Errorf("target %q not configured (check your .kestconfig targets)", targetName)
 	}
 
-	var res Resolution
-	if t.Cluster != "" {
-		ctx := cfg.ResolveClusterContext(t.Cluster)
-		if ctx == "" {
-			// Unmapped cluster name is used as the context name directly.
-			ctx = t.Cluster
-		}
-		res.KubeContext = ctx
-	}
-
-	if t.Kubeconfig != "" {
-		res.Kubeconfig = projectPath(cfg, t.Kubeconfig)
-	}
+	kube := resolve.KubeForTarget(cfg, t)
+	res := Resolution{KubeContext: kube.Context, Kubeconfig: kube.Kubeconfig}
 
 	// AWS profile: explicit account wins, else extract from an EKS ARN context.
 	switch {
@@ -225,27 +214,7 @@ func deployEnv(res Resolution, pol Policy) map[string]string {
 	return map[string]string{"AWS_PROFILE": res.AwsProfile}
 }
 
-// projectRoot returns the directory containing the loaded .kestconfig, or the
-// current working directory if no project config was found.
-func projectRoot(cfg *config.Config) string {
-	if cfg != nil && cfg.Sources.Project != "" {
-		return filepath.Dir(cfg.Sources.Project)
-	}
-	wd, err := os.Getwd()
-	if err != nil {
-		return ""
-	}
-	return wd
-}
-
-// projectPath resolves a config-relative path against the project root. Absolute
-// paths are returned unchanged.
-func projectPath(cfg *config.Config, p string) string {
-	if p == "" || filepath.IsAbs(p) {
-		return p
-	}
-	return filepath.Join(projectRoot(cfg), p)
-}
+func projectRoot(cfg *config.Config) string { return cfg.ProjectDir() }
 
 func printContext(out io.Writer, name string, d config.Deploy, res Resolution, pol Policy) {
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(out, format, a...) }

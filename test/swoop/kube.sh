@@ -1,0 +1,231 @@
+#!/usr/bin/env bash
+#
+# Smoke tests for the kube context swoop hands terraform for roots bound under `roots:`.
+#
+# Covers the path from a real .kestconfig and global config through `kest swoop`, `kestci` and `kest drift` to the terraform process environment.
+# terraform is a stub (via $KEST_TERRAFORM_COMMAND) that logs its argv and the KUBE_*/AWS_PROFILE env it received, so no cluster or provider download is needed.
+#
+# Usage:
+#   test/swoop/kube.sh                 # builds kest + kestci via `go build`
+#   test/swoop/kube.sh /path/to/kest   # uses an existing kest binary (set KESTCI for kestci)
+
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+
+KEST="${1:-${KEST:-}}"
+KESTCI="${KESTCI:-}"
+if [[ -z $KEST ]]; then
+  echo "building kest + kestci via go build..."
+  BIN="$(mktemp -d)"
+  (cd "$REPO_ROOT" && go build -o "$BIN/kest" . && go build -o "$BIN/kestci" ./cmd/kestci)
+  KEST="$BIN/kest"
+  KESTCI="$BIN/kestci"
+fi
+[[ -x $KEST ]] || {
+  echo "kest binary not found or not executable: $KEST" >&2
+  exit 2
+}
+
+# ── stub terraform ──────────────────────────────────────────────────────────
+# Appends one line per invocation to $TF_LOG_FILE; `plan -out=X` writes X so saved-plan checks have a planfile.
+# The shebang is the resolved bash path: the Nix build sandbox has no /usr/bin/env.
+
+STUBDIR="$(mktemp -d)"
+TF_LOG_FILE="$STUBDIR/tf.log"
+export TF_LOG_FILE
+printf '#!%s\n' "$(command -v bash)" >"$STUBDIR/terraform"
+cat >>"$STUBDIR/terraform" <<'EOF'
+echo "TF $* | KUBE_CTX=${KUBE_CTX-<unset>} KUBE_CONFIG_PATH=${KUBE_CONFIG_PATH-<unset>} KUBE_CONFIG_PATHS=${KUBE_CONFIG_PATHS-<unset>} AWS_PROFILE=${AWS_PROFILE-<unset>}" >>"$TF_LOG_FILE"
+for a in "$@"; do
+  case $a in -out=*) echo plan >"${a#-out=}" ;; esac
+done
+if [[ ${1:-} == show ]]; then echo '{}'; fi
+exit 0
+EOF
+chmod +x "$STUBDIR/terraform"
+export KEST_TERRAFORM_COMMAND="$STUBDIR/terraform"
+export KEST_TERRAFORM_VERSION_MANAGER=off
+
+# ── tiny assertion framework ────────────────────────────────────────────────
+
+pass=0
+fail=0
+fail_names=()
+ok() {
+  printf "  ok   %s\n" "$1"
+  pass=$((pass + 1))
+}
+fail() {
+  printf "  FAIL %s\n        want: %s\n        got:  %s\n" "$1" "$2" "$3"
+  fail=$((fail + 1))
+  fail_names+=("$1")
+}
+assert_contains() { if [[ $3 == *"$2"* ]]; then ok "$1"; else fail "$1" "*$2*" "$3"; fi; }
+assert_not_contains() { if [[ $3 != *"$2"* ]]; then ok "$1"; else fail "$1" "NOT *$2*" "$3"; fi; }
+
+# ── fixtures ────────────────────────────────────────────────────────────────
+# Roots k8s/apps and k8s/platform sit under a `k8s` binding, with a longer `k8s/platform` key overriding it; network is unbound.
+# The global config maps cluster my-cluster to a longer context name and the dev account to a profile, so both lookups are visible.
+
+HOME="$(mktemp -d)"
+export HOME
+export XDG_CONFIG_HOME="$HOME/.config"
+unset KUBECONFIG KUBE_CTX KUBE_CONFIG_PATH KUBE_CONFIG_PATHS AWS_PROFILE
+
+mkdir -p "$XDG_CONFIG_HOME/kest"
+cat >"$XDG_CONFIG_HOME/kest/config.yaml" <<'EOF'
+kubernetes:
+  contexts:
+    my-cluster: admin@my-cluster
+    eks-prod: admin@eks-prod
+aws:
+  accounts:
+    "111122223333":
+      aws_profile: dev-admin
+    "444455556666":
+      aws_profile: prod-admin
+EOF
+
+mkproject() {
+  local dir
+  dir="$(mktemp -d)"
+  for r in k8s/apps k8s/platform network; do
+    mkdir -p "$dir/$r/.terraform"
+    printf 'terraform {\n  backend "local" {}\n}\n' >"$dir/$r/main.tf"
+  done
+  cat >"$dir/.kestconfig" <<'EOF'
+targets:
+  dev:
+    cluster: my-cluster
+    aws_account: "111122223333"
+    kubeconfig: iac-live/cluster/kubeconfig
+  platform:
+    cluster: eks-dev
+  prod:
+    cluster: eks-prod
+    aws_account: "444455556666"
+roots:
+  k8s:
+    target: dev
+  k8s/platform/:
+    target: platform
+EOF
+  printf "%s" "$dir"
+}
+
+# run <cmd...>: runs in $proj with a fresh stub log; prints kest's output then the stub log.
+run() {
+  : >"$TF_LOG_FILE"
+  (cd "$proj" && "$@" 2>&1) || true
+  echo "--- tf log"
+  cat "$TF_LOG_FILE"
+}
+
+proj=$(mkproject)
+
+echo
+echo "▶ kest swoop: bound roots"
+
+out=$(run "$KEST" swoop plan k8s/apps)
+assert_contains "bound root gets the mapped context" "KUBE_CTX=admin@my-cluster " "$out"
+assert_contains "bound root gets the target's kubeconfig, project-relative" "KUBE_CONFIG_PATH=$proj/iac-live/cluster/kubeconfig " "$out"
+assert_contains "explicit kubeconfig leaves KUBE_CONFIG_PATHS unset" "KUBE_CONFIG_PATHS=<unset>" "$out"
+assert_contains "bound target's account sets AWS_PROFILE" "AWS_PROFILE=dev-admin" "$out"
+assert_contains "context block shows the kube context and target" "kube:    admin@my-cluster (target dev)" "$out"
+
+out=$(run "$KEST" -e prod swoop plan k8s/apps)
+assert_contains "binding beats -e for kube" "KUBE_CTX=admin@my-cluster " "$out"
+assert_contains "binding beats -e for AWS" "AWS_PROFILE=dev-admin" "$out"
+
+out=$(run "$KEST" swoop plan k8s/platform)
+assert_contains "longest roots key wins; unmapped cluster is the context" "KUBE_CTX=eks-dev " "$out"
+assert_contains "no target kubeconfig falls back to ~/.kube/config" "KUBE_CONFIG_PATH=$HOME/.kube/config " "$out"
+
+out=$(KUBECONFIG=/k/a run "$KEST" swoop plan k8s/platform)
+assert_contains "single-file KUBECONFIG goes to KUBE_CONFIG_PATH" "KUBE_CONFIG_PATH=/k/a " "$out"
+out=$(KUBECONFIG=/k/a:/k/b run "$KEST" swoop plan k8s/platform)
+assert_contains "multi-file KUBECONFIG goes to KUBE_CONFIG_PATHS" "KUBE_CONFIG_PATH=<unset> KUBE_CONFIG_PATHS=/k/a:/k/b " "$out"
+out=$(KUBE_CONFIG_PATH=/mine run "$KEST" swoop plan k8s/platform)
+assert_contains "caller's KUBE_CONFIG_PATH is kept without a target kubeconfig" "KUBE_CONFIG_PATH=/mine " "$out"
+
+echo
+echo "▶ kest swoop: unbound roots"
+
+out=$(run "$KEST" -e prod swoop plan network)
+assert_contains "-e never sets a kube context" "KUBE_CTX=<unset> KUBE_CONFIG_PATH=<unset> KUBE_CONFIG_PATHS=<unset>" "$out"
+assert_contains "unbound root still uses -e for AWS" "AWS_PROFILE=prod-admin" "$out"
+assert_not_contains "no kube line in the context block" "kube:" "$out"
+out=$(KUBE_CTX=eks-prod run "$KEST" swoop plan network)
+assert_contains "caller's KUBE_CTX passes through on an unbound root" "KUBE_CTX=eks-prod " "$out"
+
+echo
+echo "▶ kest swoop: conflicts with the caller's env"
+
+out=$(KUBE_CTX=eks-prod run "$KEST" swoop plan k8s/apps)
+assert_contains "differing KUBE_CTX is refused" 'KUBE_CTX=eks-prod is set, but this root is bound to target "dev"' "$out"
+assert_not_contains "terraform doesn't run on a conflict" "TF " "$out"
+out=$(KUBE_CTX=admin@my-cluster run "$KEST" swoop plan k8s/apps)
+assert_contains "matching KUBE_CTX is accepted" "TF plan" "$out"
+out=$(KUBE_CONFIG_PATH=/other run "$KEST" swoop plan k8s/apps)
+assert_contains "differing KUBE_CONFIG_PATH is refused" "KUBE_CONFIG_PATH=/other is set" "$out"
+out=$(KUBE_CONFIG_PATHS=/other run "$KEST" swoop plan k8s/apps)
+assert_contains "KUBE_CONFIG_PATHS beside a target kubeconfig is refused" "KUBE_CONFIG_PATHS=/other is set" "$out"
+
+out=$(run "$KEST" swoop plan 'k8s/*')
+assert_contains "batch: each root gets its own context (apps)" "KUBE_CTX=admin@my-cluster " "$out"
+assert_contains "batch: each root gets its own context (platform)" "KUBE_CTX=eks-dev " "$out"
+
+echo
+echo "▶ saved plans record the kube context"
+
+(cd "$proj" && "$KEST" swoop plan k8s/apps --out >/dev/null 2>&1)
+assert_contains "plan metadata records the context" '"kube_context": "admin@my-cluster"' "$(cat "$proj/k8s/apps/.terraform/kest.tfplan.json")"
+out=$(run "$KEST" swoop apply k8s/apps --plan --force)
+assert_contains "unchanged context applies the saved plan" "TF apply" "$out"
+
+(cd "$proj" && "$KEST" swoop plan k8s/apps --out >/dev/null 2>&1)
+sed -i 's/admin@my-cluster/other@my-cluster/' "$XDG_CONFIG_HOME/kest/config.yaml"
+out=$(run "$KEST" swoop apply k8s/apps --plan --force)
+assert_contains "changed context makes the plan stale" 'planned with kube context "admin@my-cluster", now "other@my-cluster"' "$out"
+assert_not_contains "stale plan isn't applied" "TF apply" "$out"
+sed -i 's/other@my-cluster/admin@my-cluster/' "$XDG_CONFIG_HOME/kest/config.yaml"
+
+echo
+echo "▶ kest drift"
+
+out=$(run "$KEST" drift)
+assert_contains "drift plans the bound root with its context" "TF plan -detailed-exitcode -lock=false -input=false -no-color | KUBE_CTX=admin@my-cluster " "$out"
+assert_contains "drift plans the unbound root without one" "| KUBE_CTX=<unset> KUBE_CONFIG_PATH=<unset>" "$out"
+
+echo
+echo "▶ config validation"
+
+bad=$(mkproject)
+sed -i 's/target: platform/target: missing/' "$bad/.kestconfig"
+out=$(cd "$bad" && "$KEST" swoop list 2>&1 || true)
+assert_contains "a binding to an undefined target fails at load" 'roots.k8s/platform/: target "missing" is not defined under targets' "$out"
+
+if [[ -n $KESTCI && -x $KESTCI ]]; then
+  echo
+  echo "▶ kestci"
+
+  # No global config, as on a CI runner: the cluster name is the context.
+  mv "$XDG_CONFIG_HOME/kest/config.yaml" "$XDG_CONFIG_HOME/kest/config.yaml.off"
+  out=$(CI=true run "$KESTCI" plan k8s/apps)
+  assert_contains "kestci sets the context from the bare cluster name" "KUBE_CTX=my-cluster " "$out"
+  assert_contains "kestci sets the target's kubeconfig" "KUBE_CONFIG_PATH=$proj/iac-live/cluster/kubeconfig " "$out"
+  assert_contains "kestci leaves AWS_PROFILE ambient" "AWS_PROFILE=<unset>" "$out"
+  out=$(CI=true KUBE_CTX=eks-prod run "$KESTCI" plan k8s/apps)
+  assert_contains "kestci refuses a differing KUBE_CTX" "KUBE_CTX=eks-prod is set" "$out"
+  mv "$XDG_CONFIG_HOME/kest/config.yaml.off" "$XDG_CONFIG_HOME/kest/config.yaml"
+fi
+
+# ── summary ─────────────────────────────────────────────────────────────────
+
+echo
+printf "%d passed, %d failed\n" "$pass" "$fail"
+if ((fail > 0)); then
+  printf "failed: %s\n" "${fail_names[*]}"
+  exit 1
+fi

@@ -46,13 +46,13 @@ func quietTerraform(cfg *config.Config, root Root, res Resolution, pol Policy, a
 	if cfg != nil {
 		command = cfg.TerraformCommand()
 	}
-	profile := res.Effective
-	if pol.Ambient {
-		profile = ""
+	env, err := terraformEnv(res, pol.Ambient)
+	if err != nil {
+		return &runner.Result{}, err
 	}
 	r, err := runner.RunWithOpts(command, args, runner.Options{
 		Dir:           root.AbsPath,
-		Env:           profileEnv(profile),
+		Env:           env,
 		CaptureStdout: true,
 		Silent:        true,
 		SilentStderr:  true,

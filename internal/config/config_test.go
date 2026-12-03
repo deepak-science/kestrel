@@ -823,3 +823,64 @@ guards:
 		t.Fatalf("Load() error = %v, want guards rejection", err)
 	}
 }
+
+func TestRoots_LoadAndMatch(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, configFileName), []byte(`
+targets:
+  dev:
+    cluster: my-cluster
+  apps:
+    cluster: eks-dev
+roots:
+  k8s:
+    target: dev
+  k8s/apps/:
+    target: apps
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	SetGlobalConfigPath(filepath.Join(dir, "missing.yaml"))
+	t.Cleanup(func() { SetGlobalConfigPath("") })
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{
+		"k8s":            "dev",
+		"k8s/platform":   "dev",
+		"k8s/apps":       "apps",
+		"k8s/apps/web":   "apps",
+		"k8s-other":      "",
+		"network/k8s":    "",
+		"k8s/apps-extra": "dev",
+	} {
+		if got := cfg.RootTarget(path); got != want {
+			t.Errorf("RootTarget(%q) = %q, want %q", path, got, want)
+		}
+	}
+}
+
+func TestRoots_UnknownTargetRejected(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, configFileName), []byte(`
+targets:
+  dev:
+    cluster: my-cluster
+roots:
+  k8s:
+    target: prod
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	SetGlobalConfigPath(filepath.Join(dir, "missing.yaml"))
+	t.Cleanup(func() { SetGlobalConfigPath("") })
+
+	_, err := Load()
+	if err == nil || !strings.Contains(err.Error(), `roots.k8s: target "prod" is not defined`) {
+		t.Fatalf("Load() error = %v, want unknown-target rejection", err)
+	}
+}
