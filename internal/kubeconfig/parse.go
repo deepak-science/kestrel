@@ -37,7 +37,7 @@ type contextDetail struct {
 // contexts from all files are concatenated. When the same context name appears
 // in more than one file, the first occurrence wins (matching kubectl).
 func ReadContexts() ([]Context, error) {
-	paths := kubeConfigPaths()
+	paths := ConfigPaths()
 	seen := make(map[string]struct{})
 	var merged []Context
 	for _, path := range paths {
@@ -92,7 +92,7 @@ func ParseCurrentContext(data []byte) (string, error) {
 // When KUBECONFIG lists multiple files, the first non-empty current-context
 // wins (matching kubectl). Returns "" if no file sets one.
 func CurrentContext() (string, error) {
-	for _, path := range kubeConfigPaths() {
+	for _, path := range ConfigPaths() {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return "", fmt.Errorf("reading %s: %w", path, err)
@@ -130,7 +130,8 @@ func ExtractAccountID(arnOrName string) string {
 	return ""
 }
 
-func kubeConfigPaths() []string {
+// ConfigPaths is the kubeconfig file list kubectl would read: $KUBECONFIG, else ~/.kube/config.
+func ConfigPaths() []string {
 	if v := os.Getenv("KUBECONFIG"); v != "" {
 		raw := filepath.SplitList(v)
 		paths := make([]string, 0, len(raw))

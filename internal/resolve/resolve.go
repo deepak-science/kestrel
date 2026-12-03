@@ -41,6 +41,37 @@ func AWSProfileForRoot(cfg *config.Config, rootDir string, rootAccountID string,
 	return ""
 }
 
+// Kube is the cluster access a target resolves to.
+type Kube struct {
+	// Context is the kube context; empty when the target names no cluster.
+	Context string
+	// Kubeconfig is the target's explicit kubeconfig, resolved against the project dir; empty for the ambient one.
+	Kubeconfig string
+}
+
+// KubeForTarget resolves a target's cluster to a kube context via the user's contexts map.
+// An unmapped cluster name is used as the context directly, so CI needs no global config.
+func KubeForTarget(cfg *config.Config, target config.TargetConfig) Kube {
+	var k Kube
+	if target.Cluster != "" {
+		k.Context = cfg.ResolveClusterContext(target.Cluster)
+		if k.Context == "" {
+			k.Context = target.Cluster
+		}
+	}
+	k.Kubeconfig = cfg.ProjectPath(target.Kubeconfig)
+	return k
+}
+
+// AccountForTarget returns a target's AWS account: its aws_account, else the account in an EKS ARN kube context.
+// It needs no contexts mapping, unlike cfg.ResolveTarget.
+func AccountForTarget(target config.TargetConfig, kube Kube) string {
+	if target.AWSAccount != "" {
+		return target.AWSAccount
+	}
+	return config.ExtractAccountIDFromARN(kube.Context)
+}
+
 // AccountIDForRoot returns the raw AWS account ID for a terraform root,
 // using the same priority as AWSProfileForRoot but returning the account ID
 // instead of the profile name.

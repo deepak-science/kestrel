@@ -26,6 +26,10 @@ type Config struct {
 	// Used for centralized IaC repos where auto-discovery might miss some dirs.
 	Directories map[string]string `yaml:"directories,omitempty"`
 
+	// Roots holds per-root settings (project config), keyed by a root path as `kest swoop list` shows it, or a directory of roots.
+	// The longest matching key applies.
+	Roots map[string]RootConfig `yaml:"roots,omitempty"`
+
 	// Deploys are named app deploys (project config). Each deploys one app to a
 	// target via a helm chart or a directory of raw manifests; the executor is
 	// inferred from which source is set. See internal/deploy.
@@ -51,6 +55,12 @@ type TargetConfig struct {
 	// project root), e.g. one written by a terraform output. Empty uses the
 	// ambient kubeconfig ($KUBECONFIG / ~/.kube/config).
 	Kubeconfig string `yaml:"kubeconfig,omitempty"`
+}
+
+// RootConfig is the per-root settings block under `roots:`.
+type RootConfig struct {
+	// Target binds the root to a target: its cluster becomes the root's kube context (KUBE_CTX), and its aws_account the AWS fallback in place of `-e`.
+	Target string `yaml:"target,omitempty"`
 }
 
 // Deploy defines a single named app deploy. Exactly one source must be set:
@@ -354,6 +364,9 @@ func Load() (*Config, error) {
 	if project.Guards.isSet() {
 		return nil, fmt.Errorf("loading project config: %s: guards can only be set in the global config (%s)", projectPath, globalPath)
 	}
+	if err := project.validateRoots(); err != nil {
+		return nil, fmt.Errorf("loading project config: %s: %w", projectPath, err)
+	}
 
 	out := compose(user, project)
 
@@ -448,6 +461,9 @@ func compose(user, project *Config) *Config {
 	if len(project.Directories) > 0 {
 		out.Directories = project.Directories
 	}
+
+	// Roots name project targets, so they come from project config only.
+	out.Roots = project.Roots
 
 	// Deploys come from project config.
 	if len(project.Deploys) > 0 {
@@ -551,6 +567,65 @@ func (c *Config) ResolveClusterContext(cluster string) string {
 		return ctx
 	}
 	return ""
+}
+
+// validateRoots requires every `roots:` entry to name a target defined in the same file.
+func (c *Config) validateRoots() error {
+	seen := map[string]string{}
+	for _, p := range sortedKeys(c.Roots) {
+		r := c.Roots[p]
+		norm := strings.Trim(filepath.ToSlash(p), "/")
+		switch {
+		case norm == "":
+			return fmt.Errorf("roots: an entry has an empty path")
+		case seen[norm] != "":
+			return fmt.Errorf("roots: %q and %q name the same path", seen[norm], p)
+		case r.Target == "":
+			return fmt.Errorf("roots.%s: target is required", p)
+		}
+		seen[norm] = p
+		if _, ok := c.Targets[r.Target]; !ok {
+			return fmt.Errorf("roots.%s: target %q is not defined under targets", p, r.Target)
+		}
+	}
+	return nil
+}
+
+// RootTarget returns the target bound to a root path, from the longest `roots:` key equal to the path or a directory above it.
+// Empty when no key matches.
+func (c *Config) RootTarget(rootPath string) string {
+	if c == nil {
+		return ""
+	}
+	rootPath = strings.Trim(filepath.ToSlash(rootPath), "/")
+	best, target := -1, ""
+	for k, r := range c.Roots {
+		key := strings.Trim(filepath.ToSlash(k), "/")
+		if (rootPath == key || strings.HasPrefix(rootPath, key+"/")) && len(key) > best {
+			best, target = len(key), r.Target
+		}
+	}
+	return target
+}
+
+// ProjectDir is the directory holding the project .kestconfig, or the working directory when there is none.
+func (c *Config) ProjectDir() string {
+	if c != nil && c.Sources.Project != "" {
+		return filepath.Dir(c.Sources.Project)
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	return wd
+}
+
+// ProjectPath resolves a config-relative path against ProjectDir. Absolute paths are returned unchanged.
+func (c *Config) ProjectPath(p string) string {
+	if p == "" || filepath.IsAbs(p) {
+		return p
+	}
+	return filepath.Join(c.ProjectDir(), p)
 }
 
 // HasProjectTargets returns true if the config was loaded with project-level

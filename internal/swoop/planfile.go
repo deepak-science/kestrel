@@ -29,6 +29,8 @@ type planMeta struct {
 	GitHead     string    `json:"git_head,omitempty"`
 	AWSProfile  string    `json:"aws_profile,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
+	// KubeEnv is the KUBE_* env terraform ran with, whether kest set it or the caller did.
+	KubeEnv map[string]string `json:"kube_env,omitempty"`
 }
 
 // fingerprintFiles reports whether a root-dir file is part of the plan's input.
@@ -107,12 +109,18 @@ func gitHead(dir string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func currentPlanMeta(root Root, profile string, now time.Time) (planMeta, error) {
+func currentPlanMeta(root Root, res Resolution, kubeEnv map[string]string, now time.Time) (planMeta, error) {
 	fp, err := rootFingerprint(root.AbsPath)
 	if err != nil {
 		return planMeta{}, fmt.Errorf("fingerprint %s: %w", root.Path, err)
 	}
-	return planMeta{Fingerprint: fp, GitHead: gitHead(root.AbsPath), AWSProfile: profile, CreatedAt: now}, nil
+	return planMeta{
+		Fingerprint: fp,
+		GitHead:     gitHead(root.AbsPath),
+		AWSProfile:  res.Effective,
+		CreatedAt:   now,
+		KubeEnv:     kubeEnv,
+	}, nil
 }
 
 // clearPlan removes a saved plan so a failed re-plan can't leave an older one behind.
@@ -121,9 +129,9 @@ func clearPlan(root Root) {
 	_ = os.Remove(planMetaPath(root))
 }
 
-func writePlanMeta(root Root, profile string) error {
+func writePlanMeta(root Root, res Resolution, kubeEnv map[string]string) error {
 	_ = os.Chmod(PlanPath(root), 0o600)
-	m, err := currentPlanMeta(root, profile, time.Now())
+	m, err := currentPlanMeta(root, res, kubeEnv, time.Now())
 	if err != nil {
 		return err
 	}
@@ -135,7 +143,7 @@ func writePlanMeta(root Root, profile string) error {
 }
 
 // CheckPlan returns the saved plan's metadata, or an error if the planfile is missing or was made from different inputs.
-func CheckPlan(root Root, profile string) (planMeta, error) {
+func CheckPlan(root Root, res Resolution, kubeEnv map[string]string) (planMeta, error) {
 	replan := fmt.Sprintf("re-run: kest swoop plan %s --out", root.Path)
 	if _, err := os.Stat(PlanPath(root)); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -151,7 +159,7 @@ func CheckPlan(root Root, profile string) (planMeta, error) {
 	if err := json.Unmarshal(data, &saved); err != nil {
 		return planMeta{}, fmt.Errorf("read plan metadata: %w — %s", err, replan)
 	}
-	now, err := currentPlanMeta(root, profile, time.Now())
+	now, err := currentPlanMeta(root, res, kubeEnv, time.Now())
 	if err != nil {
 		return planMeta{}, err
 	}
@@ -169,6 +177,11 @@ func comparePlanMeta(saved, now planMeta) error {
 		return errors.New("root or local module config changed since the plan")
 	case saved.AWSProfile != now.AWSProfile:
 		return fmt.Errorf("planned with AWS profile %q, now %q", saved.AWSProfile, now.AWSProfile)
+	}
+	for _, name := range []string{envKubeCtx, envKubeConfigPath, envKubeConfigPaths} {
+		if saved.KubeEnv[name] != now.KubeEnv[name] {
+			return fmt.Errorf("planned with %s=%q, now %q", name, saved.KubeEnv[name], now.KubeEnv[name])
+		}
 	}
 	return nil
 }

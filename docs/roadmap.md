@@ -62,6 +62,22 @@ Guardrail: the fleet layer reads and reports by default. Any fleet-wide apply st
 - **Version-pin warnings name a fix.** A root's pin is rewritten with `kest swoop pin [target] [--version V]`, which defaults to the active binary's version and to every root when no target is given. The mismatch warning suggests `swoop pin` when the active binary is newer than the pin, or installing the pinned version otherwise, instead of "install manually". kestci checks the pin too (see the parity section).
 - **Runtime errors no longer print usage.** Usage text is kept for argument errors only.
 
+## Kube context for terraform roots
+
+**Prototype.** `roots:` in `.kestconfig` binds a root path (prefix match, longest wins) to a target. Swoop, kestci and the drift sweep then set `KUBE_CTX` and a matching `KUBE_CONFIG_PATH(S)` for the root's terraform runs, and the bound target's `aws_account` replaces `-e` as the AWS fallback. Choices:
+- Only a binding sets the kube context, never `-e`, so a batch or `--changed` run can't put every root on one cluster.
+- A caller-exported `KUBE_CTX` / `KUBE_CONFIG_PATH(S)` that differs is an error, not overridden.
+- Set under kestci too, matching `--kube-context` on `kestci deploy`; an unmapped cluster name is used as the context, so CI needs no global config.
+- The saved-plan sidecar records the `KUBE_*` env terraform actually ran with (kest's or the caller's), so `apply --plan` refuses if any of it changed.
+- A bound target's AWS account resolves without a `kubernetes.contexts` entry, as deploys do. `-e` on an unbound root still goes through `config.ResolveTarget`, which needs one; aligning the two is open.
+
+Open:
+- `kest config init` could scaffold `roots:` for `live/<env>` layouts, where the env dir already names a target.
+- `swoop list` / TUI column for the bound target.
+- `kest doctor` warning for a `roots:` key that matches no discovered root.
+- `KUBECONFIG` isn't set, so a `local-exec` running `kubectl` still uses the current-context.
+- `roots:` is the natural home for declared dependency order (see the fleet section).
+
 ## Per-guard config flags (replace blanket `--force`)
 
 **DONE.** `guards.require_ci` / `require_clean_worktree` / `require_main_for_prod` in the global config turn single guards off for `kest deploy` and `kest swoop apply`; each defaults to on and `--force` still skips all three. A `.kestconfig` that sets `guards:` fails to load, so a repo can't ship disabled guards. `kest doctor` warns while any guard is off. kestci ignores the setting and always enforces its guards.
