@@ -164,7 +164,42 @@ helm:
 #     gitea:                          # raw manifests (kubectl apply -f dir/)
 #       manifests: k8s-manifests/gitea
 #       target: homelab
+# Optional per-deploy fields, shown with their defaults:
+#       release_name: ""              # helm release name; empty = the deploy's key
+#       set: {}                       # helm --set key=value overrides
+#       server_side: true             # manifests: server-side apply as field manager kest
+#       deploy_scripts: null          # null inherits helm.deploy_scripts; [] skips them
+#       snapshot_on_deploy: null      # null inherits snapshot.on_deploy
+#       snapshot_class: ""            # empty = each driver's default (or only) class
+#       snapshot_skip: []             # PVC globs, or namespace/name, to leave out
+#       snapshot_keep: null           # null inherits snapshot.keep
 deploys: {}
+
+# --- Snapshots (`kest snapshot`, `deploy --snapshot`) ---
+# CSI VolumeSnapshots of every bound PVC in a deploy's namespace, all or
+# nothing. See docs/deploy.md.
+snapshot:
+  # Snapshot before every apply, as if --snapshot were passed. A deploy's
+  # snapshot_on_deploy overrides it; --snapshot / --snapshot=false override both.
+  on_deploy: false
+  # Keep the newest N ready kest snapshots per PVC and delete older ones.
+  # 0 keeps them all. A deploy's snapshot_keep overrides it.
+  keep: 0
+
+# --- Drift (`kest drift` / `kestci drift`) ---
+# Checks a sweep skips. Each entry needs a reason; `only: kest|kestci`
+# limits it to one binary. Skipped checks still show in the report. Example:
+#   drift:
+#     exclude_roots:
+#       - path: cluster/secrets
+#         reason: the CI role can't read these secrets
+#         only: kestci
+#     exclude_deploys:
+#       - name: homepage
+#         reason: chart renders a random password on every run
+drift:
+  exclude_roots: []
+  exclude_deploys: []
 
 # --- Terraform ---
 terraform:
@@ -195,6 +230,10 @@ terraform:
 #       cluster: my-cluster          # a named context (kind/k3s/…), used as-is
 #       kubeconfig: iac-live/cluster/kubeconfig  # optional explicit kubeconfig
 #                                    # (project-relative) for `kest deploy`
+#       snapshot:
+#         # Storage classes no deploy on this target snapshots, e.g. one
+#         # without snapshot support; "" matches PVCs with no storage class.
+#         skip_storage_classes: ["", nfs]
 targets: {}
 
 # --- Directories (swoop only) ---
