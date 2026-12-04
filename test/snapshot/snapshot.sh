@@ -294,6 +294,12 @@ assert_not_contains "failed deploy prunes nothing" "KUBECTL delete" "$calls"
 run "$proj" "$KEST" deploy demo --force --snapshot --wait=false
 assert_contains "--wait=false skips retention" "snapshot: retention skipped" "$out"
 assert_not_contains "--wait=false prunes nothing" "KUBECTL delete" "$calls"
+run "$proj" "$KEST" deploy demo --force --snapshot --wait-timeout=-1s
+assert_contains "non-positive --wait-timeout skips retention" "snapshot: retention skipped" "$out"
+assert_not_contains "non-positive --wait-timeout prunes nothing" "KUBECTL delete" "$calls"
+run "$proj" "$KEST" deploy demo --force --snapshot -- --dry-run=server
+assert_contains "dry-run passthrough skips retention" "snapshot: retention skipped, the apply was a dry run" "$out"
+assert_not_contains "dry-run passthrough prunes nothing" "KUBECTL delete" "$calls"
 run "$proj" "$KEST" deploy demo --force --snapshot --snapshot-keep 1
 assert_contains "--snapshot-keep overrides config" "snapshot: keep 1 per volume" "$out"
 run "$proj" "$KEST" deploy demo --force

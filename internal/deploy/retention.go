@@ -87,6 +87,27 @@ func sortedCountKeys(m map[string]int) []string {
 	return keys
 }
 
+// RetentionSkip says why a successful apply shouldn't be followed by pruning, or "" when it may.
+// Pruning treats the newest snapshots as the ones worth keeping, which only holds once the apply is shown to have left the app healthy.
+func RetentionSkip(d config.Deploy, pol Policy, extra []string, result *ExecResult) string {
+	for _, a := range extra {
+		if a == "--dry-run" || strings.HasPrefix(a, "--dry-run=") {
+			return "the apply was a dry run"
+		}
+	}
+	// Helm applies wait on their own (--atomic).
+	if d.Kind() != config.DeployManifest {
+		return ""
+	}
+	if pol.Wait <= 0 {
+		return "the rollout wasn't checked (--wait is off)"
+	}
+	if result != nil && len(result.Unready) > 0 {
+		return "not ready: " + strings.Join(result.Unready, ", ")
+	}
+	return ""
+}
+
 // PruneSnapshots deletes the deploy's kest-labeled snapshots beyond the newest keep ready ones per PVC.
 // It looks in the same namespaces Snapshot does and never touches snapshots without both kest labels.
 func PruneSnapshots(cfg *config.Config, name string, d config.Deploy, res Resolution, pol Policy, keep int) error {

@@ -314,22 +314,23 @@ func planWait(base *baseline, all bool, now []kubeObject) ([]*trackedWorkload, e
 // waitForRollouts polls the applied manifests' workloads under one deadline, then prints each workload's images.
 // Only a workload that was waited on and isn't ready by the deadline fails the deploy.
 // fetch gets the deadline's context so a stalled poll can't outlast it.
-func waitForRollouts(fetch func(context.Context) ([]kubeObject, error), base *baseline, spec waitSpec, out io.Writer) error {
+// unready names the workloads that weren't ready at the end, including those it didn't wait on and so didn't fail for.
+func waitForRollouts(fetch func(context.Context) ([]kubeObject, error), base *baseline, spec waitSpec, out io.Writer) (unready []string, err error) {
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(out, format, a...) }
 	ctx, cancel := context.WithTimeout(context.Background(), spec.Timeout)
 	defer cancel()
 
 	objs, err := fetch(ctx)
 	if err != nil {
-		return fmt.Errorf("list applied workloads: %w", err)
+		return nil, fmt.Errorf("list applied workloads: %w", err)
 	}
 	workloads, err := planWait(base, spec.All, objs)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(workloads) == 0 {
 		p("info: no Deployments/StatefulSets/DaemonSets to wait on\n")
-		return nil
+		return nil, nil
 	}
 
 	waiting := 0
@@ -356,7 +357,7 @@ func waitForRollouts(fetch func(context.Context) ([]kubeObject, error), base *ba
 			state, detail := rolloutRolling, "not found"
 			if o, ok := live[w.key]; ok {
 				if state, detail, err = rolloutStatus(o); err != nil {
-					return err
+					return nil, err
 				}
 			}
 			if w.wait && state != rolloutReady {
@@ -390,6 +391,9 @@ func waitForRollouts(fetch func(context.Context) ([]kubeObject, error), base *ba
 	var failed, preexisting []string
 	p("\nrollout summary:\n")
 	for _, w := range workloads {
+		if w.state != rolloutReady {
+			unready = append(unready, w.name)
+		}
 		status := "unchanged"
 		var notes []string
 		switch {
@@ -424,7 +428,7 @@ func waitForRollouts(fetch func(context.Context) ([]kubeObject, error), base *ba
 		if pollErr != nil {
 			err = fmt.Errorf("%w (last status poll failed: %v)", err, pollErr)
 		}
-		return err
+		return unready, err
 	}
-	return nil
+	return unready, nil
 }

@@ -112,14 +112,15 @@ func deploySingleApp(name string, extra []string) error {
 	}
 
 	slog.Info("deploying app", "app", name, "kind", d.Kind(), "target", d.Target, "action", action)
-	if _, err = deploy.Execute(cfg, name, d, res, action, deploy.Policy{PrintContext: printContext, Wait: waitTimeout(), WaitAll: deployWaitAll, ForceConflicts: deployForceConf}, extra); err != nil {
+	pol := deploy.Policy{PrintContext: printContext, Wait: waitTimeout(), WaitAll: deployWaitAll, ForceConflicts: deployForceConf}
+	result, err := deploy.Execute(cfg, name, d, res, action, pol, extra)
+	if err != nil {
 		return err
 	}
 	// Only after a successful apply, so retries of a failing deploy can't rotate out the last good snapshots.
 	if snapshotted && keep > 0 {
-		// Helm waits on its own; a manifest apply with --wait=false hasn't shown the rollout is good.
-		if d.Kind() == config.DeployManifest && waitTimeout() == 0 {
-			fmt.Fprintln(os.Stderr, "snapshot: retention skipped, the rollout wasn't checked (--wait=false)")
+		if why := deploy.RetentionSkip(d, pol, extra, result); why != "" {
+			fmt.Fprintf(os.Stderr, "snapshot: retention skipped, %s\n", why)
 		} else if err := deploy.PruneSnapshots(cfg, name, d, res, deploy.Policy{}, keep); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: %s deployed, but snapshot retention failed: %v\n", name, err)
 		}

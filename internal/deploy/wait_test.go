@@ -154,8 +154,25 @@ func testWait(t *testing.T, base *baseline, all bool, polls ...[]kubeObject) (st
 		i++
 		return objs, nil
 	}
-	err := waitForRollouts(fetch, base, waitSpec{Timeout: 30 * time.Millisecond, All: all, Interval: time.Millisecond}, &out)
+	_, err := waitForRollouts(fetch, base, waitSpec{Timeout: 30 * time.Millisecond, All: all, Interval: time.Millisecond}, &out)
 	return out.String(), err
+}
+
+// A deploy that succeeds past a workload it didn't wait on still names it as unready.
+func TestWaitForRollouts_ReportsUnready(t *testing.T) {
+	objs := []kubeObject{
+		workload(t, "Deployment", "web", 1, twoReplicas, deployReady),
+		workload(t, "Deployment", "stuck", 1, twoReplicas, deployDegraded),
+	}
+	fetch := func(context.Context) ([]kubeObject, error) { return objs, nil }
+	var out bytes.Buffer
+	unready, err := waitForRollouts(fetch, &baseline{objects: objs}, waitSpec{Timeout: 30 * time.Millisecond, Interval: time.Millisecond}, &out)
+	if err != nil {
+		t.Fatalf("unexpected error: %v\n%s", err, out.String())
+	}
+	if len(unready) != 1 || unready[0] != "apps/deployment/stuck" {
+		t.Errorf("unready: got %v", unready)
+	}
 }
 
 func TestWaitForRollouts_ChangedBecomesReady(t *testing.T) {
@@ -225,7 +242,7 @@ func TestWaitForRollouts_DeadlineBoundsSleepAndPolls(t *testing.T) {
 	}
 	var out bytes.Buffer
 	start := time.Now()
-	err := waitForRollouts(fetch, base, waitSpec{Timeout: 20 * time.Millisecond, Interval: time.Hour}, &out)
+	_, err := waitForRollouts(fetch, base, waitSpec{Timeout: 20 * time.Millisecond, Interval: time.Hour}, &out)
 	if err == nil {
 		t.Fatalf("expected a timeout, got success:\n%s", out.String())
 	}
@@ -271,7 +288,7 @@ func TestWaitForRollouts_ToleratesPollError(t *testing.T) {
 		return []kubeObject{workload(t, "Deployment", "web", 2, twoReplicas, `{"observedGeneration":2,"replicas":2,"updatedReplicas":2,"availableReplicas":2}`)}, nil
 	}
 	var out bytes.Buffer
-	if err := waitForRollouts(fetch, base, waitSpec{Timeout: time.Second, Interval: time.Millisecond}, &out); err != nil {
+	if _, err := waitForRollouts(fetch, base, waitSpec{Timeout: time.Second, Interval: time.Millisecond}, &out); err != nil {
 		t.Fatalf("unexpected error: %v\n%s", err, out.String())
 	}
 }

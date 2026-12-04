@@ -2,8 +2,11 @@ package deploy
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/deepak-science/kestrel/internal/config"
 )
 
 func day(d int) time.Time { return time.Date(2026, 11, d, 0, 0, 0, 0, time.UTC) }
@@ -87,6 +90,33 @@ func TestPlanRetention_ZeroKeepsAll(t *testing.T) {
 	snaps := []snapInfo{snapAt("data", "data-1", 1, true), snapAt("data", "data-2", 2, true)}
 	if plan := planRetention(snaps, map[string]time.Time{"apps/data": day(0)}, 0); len(plan.Delete) != 0 {
 		t.Errorf("delete: got %v, want none", names(plan.Delete))
+	}
+}
+
+func TestRetentionSkip(t *testing.T) {
+	manifest := config.Deploy{Manifests: "k8s/app", Target: "dev"}
+	helm := config.Deploy{Chart: "charts/app", Target: "dev"}
+	waited := Policy{Wait: time.Minute}
+	cases := map[string]struct {
+		d      config.Deploy
+		pol    Policy
+		extra  []string
+		result *ExecResult
+		want   string
+	}{
+		"verified rollout":      {manifest, waited, nil, &ExecResult{}, ""},
+		"wait off":              {manifest, Policy{}, nil, &ExecResult{}, "wasn't checked"},
+		"negative wait":         {manifest, Policy{Wait: -time.Second}, nil, &ExecResult{}, "wasn't checked"},
+		"unready workload":      {manifest, waited, nil, &ExecResult{Unready: []string{"apps/daemonset/agent"}}, "not ready: apps/daemonset/agent"},
+		"manifest dry run":      {manifest, waited, []string{"--dry-run=server"}, &ExecResult{}, "dry run"},
+		"helm waits on its own": {helm, Policy{}, nil, &ExecResult{}, ""},
+		"helm dry run":          {helm, Policy{}, []string{"--dry-run"}, &ExecResult{}, "dry run"},
+	}
+	for name, c := range cases {
+		got := RetentionSkip(c.d, c.pol, c.extra, c.result)
+		if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
+			t.Errorf("%s: got %q, want %q", name, got, c.want)
+		}
 	}
 }
 

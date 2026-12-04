@@ -5,7 +5,6 @@ import (
 	"os"
 	"time"
 
-	"github.com/deepak-science/kestrel/internal/config"
 	"github.com/deepak-science/kestrel/internal/deploy"
 	"github.com/deepak-science/kestrel/internal/guard"
 	"github.com/deepak-science/kestrel/internal/runner"
@@ -99,20 +98,21 @@ func ciDeploySingleApp(name string, extra []string) error {
 		}
 	}
 
-	if _, err = deploy.Execute(cfg, name, d, res, action, deploy.Policy{
+	pol := deploy.Policy{
 		Ambient:        true,
 		PrintContext:   true,
 		Wait:           waitTimeout(),
 		WaitAll:        deployWaitAll,
 		ForceConflicts: deployForceConf,
-	}, extra); err != nil {
+	}
+	result, err := deploy.Execute(cfg, name, d, res, action, pol, extra)
+	if err != nil {
 		return err
 	}
 	// Only after a successful apply, so retries of a failing deploy can't rotate out the last good snapshots.
 	if action == deploy.ActionApply && deploySnapshot && keep > 0 {
-		// Helm waits on its own; a manifest apply with --wait=false hasn't shown the rollout is good.
-		if d.Kind() == config.DeployManifest && waitTimeout() == 0 {
-			fmt.Fprintln(os.Stderr, "snapshot: retention skipped, the rollout wasn't checked (--wait=false)")
+		if why := deploy.RetentionSkip(d, pol, extra, result); why != "" {
+			fmt.Fprintf(os.Stderr, "snapshot: retention skipped, %s\n", why)
 		} else if err := deploy.PruneSnapshots(cfg, name, d, res, deploy.Policy{Ambient: true}, keep); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: %s deployed, but snapshot retention failed: %v\n", name, err)
 		}
