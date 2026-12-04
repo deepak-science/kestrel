@@ -52,4 +52,4 @@ jobs:
           args=()
           if [[ "$DRY_RUN" == "true" ]]; then args+=(--dry-run); fi
           if [[ -n "$BUMP" ]]; then args+=(--bump "$BUMP"); fi
-          nix develop --command hanko seal "${args[@]}"
+          nix develop .#ci --command hanko seal "${args[@]}"

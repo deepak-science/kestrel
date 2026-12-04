@@ -22,7 +22,7 @@ jobs:
       - uses: DeterminateSystems/flakehub-cache-action@c06e3f8bbeba5b1490ec55614d991c4940c95aee # v3.24.4
       - name: Check gomod2nix.toml is current
         run: |
-          nix develop --command gomod2nix
+          nix develop .#ci --command gomod2nix
           git diff --exit-code gomod2nix.toml || {
             echo "::error file=gomod2nix.toml::stale; run 'just chores' and commit"
             exit 1
