@@ -1,0 +1,111 @@
+# Pruning manifest deploys — design
+
+Status: **proposed, not implemented.** Open decisions are listed at the end.
+
+## Problem
+
+Removing a file from a manifest dir leaves its object running; it has to be deleted by hand. The same is true one level up: deleting a `deploys:` entry, or pointing it at another target, leaves the whole app behind. Nothing reports either case, because `kubectl diff` only sees objects that are still in git.
+
+Helm deploys don't have the first problem (helm deletes what a chart stops rendering), but a removed or moved helm deploy is orphaned the same way.
+
+## Shape
+
+kest records what each manifest deploy applied, in the cluster, and uses that record for three things:
+
+- **Prune:** a deploy with `prune: true` deletes objects it applied before and no longer renders.
+- **Report:** `kest drift` lists orphaned objects and orphaned deploys on every target.
+- **Remove:** an explicit verb deletes a deploy that config no longer has an entry for.
+
+Sweeps report and deploys act. `kest drift` never deletes anything.
+
+## Inventory
+
+One ConfigMap per deploy, written after a successful apply.
+
+- **Namespace:** a dedicated one per cluster, `kest-system` by default and overridable per target. kest creates it if missing. A deploy's own namespace can be empty, span several, or be created by the manifests themselves, so it can't hold the record.
+- **Labels:** `app.kubernetes.io/managed-by=kest` and `kest/deploy=<app>`, the convention snapshots use. One list call per target finds every inventory.
+- **Contents:** the applied object keys (apiVersion, kind, namespace, name), the git commit, and a timestamp. No manifests, no values, no revision history.
+- **A ConfigMap, not a Secret:** nothing in it is sensitive.
+
+```yaml
+# .kestconfig
+deploys:
+  hello:
+    manifests: k8s-manifests/hello
+    target: homelab
+    inventory: true   # implied by prune: true
+    prune: true
+```
+
+`inventory:` is opt-in at first, per deploy or project-wide, and becomes the default once it has run across real deploys (the path `server_side` took). `inventory: false` then opts out. Orphan reporting only covers deploys that write one.
+
+A failed inventory write is a warning when `prune` is off and an error when it's on.
+
+## Owned set
+
+Drift and removal work on a deploy's owned set, which has two providers:
+
+- **Manifest deploys:** the kest inventory.
+- **Helm deploys:** the release manifest (`helm get manifest`), which drift already reads.
+
+## Pruning on deploy
+
+The prune set is the previous inventory minus the objects the deploy renders now.
+
+1. `--diff` and `--confirm` list each candidate as `pruned`, alongside the normal diff.
+2. The apply runs. If it fails, or applies partially, nothing is pruned and the inventory is left as it was.
+3. Each candidate is read from the cluster, then deleted unless a guardrail below holds it back.
+4. The inventory is rewritten to the applied set.
+
+The first deploy with an inventory only records; objects orphaned before that still need a manual delete.
+
+### Guardrails
+
+- **Empty render:** if the deploy renders no objects, kest refuses to prune, so a bad path can't delete everything.
+- **Claimed objects:** an object in the rendered set of any deploy on that target is never pruned, whichever inventory lists it. This covers a renamed deploy and two deploys that share a Namespace.
+- **Protected kinds:** Namespaces, PersistentVolumeClaims, PersistentVolumes, and CustomResourceDefinitions are reported but not deleted unless the deploy opts in per kind.
+- **Keep annotation:** an object annotated `kest/resource-policy: keep` or `helm.sh/resource-policy: keep` is not deleted. The annotation is read from the live object, since its file is already gone from git, so `kubectl annotate` can protect something after the fact. A kept object is printed as `kept` and dropped from the inventory.
+
+## Fleet reporting
+
+`kest drift` / `kestci drift` list inventories and helm releases per target and compare them with config:
+
+| Orphan | Detected as |
+|---|---|
+| File removed from a manifest dir | inventory minus rendered set |
+| Deploy entry deleted | owned set on the cluster with no matching deploy |
+| Deploy moved to another target | owned set on a target the deploy no longer names |
+
+Each is a drift detail and counts toward exit code 2. The first is reported for any deploy with an inventory, whether or not `prune` is on.
+
+## Removing a deploy
+
+An orphaned deploy has no entry to run, so it needs its own verb:
+
+```
+kest deploy --remove hello --target homelab
+```
+
+It lists the owned set, prompts, deletes with the same guardrails as a prune, then deletes the inventory (or uninstalls the release for a helm deploy).
+
+## What this is not
+
+The inventory is the same idea as a helm release record, and that is the only part of helm kest takes on. No revision history, no rollback, no hooks, no stored manifests. A deploy that needs those should be a chart.
+
+It is also not a reconcile loop: nothing is deleted outside a deploy or remove the operator ran.
+
+## Alternatives considered
+
+- **`kubectl apply --prune` with a label selector.** Legacy, and it deletes anything matching the selector that isn't in the current apply, including objects other tools created.
+- **ApplySets (`kubectl apply --applyset`).** Still alpha behind `KUBECTL_APPLYSET=true`. `kubectl diff` doesn't show what an ApplySet would prune, so kest would compute the prune set itself anyway, and one ApplySet per deploy can't describe an orphaned or moved deploy.
+- **Labels on every object instead of an inventory.** Needs kest to rewrite manifests before applying, and a fleet query has to list every kind on the cluster rather than one ConfigMap list.
+- **Local recorded state.** Per-machine, so laptops and CI would disagree about what was applied.
+- **Convert to a chart.** A deploy that needs pruning becomes a local chart with raw manifests in `templates/`. No kest code, but objects are applied by helm rather than as field manager `kest`, which the change summary and foreign-field drift rely on. Helm orders by kind rather than the `NN-` filename convention, and existing objects need adopting into the release.
+- **Synthesize a chart from the manifest dir.** Same costs as converting, hidden behind kest.
+
+## Open decisions
+
+- **Project identity.** Two repos deploying an app of the same name to one cluster would share an inventory name. Either an explicit `project:` key in `.kestconfig`, or a name derived from something stable.
+- **kestci and orphaned deploys.** Report only, or allowed to remove. Report only is the safer default: a deleted config line shouldn't delete an app unattended.
+- **kestci and pruning.** Whether `prune: true` applies unattended in CI, or needs a cap on how many objects one run may delete.
+- **Protected kinds.** Whether the list above is right, and the config shape for opting in.
