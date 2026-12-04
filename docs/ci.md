@@ -113,6 +113,45 @@ The first two fan out one job per root via a matrix, which keeps each root's log
 status separate. `kestci plan --changed` in a single job is the simpler
 alternative for PR plans. Keep the matrix list scoped to Tier-3 stacks.
 
+### Deploying changed apps on push
+
+`kestci deploy --changed=<ref>` deploys the apps whose inputs changed since a ref ([what counts as an input](deploy.md#deploying-what-changed)). On a push to the default branch the merge-base default is `HEAD`, so pass the push's previous commit. It needs history: `fetch-depth: 0`, or deep enough to reach the ref.
+
+```yaml
+- name: Deploy changed apps
+  run: kestci deploy --changed="${{ github.event.before }}"
+```
+
+That one job stops at the first failed app. To give each app its own job, log and concurrency group, list the selection and feed it to a matrix:
+
+```yaml
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      apps: ${{ steps.list.outputs.apps }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+      # install kestci as in the examples
+      - id: list
+        run: echo "apps=$(kestci deploy --list --json --changed="${{ github.event.before }}")" >>"$GITHUB_OUTPUT"
+  deploy:
+    needs: changes
+    if: needs.changes.outputs.apps != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJSON(needs.changes.outputs.apps) }}
+    concurrency: deploy-${{ matrix.app }}
+    steps:
+      # checkout, install, kubeconfig
+      - run: kestci deploy "${{ matrix.app }}"
+```
+
+`github.event.before` is all zeros on a branch's first push; fall back to `HEAD~1` or deploy everything. A push that follows a failed deploy only diffs from that push, so the failed app isn't retried unless it changed again: re-run the failed job. Selecting by what was last applied to the cluster is on the [roadmap](roadmap.md).
+
 ## Current limitations (CI ergonomics)
 
 These are known gaps where `kestci` lags `kest swoop`; they shape the examples

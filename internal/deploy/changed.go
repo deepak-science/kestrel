@@ -1,0 +1,215 @@
+package deploy
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+
+	"github.com/deepak-science/kestrel/internal/config"
+	"github.com/deepak-science/kestrel/internal/swoop"
+)
+
+// Selection narrows the configured deploys for a batch or a listing.
+type Selection struct {
+	// Target limits to deploys on one target.
+	Target string
+	// Changed limits to deploys whose inputs changed: "true" diffs against the merge-base with main, anything else is a git ref. Empty is off.
+	Changed string
+}
+
+// Selected is what a Selection matched.
+type Selected struct {
+	// Names are sorted. Empty only for a Changed selection, where it means nothing changed.
+	Names []string
+	// Ref is what Changed was diffed against.
+	Ref string
+	// Removed are deploys .kestconfig had at Ref and no longer has. Nothing deploys them; their objects are still on the cluster.
+	Removed []string
+}
+
+// Select applies a Selection to the configured deploys.
+func Select(cfg *config.Config, sel Selection) (Selected, error) {
+	names := cfg.DeployNames()
+	if sel.Target != "" {
+		names = cfg.DeploysForTarget(sel.Target)
+	}
+	if len(names) == 0 {
+		return Selected{}, errors.New("no deploys found")
+	}
+	if sel.Changed == "" {
+		return Selected{Names: names}, nil
+	}
+
+	ref := sel.Changed
+	if ref == "true" {
+		ref = ""
+	}
+	ch, err := swoop.ChangedFiles(cfg.ProjectDir(), ref)
+	if err != nil {
+		return Selected{}, fmt.Errorf("detecting changed deploys: %w", err)
+	}
+	files := make([]string, len(ch.Files))
+	for i, f := range ch.Files {
+		files[i] = filepath.Join(ch.RepoRoot, f)
+	}
+
+	out := Selected{Ref: ch.Ref}
+	var old *config.Config
+	configChanged := cfg.Sources.Project != "" && slices.Contains(files, cfg.Sources.Project)
+	if configChanged {
+		if old = configAt(cfg.Sources.Project, ch.Ref); old != nil {
+			for name := range old.Deploys {
+				if _, ok := cfg.Deploys[name]; !ok {
+					out.Removed = append(out.Removed, name)
+				}
+			}
+			slices.Sort(out.Removed)
+		}
+	}
+	out.Names = changedDeploys(cfg, old, configChanged, names, files)
+	return out, nil
+}
+
+// configAt reads the project config as of ref. Nil means there was none, or it didn't parse: every deploy then counts as new.
+func configAt(configPath, ref string) *config.Config {
+	cmd := exec.Command("git", "show", ref+":./"+filepath.Base(configPath))
+	cmd.Dir = filepath.Dir(configPath)
+	data, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	old, err := config.Parse(data)
+	if err != nil {
+		return nil
+	}
+	return old
+}
+
+// changedDeploys is the pure logic: the names whose config entry differs from old's, or that have an input among files (absolute paths).
+func changedDeploys(cfg, old *config.Config, configChanged bool, names, files []string) []string {
+	var out []string
+	for _, name := range names {
+		d := cfg.Deploys[name]
+		changed := configChanged && entryChanged(cfg, old, name)
+		for i := 0; !changed && i < len(files); i++ {
+			changed = isInput(cfg, d, files[i])
+		}
+		if changed {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// isInput reports whether file is something the deploy applies or runs.
+func isInput(cfg *config.Config, d config.Deploy, file string) bool {
+	if d.Manifests != "" {
+		m := cfg.ProjectPath(d.Manifests)
+		if file == m {
+			return true
+		}
+		// kubectl apply -f <dir> reads these extensions only, and not subdirectories.
+		if filepath.Dir(file) == m && slices.Contains([]string{".yaml", ".yml", ".json"}, filepath.Ext(file)) {
+			return true
+		}
+	}
+	// A chart with a repo, or an OCI ref, isn't in this repo.
+	if d.Chart != "" && d.Repo == "" && !strings.Contains(d.Chart, "://") {
+		chart := cfg.ProjectPath(d.Chart)
+		if file == chart || strings.HasPrefix(file, chart+string(filepath.Separator)) {
+			return true
+		}
+	}
+	for _, p := range append(slices.Clone(d.Values), cfg.EffectiveDeployScriptsForDeploy(d)...) {
+		if file == cfg.ProjectPath(p) {
+			return true
+		}
+	}
+	return false
+}
+
+// entryChanged compares what a deploy applies, and where, between old and cfg. Snapshot settings don't count: they change no object.
+func entryChanged(cfg, old *config.Config, name string) bool {
+	if old == nil {
+		return true
+	}
+	was, ok := old.Deploys[name]
+	if !ok {
+		return true
+	}
+	now := cfg.Deploys[name]
+	if !slices.Equal(cfg.EffectiveDeployScriptsForDeploy(now), old.EffectiveDeployScriptsForDeploy(was)) {
+		return true
+	}
+	if !reflect.DeepEqual(applied(now), applied(was)) {
+		return true
+	}
+	// ProjectTargets, not Targets: a target that only the global config defines isn't in git on either side.
+	a, b := cfg.ProjectTargets[now.Target], old.Targets[was.Target]
+	a.Snapshot, b.Snapshot = config.TargetSnapshotConfig{}, config.TargetSnapshotConfig{}
+	return !reflect.DeepEqual(a, b)
+}
+
+func applied(d config.Deploy) config.Deploy {
+	d.DeployScripts = nil
+	d.SnapshotClass, d.SnapshotSkip, d.SnapshotKeep, d.SnapshotOnDeploy = "", nil, nil, nil
+	return d
+}
+
+// CheckBatchFlags rejects flag combinations around --changed / --list. nargs and atDash are cobra's len(args) and ArgsLenAtDash.
+func CheckBatchFlags(changed string, list, asJSON bool, nargs, atDash int) error {
+	if asJSON && !list {
+		return errors.New("--json needs --list")
+	}
+	positional := atDash
+	if atDash < 0 {
+		positional = nargs
+	}
+	if (changed != "" || list) && positional > 0 {
+		// `--changed HEAD~1` parses as --changed plus an argument, which would otherwise reach kubectl/helm.
+		return errors.New("--changed and --list select the apps, so they take no app argument; pass a ref as --changed=<ref>")
+	}
+	return nil
+}
+
+// PrintSelection writes the selected names, one per line or as a JSON array.
+func PrintSelection(w io.Writer, names []string, asJSON bool) error {
+	if asJSON {
+		if names == nil {
+			names = []string{}
+		}
+		return json.NewEncoder(w).Encode(names)
+	}
+	for _, n := range names {
+		if _, err := fmt.Fprintln(w, n); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Notes are the lines a Changed selection reports before acting: removed deploys, and nothing having changed.
+func (s Selected) Notes() []string {
+	var notes []string
+	for _, name := range s.Removed {
+		notes = append(notes, fmt.Sprintf("note: deploy %q was removed from .kestconfig since %s; nothing deploys it now, and its objects are still on the cluster", name, shortRef(s.Ref)))
+	}
+	if s.Ref != "" && len(s.Names) == 0 {
+		notes = append(notes, fmt.Sprintf("no deploys changed since %s", shortRef(s.Ref)))
+	}
+	return notes
+}
+
+// shortRef abbreviates a full commit hash and leaves a named ref alone.
+func shortRef(ref string) string {
+	if len(ref) == 40 && strings.Trim(ref, "0123456789abcdef") == "" {
+		return ref[:12]
+	}
+	return ref
+}

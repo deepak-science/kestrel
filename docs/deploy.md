@@ -93,9 +93,31 @@ kest deploy gitea --snapshot=false   # skip the snapshot snapshot_on_deploy woul
 kest snapshot gitea                  # just the snapshots
 kest deploy --all                    # every app
 kest deploy --all --target homelab   # every app on a target
+kest deploy --changed                # apps whose inputs changed since the merge-base with main
+kest deploy --changed=HEAD~1         # ...or since a ref
+kest deploy --list --changed=HEAD~1  # print that selection, deploy nothing
 kest deploy gitea -- --validate=strict  # pass extra args straight to kubectl/helm
 kest deploy gitea --force            # bypass guards (CI-only, clean-worktree, branch)
 ```
+
+### Deploying what changed
+
+`--changed[=<ref>]` selects the deploys with an input that differs between a git ref and the working tree. A deploy's inputs are:
+
+- its manifest directory: `.yaml`, `.yml` and `.json` files directly in it, which is what `kubectl apply -f` reads. Other files and subdirectories don't count.
+- a local chart directory, recursively. A chart with `repo:` or an `oci://` ref isn't in the repo.
+- its `values:` files and its deploy scripts, including inherited `helm.deploy_scripts`.
+- its own `.kestconfig` entry and its target's, compared field by field with the config at the ref. This is how a bumped `version:` on a third-party chart is seen. Snapshot settings don't count, since they change no object.
+
+What a deploy script reads isn't tracked, only the script itself.
+
+Without a ref, the base is the merge-base with `main`/`master`, the same default as `kest swoop --changed`. On the default branch that is `HEAD`, so only uncommitted changes show: pass a ref there. Give the ref with `=`; `--changed HEAD~1` is refused, since the ref would be read as an argument.
+
+Nothing changed is not an error: kest says so and exits 0. A `deploys:` entry removed since the ref is reported and left alone; its objects stay on the cluster until you delete them.
+
+`--list` prints the selection, one name per line, and deploys nothing. It works with `--target` and `--changed`, or alone for every deploy. `--list --json` prints a JSON array.
+
+A `--changed` batch deploys in name order and stops at the first failure, like `--all`.
 
 `--diff` is the plan analog: `helm upgrade --dry-run` for charts, `kubectl diff`
 for manifests (a present diff exits non-zero — kest treats that as "there's a

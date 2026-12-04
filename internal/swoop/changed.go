@@ -12,19 +12,7 @@ import (
 // relative to the given git ref. If ref is empty, it defaults to the merge-base
 // with main (or master).
 func ChangedRoots(roots []Root, baseDir, ref string) ([]Root, error) {
-	if ref == "" {
-		var err error
-		ref, err = mergeBase(baseDir)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	repoRoot, err := repoRootFrom(baseDir)
-	if err != nil {
-		return nil, err
-	}
-	changedFiles, err := gitDiffFiles(repoRoot, ref)
+	ch, err := ChangedFiles(baseDir, ref)
 	if err != nil {
 		return nil, err
 	}
@@ -33,7 +21,36 @@ func ChangedRoots(roots []Root, baseDir, ref string) ([]Root, error) {
 	for _, r := range roots {
 		modules[r.Path] = LocalModuleDirs(r.AbsPath)
 	}
-	return matchChangedFiles(roots, modules, repoRoot, changedFiles), nil
+	return matchChangedFiles(roots, modules, ch.RepoRoot, ch.Files), nil
+}
+
+// Changes is a git diff between a ref and the working tree.
+type Changes struct {
+	// Ref is the ref diffed against: the one asked for, or the merge-base it defaulted to.
+	Ref string
+	// RepoRoot is built from the dir asked about, so it compares cleanly with paths joined onto that dir.
+	RepoRoot string
+	// Files are relative to RepoRoot.
+	Files []string
+}
+
+// ChangedFiles diffs ref against the working tree of the repo holding dir. An empty ref means the merge-base with main (or master).
+func ChangedFiles(dir, ref string) (Changes, error) {
+	if ref == "" {
+		var err error
+		if ref, err = mergeBase(dir); err != nil {
+			return Changes{}, err
+		}
+	}
+	repoRoot, err := repoRootFrom(dir)
+	if err != nil {
+		return Changes{}, err
+	}
+	files, err := gitDiffFiles(repoRoot, ref)
+	if err != nil {
+		return Changes{}, fmt.Errorf("git diff %s: %w", ref, err)
+	}
+	return Changes{Ref: ref, RepoRoot: repoRoot, Files: files}, nil
 }
 
 // repoRootFrom returns the repo root as a path built from dir, so it compares cleanly with Root.AbsPath even when --show-toplevel would resolve a symlink.
