@@ -12,19 +12,7 @@ import (
 // relative to the given git ref. If ref is empty, it defaults to the merge-base
 // with main (or master).
 func ChangedRoots(roots []Root, baseDir, ref string) ([]Root, error) {
-	if ref == "" {
-		var err error
-		ref, err = mergeBase(baseDir)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	repoRoot, err := repoRootFrom(baseDir)
-	if err != nil {
-		return nil, err
-	}
-	changedFiles, err := gitDiffFiles(repoRoot, ref)
+	ch, err := ChangedFiles(baseDir, ref)
 	if err != nil {
 		return nil, err
 	}
@@ -33,7 +21,36 @@ func ChangedRoots(roots []Root, baseDir, ref string) ([]Root, error) {
 	for _, r := range roots {
 		modules[r.Path] = LocalModuleDirs(r.AbsPath)
 	}
-	return matchChangedFiles(roots, modules, repoRoot, changedFiles), nil
+	return matchChangedFiles(roots, modules, ch.RepoRoot, ch.Files), nil
+}
+
+// Changes is a git diff between a ref and the working tree.
+type Changes struct {
+	// Ref is the ref diffed against: the one asked for, or the merge-base it defaulted to.
+	Ref string
+	// RepoRoot is built from the dir asked about, so it compares cleanly with paths joined onto that dir.
+	RepoRoot string
+	// Files are relative to RepoRoot.
+	Files []string
+}
+
+// ChangedFiles diffs ref against the working tree of the repo holding dir. An empty ref means the merge-base with main (or master).
+func ChangedFiles(dir, ref string) (Changes, error) {
+	if ref == "" {
+		var err error
+		if ref, err = mergeBase(dir); err != nil {
+			return Changes{}, err
+		}
+	}
+	repoRoot, err := repoRootFrom(dir)
+	if err != nil {
+		return Changes{}, err
+	}
+	files, err := gitDiffFiles(repoRoot, ref)
+	if err != nil {
+		return Changes{}, fmt.Errorf("git diff %s: %w", ref, err)
+	}
+	return Changes{Ref: ref, RepoRoot: repoRoot, Files: files}, nil
 }
 
 // repoRootFrom returns the repo root as a path built from dir, so it compares cleanly with Root.AbsPath even when --show-toplevel would resolve a symlink.
@@ -87,18 +104,27 @@ func mergeBase(dir string) (string, error) {
 	return "", fmt.Errorf("--changed: no merge-base with main or master (a shallow checkout needs fetch-depth: 0); pass a ref, e.g. --changed=HEAD~1")
 }
 
-// gitDiffFiles returns the files changed between ref and the working tree, relative to the repo root.
+// gitDiffFiles returns the files changed between ref and the working tree, untracked ones included, relative to the repo root.
 // A local module can live outside the discovery base, so the diff must cover the whole repo; --no-relative overrides a user's diff.relative=true.
 func gitDiffFiles(repoRoot, ref string) ([]string, error) {
-	cmd := exec.Command("git", "diff", "--name-only", "--no-relative", ref)
+	// --no-renames lists a moved file under both paths: the directory it left changed too.
+	// -z, here and below: without it git quotes and escapes names with non-ASCII characters.
+	cmd := exec.Command("git", "diff", "--name-only", "--no-relative", "--no-renames", "-z", ref)
 	cmd.Dir = repoRoot
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, err
 	}
+	// git diff skips untracked files, and a new file is a change to whatever reads its directory.
+	cmd = exec.Command("git", "ls-files", "--others", "--exclude-standard", "-z")
+	cmd.Dir = repoRoot
+	untracked, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
 
 	var files []string
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+	for _, line := range strings.Split(string(out)+string(untracked), "\x00") {
 		if line != "" {
 			files = append(files, line)
 		}

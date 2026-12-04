@@ -53,11 +53,133 @@ Applying roots and deploying apps one at a time is almost always the right unit,
   - **Exclusions in project config — DONE.** `drift.exclude_roots` / `drift.exclude_deploys` in `.kestconfig` hold the checks a sweep skips, each with a required `reason` and an optional `only: kest|kestci` for an exclusion that applies to one posture. Excluded checks, configured or by flag, stay in the table and `--json` as skipped with the reason, and don't affect the exit code. Flags add to the configured list. Open: an ignore list finer than a whole deploy (see the helm item above).
   - **Shared selection.** Drift's `--dir` / `--target` / `--only` filters are a separate, smaller implementation than `swoop.Select`. Sharing it would bring target globs, `--changed`, and one no-match rule to the sweep.
 - **Foreign-field drift — DONE**, as part of the sweep. Fields owned by a `kubectl` / `kubectl-*` field manager are reported per object and path when git doesn't set them (per a server-side dry-run apply as `kest`; an old patch co-owning a git-set field with the same value is harmless), except client-side apply (kest's own manager when `server_side: false`) and `kubectl-rollout`. Open: fields owned by third-party controllers and operators aren't flagged, since telling legitimate controllers from drift needs an allowlist.
-- **Dependency order.** Roots read each other through `terraform_remote_state` and data sources, and apps depend on platform roots. A declared or inferred graph would let a batch apply in order and let `--changed` pull in downstream roots. Inferring from `terraform_remote_state` backend keys is plausible; declaring it in `.kestconfig` is the fallback.
-- **Version inventory.** One report of what's pinned where: tf/tofu pins, provider lock versions, chart versions, image tags. This turns an upgrade cycle into a checklist, and `swoop list` already has half the columns.
-- **Recorded state.** kest already records last plan/apply per root. Extending that to deploys, and to drift results, gives "last known good" and "stale for N days" without re-running anything.
-
 Guardrail: the fleet layer reads and reports by default. Any fleet-wide apply stays an explicit batch with a summary, never an implicit side effect of a sweep.
+
+### The gap: a sweep, but no view
+
+`kest drift` answers "does live match git" by re-running every check. Nothing answers "what is the state of everything" without running anything.
+
+| | roots | deploys |
+|---|---|---|
+| list with pins, dirty, last activity | `swoop list` | nothing |
+| recorded last plan / apply | local state file, times only | nothing |
+| selection (`--changed`, globs, one no-match rule) | `swoop.Select` | `--all` / `--target` only |
+| drift | `kest drift` | `kest drift` |
+
+Field evidence, from one consumer's CI and scripts built around kest:
+
+- A deploy workflow reimplements `--changed` for deploys in shell: `git diff` on the manifest dirs, filtered through a hand-kept list of app names. The list had already fallen behind `deploys:`, so one app's changes never deployed from CI.
+- A drift workflow parses the table with awk and re-plans every drifted root to get the full plan into the job summary. The sweep had already run that plan and kept one line of it.
+- A separate script scrapes image tags, chart versions and platform versions out of git for an "outdated" report. That is the version inventory below, living outside kest.
+- `swoop list` showed roots split across two tofu patch versions. Nothing reports the skew.
+- CI runs most applies and every scheduled sweep, so the laptop's recorded state describes only what the laptop did.
+- A runbook for adding one app lists four units in order: a namespaces root, the app's own root, a CI-permissions root, then the deploy.
+- Several roots are excluded from the CI sweep with `only: kestci`. They are checked only when someone sweeps locally, and nothing says how long ago that was.
+
+### Candidates
+
+Rough build order. Each lists the shape first, then where it gets hard.
+
+#### 1. Selection for deploys (`deploy --changed`)
+
+One selection for roots and deploys, on `kest` and `kestci`: a deploy is selected when any of its inputs changed.
+
+**DONE for an explicit base:** `deploy --changed[=<ref>]` and `deploy --list [--json]` on both binaries ([deploy.md](deploy.md#deploying-what-changed)). Inputs are the manifest dir (non-recursive, kubectl's extensions), a local chart dir, values files, deploy scripts, and the deploy's and its target's `.kestconfig` entries compared with the config at the ref. A removed deploy is reported and not acted on; an empty selection exits 0. Still open: the last-applied base (needs the record in 2), keep-going for a batch (a matrix over `--list --json` covers it for now), and sharing one `Select` with roots and drift.
+
+- **Inputs are wider than the manifest dir.** Values files, a local chart directory, deploy scripts (including inherited `helm.deploy_scripts`), the deploy's own `.kestconfig` entry and its target's entry. A remote chart's `version:` bump exists only in `.kestconfig`, so the old config has to be read from the base ref (`git show <ref>:.kestconfig`) and compared entry by entry.
+- **"Changed since what" has no good answer on the default branch.** `ChangedRoots` defaults to the merge-base with main, which on main is `HEAD`, so nothing is ever changed. CI's own "previous push" SHA works until a deploy fails: the next push diffs from the failed commit forward and the failed app is never retried. The correct base is the commit last applied to the cluster, which is the record in (2). Until then `--changed=<ref>` is the only honest form on kestci.
+- **Removed things.** A deleted manifest dir or `deploys:` entry is a change with nothing left to deploy. It belongs to pruning ([pruning.md](pruning.md)); `--changed` should name it and not act.
+- **Empty selection.** `--dir` and `--target` matching nothing are errors so a typo can't shrink a sweep. `--changed` matching nothing is the normal case in CI and has to exit 0.
+- **Batch shape.** `deploy --all` stops at the first failure. CI consumers run a matrix so one app's failure doesn't block the rest, with a concurrency group per app. `--changed` needs either keep-going with a summary and a non-zero exit, or a `--list` / `--json` mode that only prints the selection for a matrix to consume. Probably both.
+- **Manifest dirs aren't recursive.** `kubectl apply -f dir` ignores subdirectories, so a change under one must not select the deploy.
+- **Deploy scripts read whatever they like.** A script's own inputs are invisible; only the script file can count.
+
+#### 2. Records
+
+What ran, where, from which commit. Roots have a local file with timestamps; deploys have nothing.
+
+Deploys can write to the cluster, and [pruning.md](pruning.md) already proposes a ConfigMap per deploy holding commit and timestamp. Add an input fingerprint, kest version, binary (`kest` / `kestci`) and whether the worktree was dirty.
+
+- **Record and inventory want different defaults.** The inventory (object keys) is opt-in per deploy because pruning acts on it. A view needs the record for every deploy or it has holes. Either split them, or make the ConfigMap always-on with the object list optional.
+- **RBAC.** The record lives in a dedicated namespace because a deploy's own namespace may not exist yet or may span several. A CI ServiceAccount scoped to app namespaces can't write there, and can't create the namespace. An always-on record turns that into a failed deploy or a warning nobody reads. Namespaced deploys could keep the record in their own namespace; that doesn't cover deploys that create their namespace or span several.
+- **A commit is a weak key.** A local deploy can be from a dirty tree or an unmerged branch, and the commit may be missing from a shallow clone or gone after a rebase. A fingerprint of the inputs (what `rootFingerprint` does for saved plans) compares without git history: "changed since apply" is a hash mismatch. Keep the commit for display.
+- **The fingerprint has blind spots.** Unpinned chart versions, `-- extra args`, `--force-conflicts`, anything a deploy script reads. Record the flags; treat an unpinned remote chart as always unknown.
+- **Partial applies.** The record is written after success. A manifest apply that fails halfway leaves the cluster ahead of the record, and helm's `--atomic` rollback does not. A failed apply should mark the record `failed at <commit>` instead of leaving the last good one looking current.
+- **Helm deploys have a release record but no commit.** Release labels or `--description` could carry commit and fingerprint (to verify across helm 3 and 4), which keeps helm deploys out of the ConfigMap entirely.
+- **Project identity.** Already open in pruning.md: two repos with a same-named deploy on one cluster collide.
+
+Roots have no shared place to write.
+
+- **Local state is per checkout.** The file is keyed by a hash of the absolute project path, so a second worktree or a CI checkout is a different project. It is also unlocked: two kest processes race.
+- **It records times only.** No commit, no fingerprint, no result for apply. Adding the saved-plan fingerprint at apply gives "config changed since last apply" locally for free.
+- **Reading the backend is tempting and wrong.** State has a serial and a modified time, but refresh, import and `state mv` all write it, it holds no commit, and `state pull` across every root needs init, credentials and seconds per root.
+- **Writing beside the state is backend-specific.** A sibling object works for S3 and means nothing for other backends.
+- **A CI artifact couples kest to a CI vendor** if kest fetches it. If kest only reads a file (`kest status --from sweep.json`), the consumer owns transport and kest stays ignorant. This is the cheap first step.
+
+#### 3. `kest status`
+
+One table of every root and deploy, offline by default: target, pins, dirty, changed since last apply, last apply, last drift result and its age, excluded or not. `--live` runs the sweep. `swoop list` is this table for roots.
+
+- **Offline and complete pull apart.** Deploy records are in the cluster, so reading them needs credentials and one list call per target. Either status reads clusters by default (an SSO prompt for a "status" command), or it shows a cached copy with its age.
+- **Every cell has a source and an age.** Local state, a cluster record and an imported sweep can disagree. The table has to say which it is showing, or a stale "clean" reads as current.
+- **Unknown is the common value at first.** No record yet, an excluded check, an unreachable target. It needs its own rendering and must never collapse into clean.
+- **Width.** Roots and deploys share few columns. One table with blanks, or two tables under one command.
+
+#### 4. Drift report and history
+
+Enough detail in the sweep's own output that nobody re-runs checks, plus memory across sweeps.
+
+**DONE for root detail:** a drifted root's table rows and `--json` `details` list each changed resource and attribute, rendered by the `--summary` code with sensitive values masked. The sweep plans to a planfile in a private temp dir, deleted when the check ends, so a saved `kest.tfplan` is untouched. History, finding keys and the schema version below are still open.
+
+- **The root check keeps one line.** `DriftPlan` captures stdout and stores the summary line. A resource-level summary comes from `show -json` on a planfile, and the sweep writes none.
+- **A sweep planfile can't use the saved-plan path.** `.terraform/kest.tfplan` may be a reviewed plan waiting for `apply --plan`. Sweep plans go to a temp path and are deleted. They hold secrets in plaintext, on a CI runner.
+- **Raw plan text in a job summary leaks** anything not marked sensitive. Consumers do this today. The `--summary` renderer masks; a `--report` should use it and never raw output.
+- **Findings have no identity.** `Item.Details` is free text. "New since last sweep" needs a stable key per finding (kind, name, object, field path), or a wording change in a release reads as all-new drift. `--json` also has no schema version, timestamp or target.
+- **Flapping.** Charts that render a random value drift every sweep, and one network error would reset a "drifted since" clock. An errored check has to carry the previous finding forward, not clear it.
+- **The baseline needs a home,** the same problem as root records. Same answer: `--baseline <file>` in, updated file out, transport is the consumer's.
+- **Metrics.** A Prometheus text rendering of the result is cheap. kest pushing anywhere is not its job.
+
+#### 5. Version inventory
+
+What is pinned where, from git alone, with skew flagged. Whether something newer exists upstream stays out: querying registries is a different tool.
+
+- **kest sees the easy half.** Version pins, `.terraform.lock.hcl` provider versions, a helm deploy's `version:` and images in manifest dirs (the object parsing in `wait.go` already reads them) are all plain reads.
+- **The other half is inside HCL.** `helm_release` chart versions and image strings in terraform are where a platform's versions live, and kest has no HCL parser: `inspect.go` and module discovery are line scans. A scan finds literals and misses anything behind a variable or local. A report that silently omits half the versions is worse than a script that knows its own limits.
+- **Helm deploy images need a render,** which needs a network pull for remote charts and a cluster for a faithful one.
+- **Some versions aren't kest's at all** (cluster and node OS versions).
+- So: emit what is known exactly, as JSON, and mark coverage per unit. A consumer's script merges the rest. Skew detection across roots (pins, providers) is complete with the easy half alone and is the part worth shipping first.
+
+#### 6. Coverage
+
+What nobody is checking. Mostly rows in `status`, plus `doctor` warnings.
+
+- Excluded units with the age of their last check by the other binary. This needs records from both sides, so it inherits (2).
+- Manifest or chart directories with no `deploys:` entry. `config init` already discovers these; template or scratch directories need an ignore list.
+- `roots:` keys matching no root (already listed under kube context).
+- Cluster-side orphans, in pruning.md.
+
+#### 7. Groups and order
+
+One app is several units applied in order. A group gives `status <app>` and an ordered batch.
+
+- **Inference finds nothing in practice.** The earlier idea was reading `terraform_remote_state`. The consumer above has none: roots couple through parameter-store and provider data sources, and through the cluster itself (one root creates the namespace a deploy applies into). Matching a data source in one root to a resource in another needs HCL evaluation. Order has to be declared.
+- **Shared roots sit in every group.** A namespaces root or a CI-permissions root is touched for each new app and belongs to none. Groups can't be a partition; a unit needs `after:` edges, with groups as labels on top.
+- **Edges cross kinds.** Root before deploy, and sometimes deploy before root (an operator's CRDs before a root that creates its custom resources).
+- **An ordered batch stretches the guardrail.** A group apply spans root applies with prompts and deploys with rollout waits. It needs one summary up front, stop on first failure and a resumable position, and it still must not make fleet-wide apply the easy path.
+- **`--changed` with downstream.** Pulling dependents into a changed set is correct for roots that read each other's outputs and noise for ordering-only edges. The edge needs a type, or downstream selection stays off.
+
+#### 8. App × target
+
+The original use case, one app on several clusters across accounts, wants a grid of version and drift per target. A deploy entry binds exactly one `target:`, so today that is N entries related only by naming convention. A grid needs `targets: [...]` on a deploy or a declared app key. Unvalidated: the consumer above has one target.
+
+### Open decisions
+
+- **Record vs inventory:** one always-on ConfigMap, or a record everywhere plus an opt-in inventory.
+- **Record namespace and RBAC** for CI identities scoped to app namespaces.
+- **Root records:** file in, file out (consumer owns transport), or a backend-specific sibling object.
+- **`status` default:** read clusters, or cached with ages.
+- **Finding keys and a versioned `--json` schema** before anything stores drift results.
+- **Multi-target deploys** before any grid.
 
 ## Small fixes shipped alongside
 

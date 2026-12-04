@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,12 +16,21 @@ import (
 	"github.com/deepak-science/kestrel/internal/testutil"
 )
 
-// fakeTerraform plans from fake-plan.{out,code} in the root dir and fails init where fake-init-fails exists.
+// fakeTerraform plans from fake-plan.{out,code} in the root dir, shows fake-show.json, and fails init where fake-init-fails exists.
+// A plan writes its planfile and records the path in fake-plan.path.
 const fakeTerraform = `case "$1" in
 init) [ -f fake-init-fails ] && { echo "Error: Failed to query available provider packages" >&2; exit 1; }; exit 0 ;;
-plan) cat fake-plan.out; echo "│ Error: Unsupported attribute" >&2; exit "$(cat fake-plan.code)" ;;
+plan)
+  for a in "$@"; do case "$a" in -out=*) echo secret > "${a#-out=}"; printf %s "${a#-out=}" > fake-plan.path ;; esac; done
+  cat fake-plan.out; echo "│ Error: Unsupported attribute" >&2; exit "$(cat fake-plan.code)" ;;
+show) [ -f "$3" ] || { echo "Error: no planfile" >&2; exit 1; }; cat fake-show.json ;;
 esac
 `
+
+const fakeShowJSON = `{"resource_changes": [
+  {"address": "aws_db_instance.main", "change": {"actions": ["update"], "before": {"password": "old", "size": 10}, "after": {"password": "new", "size": 20}, "before_sensitive": {"password": true}, "after_sensitive": {"password": true}}},
+  {"address": "aws_s3_bucket.logs", "change": {"actions": ["create"], "before": null, "after": {}}}
+]}`
 
 const fakeKubectl = `p="$3"
 case "$1" in
@@ -57,6 +67,17 @@ func TestSweep(t *testing.T) {
 		fakeRoot(t, "prd/broken", 1, "", true),
 		fakeRoot(t, "prd/new", 0, "", false),
 	}
+	if err := os.WriteFile(filepath.Join(roots[1].AbsPath, "fake-show.json"), []byte(fakeShowJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A reviewed plan waiting for `apply --plan`, which a sweep must leave alone.
+	saved := swoop.PlanPath(roots[1])
+	if err := os.MkdirAll(filepath.Dir(saved), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(saved, []byte("reviewed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cfg := &config.Config{
 		Targets: map[string]config.TargetConfig{"dev": {}},
 		Deploys: map[string]config.Deploy{"web": {Target: "dev", Manifests: "manifests/web"}},
@@ -85,6 +106,24 @@ func TestSweep(t *testing.T) {
 	}
 	if n := strings.Count(progress.String(), "\n"); n != len(want) {
 		t.Errorf("progress has %d lines, want %d:\n%s", n, len(want), progress.String())
+	}
+
+	wantDetails := []string{"~   aws_db_instance.main", "      password: (sensitive) → (sensitive)", "      size: 10 → 20", "+   aws_s3_bucket.logs"}
+	if got := items[1].Details; !slices.Equal(got, wantDetails) {
+		t.Errorf("drifted root's details = %q, want %q", got, wantDetails)
+	}
+	if got, _ := os.ReadFile(saved); string(got) != "reviewed" {
+		t.Errorf("saved plan = %q, want it untouched", got)
+	}
+	planfile, err := os.ReadFile(filepath.Join(roots[1].AbsPath, "fake-plan.path"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.HasPrefix(string(planfile), roots[1].AbsPath) {
+		t.Errorf("sweep planfile %s is inside the root", planfile)
+	}
+	if _, err := os.Stat(string(planfile)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("sweep planfile %s wasn't removed (%v)", planfile, err)
 	}
 
 	state, err := swoop.LoadState(base)
@@ -129,11 +168,12 @@ func TestPrintTable(t *testing.T) {
 	var b bytes.Buffer
 	PrintTable(&b, []Item{
 		{Kind: "root", Name: "dev/vpc", Status: Clean, Summary: "no changes"},
+		{Kind: "root", Name: "prd/rds", Status: Drift, Summary: "0 to add, 1 to change, 0 to destroy", Details: []string{"~   aws_db_instance.main", "      size: 10 → 20"}},
 		{Kind: "deploy", Name: "web", Status: Drift, Details: []string{"differs from git: x", "kubectl-patch on deployment.apps/web: spec.replicas"}},
 		{Kind: "deploy", Name: "db", Status: Error, Error: "kubectl diff: boom"},
 	})
 	got := b.String()
-	for _, want := range []string{"DRIFT", "kubectl-patch on deployment.apps/web", "ERROR   kubectl diff: boom", "3 checked: 1 clean, 1 drifted, 1 errored"} {
+	for _, want := range []string{"DRIFT", "kubectl-patch on deployment.apps/web", "ERROR   kubectl diff: boom", "DRIFT   0 to add, 1 to change, 0 to destroy\n", "~   aws_db_instance.main\n", "      size: 10 → 20\n", "4 checked: 1 clean, 2 drifted, 1 errored"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("table missing %q:\n%s", want, got)
 		}

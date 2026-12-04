@@ -17,6 +17,9 @@ import (
 var (
 	deployAllApps    bool
 	deployTargetFltr string
+	deployChanged    string
+	deployList       bool
+	deployJSON       bool
 	deployDiff       bool
 	deployWait       bool
 	deployWaitAll    bool
@@ -40,13 +43,18 @@ the executor automatically. The deploy's target determines the cluster — no
 -e flag needed. Works against any cluster: named kube contexts, an explicit
 kubeconfig, or EKS.
 
-Use --all to deploy every app (optionally filtered by --target), --diff for a
-read-only preview (kubectl diff / helm --dry-run), and --force to bypass guards.
+Use --all to deploy every app (optionally filtered by --target), --changed for
+only the apps whose inputs changed in git, --list to print that selection
+without deploying, --diff for a read-only preview (kubectl diff / helm
+--dry-run), and --force to bypass guards.
 Args after -- are passed through to helm/kubectl.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		deploySnapKeepSet = cmd.Flags().Changed("snapshot-keep")
 		deploySnapshotSet = cmd.Flags().Changed("snapshot")
-		if deployAllApps {
+		if err := deploy.CheckBatchFlags(deployChanged, deployList, deployJSON, len(args), cmd.ArgsLenAtDash()); err != nil {
+			return err
+		}
+		if deployAllApps || deployChanged != "" || deployList {
 			return deployAllAppsRun(args)
 		}
 		if len(args) == 0 {
@@ -159,12 +167,19 @@ func diffAndConfirm(name string, d config.Deploy, res deploy.Resolution, extra [
 }
 
 func deployAllAppsRun(extra []string) error {
-	names := cfg.DeployNames()
-	if deployTargetFltr != "" {
-		names = cfg.DeploysForTarget(deployTargetFltr)
+	sel, err := deploy.Select(cfg, deploy.Selection{Target: deployTargetFltr, Changed: deployChanged})
+	if err != nil {
+		return err
+	}
+	for _, note := range sel.Notes() {
+		fmt.Fprintln(os.Stderr, note)
+	}
+	names := sel.Names
+	if deployList {
+		return deploy.PrintSelection(os.Stdout, names, deployJSON)
 	}
 	if len(names) == 0 {
-		return fmt.Errorf("no deploys found")
+		return nil
 	}
 
 	slog.Info("batch deploying apps", "count", len(names), "apps", names)
@@ -191,7 +206,11 @@ func runDeployScripts(name string, scripts []string) error {
 
 func init() {
 	deployCmd.Flags().BoolVar(&deployAllApps, "all", false, "deploy all configured apps")
-	deployCmd.Flags().StringVar(&deployTargetFltr, "target", "", "filter apps by target (used with --all)")
+	deployCmd.Flags().StringVar(&deployTargetFltr, "target", "", "filter apps by target (used with --all, --changed or --list)")
+	deployCmd.Flags().StringVar(&deployChanged, "changed", "", "deploy only apps whose manifests, chart, values, deploy scripts or .kestconfig entry changed vs the merge-base with main/master, or vs a ref (--changed=HEAD~1)")
+	deployCmd.Flags().Lookup("changed").NoOptDefVal = "true"
+	deployCmd.Flags().BoolVar(&deployList, "list", false, "print the apps that would be deployed (all, or narrowed by --target / --changed) and deploy nothing")
+	deployCmd.Flags().BoolVar(&deployJSON, "json", false, "with --list, print a JSON array")
 	deployCmd.Flags().BoolVar(&deployDiff, "diff", false, "preview changes (kubectl diff / helm --dry-run) without applying")
 	deployCmd.Flags().BoolVar(&deployWait, "wait", true, "after a manifest apply, wait for the Deployments/StatefulSets/DaemonSets it changed to roll out and print each workload's images (--wait=false to skip)")
 	deployCmd.Flags().BoolVar(&deployWaitAll, "wait-all", false, "with --wait, wait on every workload in the manifests and fail on any that isn't ready, changed or not")
