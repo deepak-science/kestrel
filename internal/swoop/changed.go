@@ -139,7 +139,12 @@ func DirtyRoots(roots []Root, baseDir string) map[string]bool {
 	if err != nil {
 		return nil
 	}
-	return matchDirtyFiles(roots, baseDir, files)
+	// git reports paths from the repo root, which is above baseDir when iac_dir is set.
+	repoRoot, err := repoRootFrom(baseDir)
+	if err != nil {
+		return nil
+	}
+	return matchDirtyFiles(roots, repoRoot, files)
 }
 
 // matchDirtyFiles is the pure logic: given dirty file paths (relative to repo root),
@@ -159,7 +164,8 @@ func matchDirtyFiles(roots []Root, baseDir string, dirtyFiles []string) map[stri
 
 // gitStatusFiles returns file paths with uncommitted changes (relative to repo root).
 func gitStatusFiles(dir string) ([]string, error) {
-	cmd := exec.Command("git", "status", "--porcelain")
+	// -z keeps names unquoted; --untracked-files=all lists the files of a new directory, not just the directory.
+	cmd := exec.Command("git", "status", "--porcelain", "-z", "--untracked-files=all")
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {
@@ -167,15 +173,34 @@ func gitStatusFiles(dir string) ([]string, error) {
 	}
 
 	var files []string
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if len(line) < 4 {
+	entries := strings.Split(string(out), "\x00")
+	for i := 0; i < len(entries); i++ {
+		// Each entry is "XY <path>"; a rename or copy is followed by its original path as an entry of its own.
+		e := entries[i]
+		if len(e) < 4 {
 			continue
 		}
-		// Porcelain format: XY <space> <path> (first 3 chars are status + space).
-		file := strings.TrimSpace(line[3:])
-		if file != "" {
-			files = append(files, file)
+		files = append(files, e[3:])
+		if strings.ContainsAny(e[:2], "RC") && i+1 < len(entries) {
+			i++
+			files = append(files, entries[i])
 		}
+	}
+	return files, nil
+}
+
+// DirtyFiles returns the absolute paths of files with uncommitted changes in the repo holding dir, untracked ones included.
+func DirtyFiles(dir string) ([]string, error) {
+	repoRoot, err := repoRootFrom(dir)
+	if err != nil {
+		return nil, err
+	}
+	files, err := gitStatusFiles(dir)
+	if err != nil {
+		return nil, err
+	}
+	for i, f := range files {
+		files[i] = filepath.Join(repoRoot, f)
 	}
 	return files, nil
 }
