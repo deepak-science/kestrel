@@ -90,11 +90,9 @@ Not planned: a slim `kestci`-only job image. Revisit if a CI system needs one.
 
 ## Dependabot Go bumps don't reach the nix build
 
-Dependabot's gomod updates touch `go.mod` / `go.sum` but not `gomod2nix.toml`, so a merged bump doesn't take until someone runs `just chores`. CI stays green on the stale toml (the x/term bump in #66 passed), so nothing flags it.
+Dependabot's gomod updates touch `go.mod` / `go.sum` but not `gomod2nix.toml`, so a merged bump doesn't take until someone runs `just chores`. CI used to stay green on the stale toml (the x/term bump in #66 passed).
 
-Options, cheapest first:
-
-- **Staleness check in CI.** Run `gomod2nix` and fail on `git diff --exit-code gomod2nix.toml`. Needs no secrets, so it works on Dependabot-triggered runs; the PR goes red and the fix is still manual.
+- **Staleness check in CI — DONE.** The `gomod2nix` job regenerates the toml and fails on a diff. It needs no secrets, so it runs on Dependabot-triggered pushes; the PR goes red and the fix is still manual.
 - **Fix-up workflow.** On Dependabot gomod PRs, run `just chores` and push the result to the PR branch with the release App token, so CI re-runs on the fixed commit. Dependabot-triggered runs only see Dependabot secrets, so the App credentials would need to be added there too.
 - Not `buildGoModule` with `vendorHash`: it has the same problem with a single hash in place of the toml.
 

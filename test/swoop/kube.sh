@@ -26,6 +26,9 @@ fi
   echo "kest binary not found or not executable: $KEST" >&2
   exit 2
 }
+# Every run cds into a fixture, so relative binary paths are made absolute first.
+[[ $KEST == /* ]] || KEST="$PWD/$KEST"
+[[ -z $KESTCI || $KESTCI == /* ]] || KESTCI="$PWD/$KESTCI"
 
 # ── stub terraform ──────────────────────────────────────────────────────────
 # Appends one line per invocation to $TF_LOG_FILE; `plan -out=X` writes X so saved-plan checks have a planfile.

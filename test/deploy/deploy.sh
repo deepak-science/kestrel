@@ -35,6 +35,9 @@ fi
   echo "kest binary not found or not executable: $KEST" >&2
   exit 2
 }
+# Every run cds into a fixture, so relative binary paths are made absolute first.
+[[ $KEST == /* ]] || KEST="$PWD/$KEST"
+[[ -z $KESTCI || $KESTCI == /* ]] || KESTCI="$PWD/$KESTCI"
 
 # ── stub kubectl + helm on PATH ─────────────────────────────────────────────
 # Each stub echoes a tagged line with its full argv so assertions can match.

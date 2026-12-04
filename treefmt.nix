@@ -15,7 +15,7 @@
   };
 
   programs.shfmt.enable = true;
-  settings.formatter.shfmt.indent_size = 0;
+  programs.shfmt.indent_size = 2;
 
   programs.yamlfmt.enable = true;
   programs.just.enable = true;

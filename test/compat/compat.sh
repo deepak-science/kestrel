@@ -31,6 +31,9 @@ fi
   echo "kest binary not found or not executable: $KEST" >&2
   exit 2
 }
+# Every run cds into a fixture, so relative binary paths are made absolute first.
+[[ $KEST == /* ]] || KEST="$PWD/$KEST"
+[[ -z $KESTCI || $KESTCI == /* ]] || KESTCI="$PWD/$KESTCI"
 
 command -v terraform >/dev/null || {
   echo "terraform not on PATH" >&2
