@@ -12,15 +12,14 @@ jobs:
   gomod2nix:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      # FlakeHub Cache authenticates with the job's OIDC token.
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
-      - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
-        with:
-          primary-key: nix-linux-amd64-${{ hashFiles('**/*.nix', '**/flake.lock') }}
-          restore-prefixes-first-match: nix-linux-amd64-
-          # Restore only; saving a smaller store under the build's key would evict its cache.
-          save: false
+      - uses: DeterminateSystems/flakehub-cache-action@c06e3f8bbeba5b1490ec55614d991c4940c95aee # v3.24.4
       - name: Check gomod2nix.toml is current
         run: |
           nix develop --command gomod2nix
@@ -41,15 +40,12 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+      # FlakeHub Cache authenticates with the job's OIDC token.
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
-      - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
-        with:
-          primary-key: nix-${{ matrix.target }}-${{ hashFiles('**/*.nix', '**/flake.lock') }}
-          restore-prefixes-first-match: nix-${{ matrix.target }}-
-          gc-max-store-size: 5G
+      - uses: DeterminateSystems/flakehub-cache-action@c06e3f8bbeba5b1490ec55614d991c4940c95aee # v3.24.4
       - run: nix flake check --print-build-logs
         if: startsWith(matrix.target, 'linux-')
       - name: Build kest
