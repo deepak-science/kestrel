@@ -103,11 +103,21 @@ func TestChangedDeploys_Config(t *testing.T) {
 		}
 	}
 
-	// Deploy scripts the global config supplies are in the composed config only, and in neither project file.
+	// Deploy scripts the global config supplies are in neither project file, so both sides inherit the same ones.
+	global := []string{"scripts/global.sh"}
 	cfg, now, old := changedCfg(dir), changedCfg(dir), changedCfg(dir)
 	now.Helm, old.Helm = config.HelmConfig{}, config.HelmConfig{}
+	inheritScripts(now, global)
+	inheritScripts(old, global)
 	if got := changedDeploys(cfg, now, old, true, cfg.DeployNames(), nil); len(got) != 0 {
 		t.Errorf("global deploy scripts selected %v, want nothing", got)
+	}
+	// Opting one deploy out of them is a change to that deploy.
+	d := now.Deploys["web"]
+	d.DeployScripts = &[]string{}
+	now.Deploys["web"] = d
+	if got := changedDeploys(cfg, now, old, true, cfg.DeployNames(), nil); strings.Join(got, ",") != "web" {
+		t.Errorf("opting out of global deploy scripts selected %v, want web", got)
 	}
 }
 
@@ -116,6 +126,13 @@ func TestSelect_Changed(t *testing.T) {
 		t.Skip("needs git")
 	}
 	dir := t.TempDir()
+	// Deploy scripts only the global config supplies: in the project file at neither commit.
+	globalPath := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(globalPath, []byte("helm:\n  deploy_scripts: [scripts/global.sh]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	config.SetGlobalConfigPath(globalPath)
+	t.Cleanup(func() { config.SetGlobalConfigPath("") })
 	git := func(args ...string) {
 		t.Helper()
 		cmd := exec.Command("git", append([]string{"-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"}, args...)...)

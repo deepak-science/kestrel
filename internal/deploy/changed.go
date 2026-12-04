@@ -62,14 +62,20 @@ func Select(cfg *config.Config, sel Selection) (Selected, error) {
 	}
 
 	out := Selected{Ref: ch.Ref}
-	// Both sides of the entry comparison are the project file alone: cfg also carries global settings, which the file at the ref can't.
+	// Both sides of the entry comparison are the project file, each given the same global fallback: comparing cfg itself would count global settings as a change.
 	var now, old *config.Config
 	configChanged := cfg.Sources.Project != "" && slices.Contains(files, cfg.Sources.Project)
 	if configChanged {
 		if now, err = config.LoadFromPath(cfg.Sources.Project); err != nil {
 			return Selected{}, err
 		}
+		global, err := config.LoadGlobal()
+		if err != nil {
+			return Selected{}, fmt.Errorf("loading global config: %w", err)
+		}
+		inheritScripts(now, global.Helm.DeployScripts)
 		if old = configAt(cfg.Sources.Project, ch.Ref); old != nil {
+			inheritScripts(old, global.Helm.DeployScripts)
 			for name := range old.Deploys {
 				if _, ok := now.Deploys[name]; !ok {
 					out.Removed = append(out.Removed, name)
@@ -80,6 +86,14 @@ func Select(cfg *config.Config, sel Selection) (Selected, error) {
 	}
 	out.Names = changedDeploys(cfg, now, old, configChanged, names, files)
 	return out, nil
+}
+
+// inheritScripts gives a project config the global deploy scripts when it sets none, as composing does.
+// Without it a deploy going from inheriting global scripts to `deploy_scripts: []` would compare as unchanged.
+func inheritScripts(project *config.Config, global []string) {
+	if len(project.Helm.DeployScripts) == 0 {
+		project.Helm.DeployScripts = global
+	}
 }
 
 // configAt reads the project config as of ref. Nil means there was none, or it didn't parse: every deploy then counts as new.
@@ -142,7 +156,7 @@ func isInput(cfg *config.Config, d config.Deploy, file string) bool {
 	return false
 }
 
-// entryChanged compares what a deploy applies, and where, between two uncomposed project configs. Snapshot settings don't count: they change no object.
+// entryChanged compares what a deploy applies, and where, between two project configs. Snapshot settings don't count: they change no object.
 func entryChanged(now, old *config.Config, name string) bool {
 	if old == nil {
 		return true
