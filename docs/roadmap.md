@@ -36,7 +36,7 @@ A ~30-change upgrade pass (app image bumps, helm chart majors, platform TF roots
 
 - **`kest deploy <app> --only <name>`.** A manifest dir that bundles several apps is one deploy unit, so bumping one re-applies all. File/label filter to shrink blast radius. Lower value once SSA makes no-ops truly no-op.
 - **`kest snapshot <app>` — DONE.** Uses generic CSI `VolumeSnapshot`, not storage-specific CRDs. It snapshots every bound PVC in the deploy's namespace, picking a class per storage driver (or `snapshot_class:`), waits for `readyToUse`, and surfaces `status.error` on timeout. It's all or nothing: an unsnapshottable bound PVC fails the run. `deploy --snapshot` runs it before deploy scripts and the apply, on kest and kestci. Open:
-  - Retention: snapshots are labeled `kest/deploy=<app>` but never pruned. A `--keep N` would cover it.
+  - **Retention — DONE.** `snapshot_keep: N` per deploy (or `snapshot.keep`, `--keep`, `--snapshot-keep`) keeps the newest N ready kest snapshots per PVC. `deploy --snapshot` prunes only after a successful apply; `kest snapshot --prune-only` clears a backlog. Snapshots of a deleted or recreated PVC are always kept. Verified on a kind cluster with the hostpath CSI driver, and covered for kest and kestci by `test/snapshot/snapshot.sh` (the `snapshot-smoke` flake check) against a stubbed kubectl.
   - Restore stays manual (PVC `dataSource`).
 - **`snapshot_skip:` — DONE.** Per-deploy globs on PVC name or `namespace/name` leave volumes out of snapshots; each skipped PVC is printed, and the all-or-nothing error points at it.
 

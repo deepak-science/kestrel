@@ -577,6 +577,34 @@ func TestEffectiveDeployScriptsForDeploy(t *testing.T) {
 	}
 }
 
+func TestEffectiveSnapshotKeep(t *testing.T) {
+	cfg := &Config{Snapshot: SnapshotConfig{Keep: 5}}
+	two, zero, neg := 2, 0, -1
+
+	if got := cfg.EffectiveSnapshotKeep(Deploy{}); got != 5 {
+		t.Errorf("inherit: got %d, want 5", got)
+	}
+	if got := cfg.EffectiveSnapshotKeep(Deploy{SnapshotKeep: &two}); got != 2 {
+		t.Errorf("override: got %d, want 2", got)
+	}
+	if got := cfg.EffectiveSnapshotKeep(Deploy{SnapshotKeep: &zero}); got != 0 {
+		t.Errorf("explicit zero: got %d, want 0", got)
+	}
+
+	err := Deploy{Manifests: "k8s/app", Target: "dev", SnapshotKeep: &neg}.Validate("app")
+	if err == nil || !strings.Contains(err.Error(), "snapshot_keep") {
+		t.Errorf("negative snapshot_keep: got %v", err)
+	}
+
+	path := filepath.Join(t.TempDir(), "test.yaml")
+	if err := os.WriteFile(path, []byte("snapshot:\n  keep: -1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadFile(path); err == nil || !strings.Contains(err.Error(), "snapshot.keep") {
+		t.Errorf("negative snapshot.keep: got %v", err)
+	}
+}
+
 func TestLoadFile_Deploys(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.yaml")

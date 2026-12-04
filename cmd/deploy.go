@@ -24,6 +24,9 @@ var (
 	deployForceConf  bool
 	deploySnapshot   bool
 	deployConfirm    bool
+	deploySnapKeep   int
+	// deploySnapKeepSet is whether --snapshot-keep was passed, since 0 is a meaningful value.
+	deploySnapKeepSet bool
 )
 
 var deployCmd = &cobra.Command{
@@ -39,6 +42,7 @@ Use --all to deploy every app (optionally filtered by --target), --diff for a
 read-only preview (kubectl diff / helm --dry-run), and --force to bypass guards.
 Args after -- are passed through to helm/kubectl.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		deploySnapKeepSet = cmd.Flags().Changed("snapshot-keep")
 		if deployAllApps {
 			return deployAllAppsRun(args)
 		}
@@ -57,6 +61,11 @@ func deploySingleApp(name string, extra []string) error {
 		return fmt.Errorf("deploy %q not found in .kestconfig\navailable: %v", name, cfg.DeployNames())
 	}
 	if err := d.Validate(name); err != nil {
+		return err
+	}
+
+	keep, err := effectiveSnapshotKeep(deploySnapKeepSet, "snapshot-keep", deploySnapKeep, d)
+	if err != nil {
 		return err
 	}
 
@@ -89,6 +98,7 @@ func deploySingleApp(name string, extra []string) error {
 		printContext = false
 	}
 
+	snapshotted := action == deploy.ActionApply && deploySnapshot
 	if action == deploy.ActionApply {
 		// Before deploy scripts, which may run migrations.
 		if deploySnapshot {
@@ -102,8 +112,20 @@ func deploySingleApp(name string, extra []string) error {
 	}
 
 	slog.Info("deploying app", "app", name, "kind", d.Kind(), "target", d.Target, "action", action)
-	_, err = deploy.Execute(cfg, name, d, res, action, deploy.Policy{PrintContext: printContext, Wait: waitTimeout(), WaitAll: deployWaitAll, ForceConflicts: deployForceConf}, extra)
-	return err
+	pol := deploy.Policy{PrintContext: printContext, Wait: waitTimeout(), WaitAll: deployWaitAll, ForceConflicts: deployForceConf}
+	result, err := deploy.Execute(cfg, name, d, res, action, pol, extra)
+	if err != nil {
+		return err
+	}
+	// Only after a successful apply, so retries of a failing deploy can't rotate out the last good snapshots.
+	if snapshotted && keep > 0 {
+		if why := deploy.RetentionSkip(d, pol, extra, result); why != "" {
+			fmt.Fprintf(os.Stderr, "snapshot: retention skipped, %s\n", why)
+		} else if err := deploy.PruneSnapshots(cfg, name, d, res, deploy.Policy{}, keep); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: %s deployed, but snapshot retention failed: %v\n", name, err)
+		}
+	}
+	return nil
 }
 
 // diffAndConfirm runs the diff and asks before applying.
@@ -175,6 +197,7 @@ func init() {
 	deployCmd.Flags().BoolVar(&deployForceConf, "force-conflicts", false, "server_side deploys: take ownership of fields another field manager holds, reverting live edits to them")
 	deployCmd.Flags().BoolVar(&deploySnapshot, "snapshot", false, "before applying, snapshot every PVC in the app's namespace (see kest snapshot); abort if it fails")
 	deployCmd.Flags().DurationVar(&snapshotTimeout, "snapshot-timeout", 10*time.Minute, "how long --snapshot waits for snapshots to become readyToUse")
+	deployCmd.Flags().IntVar(&deploySnapKeep, "snapshot-keep", 0, "with --snapshot, after a successful apply keep the newest N ready kest snapshots per PVC and delete older ones (overrides snapshot_keep; 0 keeps all)")
 	rootCmd.AddCommand(deployCmd)
 }
 

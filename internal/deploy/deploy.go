@@ -75,6 +75,8 @@ func (p Policy) stdout() io.Writer {
 // ExecResult captures the outcome of a deploy execution.
 type ExecResult struct {
 	ExitCode int
+	// Unready names the workloads a manifest apply's rollout wait found not ready, including ones it didn't wait on.
+	Unready []string
 }
 
 func Resolve(cfg *config.Config, targetName string) (Resolution, error) {
@@ -173,7 +175,8 @@ func Execute(cfg *config.Config, name string, d config.Deploy, res Resolution, a
 			o.Context = ctx
 			return getObjects(d.Manifests, res, d.Namespace, o)
 		}
-		return out, waitForRollouts(fetch, base, waitSpec{Timeout: pol.Wait, All: pol.WaitAll, Interval: waitPollInterval}, pol.out())
+		out.Unready, err = waitForRollouts(fetch, base, waitSpec{Timeout: pol.Wait, All: pol.WaitAll, Interval: waitPollInterval}, pol.out())
+		return out, err
 	}
 	return out, nil
 }

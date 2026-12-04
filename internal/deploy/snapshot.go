@@ -17,12 +17,14 @@ import (
 const (
 	snapshotAPIVersion = "snapshot.storage.k8s.io/v1"
 	defaultClassAnno   = "snapshot.storage.kubernetes.io/is-default-class"
+	managedByLabel     = "app.kubernetes.io/managed-by"
 	// DeployLabel marks kest-created snapshots with the deploy they were taken for.
 	DeployLabel = "kest/deploy"
 )
 
 type pvcInfo struct {
 	Name, Namespace, StorageClass, Phase string
+	Created                              time.Time
 }
 
 type snapClass struct {
@@ -128,7 +130,7 @@ func snapshotManifest(app string, plan []snapTarget) ([]byte, error) {
 			"metadata": map[string]any{
 				"name":      t.Snapshot,
 				"namespace": t.Namespace,
-				"labels":    map[string]string{"app.kubernetes.io/managed-by": "kest", DeployLabel: app},
+				"labels":    map[string]string{managedByLabel: "kest", DeployLabel: app},
 			},
 			"spec": map[string]any{
 				"volumeSnapshotClassName": t.Class,
@@ -146,21 +148,29 @@ type kubeList struct {
 
 type kubeItem struct {
 	Metadata struct {
-		Name        string            `json:"name"`
-		Namespace   string            `json:"namespace"`
-		Annotations map[string]string `json:"annotations"`
+		Name              string            `json:"name"`
+		Namespace         string            `json:"namespace"`
+		Annotations       map[string]string `json:"annotations"`
+		CreationTimestamp time.Time         `json:"creationTimestamp"`
+		DeletionTimestamp *time.Time        `json:"deletionTimestamp"`
 	} `json:"metadata"`
 	Spec struct {
-		StorageClassName string `json:"storageClassName"`
+		StorageClassName        string `json:"storageClassName"`
+		VolumeSnapshotClassName string `json:"volumeSnapshotClassName"`
+		Source                  struct {
+			PersistentVolumeClaimName string `json:"persistentVolumeClaimName"`
+		} `json:"source"`
 	} `json:"spec"`
 	Status struct {
-		Phase string `json:"phase"`
-		Error *struct {
+		Phase      string `json:"phase"`
+		ReadyToUse bool   `json:"readyToUse"`
+		Error      *struct {
 			Message string `json:"message"`
 		} `json:"error"`
 	} `json:"status"`
-	Provisioner string `json:"provisioner"`
-	Driver      string `json:"driver"`
+	Provisioner    string `json:"provisioner"`
+	Driver         string `json:"driver"`
+	DeletionPolicy string `json:"deletionPolicy"`
 }
 
 // parseKubeList accepts a List or, as `kubectl get` returns for one named object, a bare object.
@@ -224,6 +234,20 @@ func snapshotNamespaces(d config.Deploy, res Resolution, opts runner.Options) ([
 	return out, nil
 }
 
+func listPVCs(namespaces []string, res Resolution, opts runner.Options) ([]pvcInfo, error) {
+	var pvcs []pvcInfo
+	for _, ns := range namespaces {
+		l, err := kubectlList([]string{"get", "pvc", "--namespace", ns}, res, opts)
+		if err != nil {
+			return nil, fmt.Errorf("list PVCs in %s: %w", ns, err)
+		}
+		for _, it := range l.Items {
+			pvcs = append(pvcs, pvcInfo{Name: it.Metadata.Name, Namespace: ns, StorageClass: it.Spec.StorageClassName, Phase: it.Status.Phase, Created: it.Metadata.CreationTimestamp})
+		}
+	}
+	return pvcs, nil
+}
+
 // Snapshot creates a CSI VolumeSnapshot of every bound PVC in the deploy's namespace(s) and waits for each to be readyToUse.
 func Snapshot(cfg *config.Config, name string, d config.Deploy, res Resolution, pol Policy, timeout time.Duration) error {
 	if err := d.Validate(name); err != nil {
@@ -240,15 +264,9 @@ func Snapshot(cfg *config.Config, name string, d config.Deploy, res Resolution, 
 	if err != nil {
 		return err
 	}
-	var pvcs []pvcInfo
-	for _, ns := range namespaces {
-		l, err := kubectlList([]string{"get", "pvc", "--namespace", ns}, res, opts)
-		if err != nil {
-			return fmt.Errorf("list PVCs in %s: %w", ns, err)
-		}
-		for _, it := range l.Items {
-			pvcs = append(pvcs, pvcInfo{Name: it.Metadata.Name, Namespace: ns, StorageClass: it.Spec.StorageClassName, Phase: it.Status.Phase})
-		}
+	pvcs, err := listPVCs(namespaces, res, opts)
+	if err != nil {
+		return err
 	}
 	pvcs, skipped := skipPVCs(pvcs, d.SnapshotSkip)
 	for _, s := range skipped {

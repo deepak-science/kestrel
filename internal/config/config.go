@@ -35,6 +35,9 @@ type Config struct {
 	// inferred from which source is set. See internal/deploy.
 	Deploys map[string]Deploy `yaml:"deploys,omitempty"`
 
+	// Snapshot holds defaults for `kest snapshot` / `deploy --snapshot` (project config).
+	Snapshot SnapshotConfig `yaml:"snapshot,omitempty"`
+
 	// Drift configures the `drift` sweep (project config).
 	Drift DriftConfig `yaml:"drift,omitempty"`
 
@@ -104,6 +107,8 @@ type Deploy struct {
 	SnapshotClass string `yaml:"snapshot_class,omitempty"`
 	// SnapshotSkip lists PVCs to leave out of snapshots, as globs on the PVC name or namespace/name.
 	SnapshotSkip []string `yaml:"snapshot_skip,omitempty"`
+	// SnapshotKeep is how many ready kest snapshots to keep per PVC. nil inherits snapshot.keep; 0 keeps them all.
+	SnapshotKeep *int `yaml:"snapshot_keep,omitempty"`
 }
 
 // Deploy executor kinds.
@@ -143,6 +148,9 @@ func (d Deploy) Validate(name string) error {
 		return fmt.Errorf("deploy %q: target is required", name)
 	case d.ServerSide != nil && *d.ServerSide && d.Chart != "":
 		return fmt.Errorf("deploy %q: server_side applies to manifests: deploys only", name)
+	}
+	if d.SnapshotKeep != nil && *d.SnapshotKeep < 0 {
+		return fmt.Errorf("deploy %q: snapshot_keep can't be negative", name)
 	}
 	for _, pat := range d.SnapshotSkip {
 		if _, err := path.Match(pat, ""); err != nil {
@@ -264,6 +272,12 @@ type SwoopConfig struct {
 
 	// SortOrder controls root ordering: "recent" (default) or "alpha".
 	SortOrder string `yaml:"sort_order,omitempty"`
+}
+
+type SnapshotConfig struct {
+	// Keep is how many ready kest snapshots to keep per PVC; deploys inherit it unless they set snapshot_keep.
+	// Zero keeps them all.
+	Keep int `yaml:"keep,omitempty"`
 }
 
 // DriftConfig lists the checks a drift sweep skips.
@@ -416,6 +430,9 @@ func loadFile(path string) (*Config, error) {
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("parsing %s: %w", path, err)
 	}
+	if cfg.Snapshot.Keep < 0 {
+		return nil, fmt.Errorf("%s: snapshot.keep can't be negative", path)
+	}
 	return &cfg, nil
 }
 
@@ -472,6 +489,7 @@ func compose(user, project *Config) *Config {
 
 	// Drift exclusions describe the project's roots and deploys, so they come from project config only.
 	out.Drift = project.Drift
+	out.Snapshot = project.Snapshot
 
 	// AWS, Kubernetes and Guards come from user config (already in out via *user).
 
@@ -669,6 +687,14 @@ func (c *Config) EffectiveDeployScriptsForDeploy(d Deploy) []string {
 		return *d.DeployScripts
 	}
 	return c.Helm.DeployScripts
+}
+
+// EffectiveSnapshotKeep is the deploy's snapshot_keep, falling back to the top-level snapshot.keep.
+func (c *Config) EffectiveSnapshotKeep(d Deploy) int {
+	if d.SnapshotKeep != nil {
+		return *d.SnapshotKeep
+	}
+	return c.Snapshot.Keep
 }
 
 func sortedKeys[V any](m map[string]V) []string {
