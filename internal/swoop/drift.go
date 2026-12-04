@@ -3,6 +3,8 @@ package swoop
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/deepak-science/kestrel/internal/config"
@@ -16,6 +18,10 @@ type DriftResult struct {
 	Summary string
 	// ExitCode is terraform's, kept so the plan can be recorded to state.
 	ExitCode int
+	// Resources is one line per changed resource, with changed attributes under it and sensitive values masked. Only set when Changes.
+	Resources []string
+	// ResourcesErr is why Resources is empty for a plan with changes.
+	ResourcesErr error
 }
 
 // DriftInit runs a quiet `init -input=false`.
@@ -31,14 +37,44 @@ func DriftPlan(cfg *config.Config, root Root, res Resolution, pol Policy) (Drift
 	if !root.Initialized {
 		return DriftResult{}, errors.New("not initialized (run kest swoop init, or drift --init)")
 	}
-	args := append([]string{"plan", "-detailed-exitcode", "-lock=false", "-input=false", "-no-color"}, pol.ExtraArgs...)
+	// Outside the root: .terraform/kest.tfplan may be a reviewed plan waiting for `apply --plan`.
+	// Planfiles hold sensitive values in plaintext, so the directory is private and removed on return.
+	tmp, err := os.MkdirTemp("", "kest-drift-")
+	if err != nil {
+		return DriftResult{}, err
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+	planfile := filepath.Join(tmp, "plan.tfplan")
+
+	args := append([]string{"plan", "-detailed-exitcode", "-lock=false", "-input=false", "-no-color", "-out=" + planfile}, pol.ExtraArgs...)
 	r, err := quietTerraform(cfg, root, res, pol, args...)
 	out := DriftResult{ExitCode: r.ExitCode, Summary: parsePlanSummary(r.Stdout)}
-	if r.ExitCode == 2 {
-		out.Changes = true
-		return out, nil
+	if r.ExitCode != 2 {
+		return out, err
 	}
-	return out, err
+	out.Changes = true
+	out.Resources, out.ResourcesErr = planResources(cfg, root, res, pol, planfile)
+	return out, nil
+}
+
+// planResources renders a planfile as the per-resource lines of FormatPlanSummary, without its closing tally.
+func planResources(cfg *config.Config, root Root, res Resolution, pol Policy, planfile string) ([]string, error) {
+	r, err := quietTerraform(cfg, root, res, pol, "show", "-json", planfile)
+	if err != nil {
+		return nil, err
+	}
+	summary, err := FormatPlanSummary([]byte(r.Stdout))
+	if err != nil {
+		return nil, err
+	}
+	var lines []string
+	for _, l := range strings.Split(summary, "\n") {
+		if l == "" || strings.HasPrefix(l, "Plan: ") {
+			continue
+		}
+		lines = append(lines, l)
+	}
+	return lines, nil
 }
 
 func quietTerraform(cfg *config.Config, root Root, res Resolution, pol Policy, args ...string) (*runner.Result, error) {

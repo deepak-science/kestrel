@@ -133,7 +133,10 @@ func (s Sweep) checkRoot(root swoop.Root) (Item, *swoop.DriftResult) {
 		it.Status, it.Error = Error, err.Error()
 		return it, nil
 	case res.Changes:
-		it.Status, it.Summary = Drift, res.Summary
+		it.Status, it.Summary, it.Details = Drift, res.Summary, res.Resources
+		if res.ResourcesErr != nil {
+			it.Details = []string{"(no per-resource detail: " + res.ResourcesErr.Error() + ")"}
+		}
 	default:
 		it.Status, it.Summary = Clean, res.Summary
 	}
@@ -202,6 +205,9 @@ func PrintTable(w io.Writer, items []Item) {
 			lines = []string{it.Error}
 		case len(lines) == 0:
 			lines = []string{it.Summary}
+		case it.Summary != "":
+			// A drifted root: the plan's tally, then its resources.
+			lines = append([]string{it.Summary}, lines...)
 		}
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", it.Kind, it.Name, strings.ToUpper(it.Status), lines[0])
 		for _, l := range lines[1:] {

@@ -7,6 +7,8 @@ without changing anything, and prints one table:
 KIND    NAME     STATUS  DETAIL
 root    dev/vpc  CLEAN   no changes
 root    prd/rds  DRIFT   0 to add, 1 to change, 0 to destroy
+                         ~   aws_db_instance.main
+                               allocated_storage: 100 → 200
 deploy  grafana  DRIFT   chart 7.3.0 deployed, 8.0.0 configured
 deploy  web      DRIFT   kubectl-patch on deployment.apps/web: spec.template.spec.nodeSelector.disktype
 
@@ -28,9 +30,14 @@ check failed, the same contract as `plan -detailed-exitcode`.
 | | `helm get manifest` | the release has an object the chart no longer renders |
 
 Plans skip the state lock, so a sweep never blocks a real apply. Their output
-is captured, not printed; run `kest swoop plan <root>` to see a drifted root's
-full plan. Each plan is recorded to swoop state, so `kest swoop list` shows
-when roots were last checked.
+is captured, not printed. A drifted root lists each changed resource with its
+changed attributes, the same rendering as `kest swoop plan --summary`, with
+sensitive values masked; `--json` carries those lines in `details`. Run
+`kest swoop plan <root>` for the full plan. Each plan is recorded to swoop
+state, so `kest swoop list` shows when roots were last checked.
+
+The sweep's planfile is written to a private temporary directory and deleted
+when the check ends. A plan saved with `kest swoop plan --out` is left alone.
 
 ### Live kubectl edits
 

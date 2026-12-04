@@ -209,7 +209,8 @@ echo
 echo "▶ kest drift"
 
 out=$(run "$KEST" drift)
-assert_contains "drift plans the bound root with its context" "TF plan -detailed-exitcode -lock=false -input=false -no-color | KUBE_CTX=admin@my-cluster " "$out"
+assert_contains "drift plans read-only, to a planfile outside the root" "TF plan -detailed-exitcode -lock=false -input=false -no-color -out=${TMPDIR:-/tmp}/kest-drift-" "$out"
+assert_contains "drift plans the bound root with its context" "plan.tfplan | KUBE_CTX=admin@my-cluster " "$out"
 assert_contains "drift plans the unbound root without one" "| KUBE_CTX=<unset> KUBE_CONFIG_PATH=<unset>" "$out"
 
 echo
