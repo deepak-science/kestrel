@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -602,6 +603,59 @@ func TestEffectiveSnapshotKeep(t *testing.T) {
 	}
 	if _, err := loadFile(path); err == nil || !strings.Contains(err.Error(), "snapshot.keep") {
 		t.Errorf("negative snapshot.keep: got %v", err)
+	}
+}
+
+func TestSnapshotOnDeploy(t *testing.T) {
+	yes, no := true, false
+	off := &Config{}
+	on := &Config{Snapshot: SnapshotConfig{OnDeploy: true}}
+
+	cases := []struct {
+		name string
+		cfg  *Config
+		d    Deploy
+		want bool
+	}{
+		{"default off", off, Deploy{}, false},
+		{"inherit on", on, Deploy{}, true},
+		{"deploy opts out", on, Deploy{SnapshotOnDeploy: &no}, false},
+		{"deploy opts in", off, Deploy{SnapshotOnDeploy: &yes}, true},
+	}
+	for _, c := range cases {
+		if got := c.cfg.SnapshotOnDeploy(c.d); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestLoadFile_SnapshotSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.yaml")
+	data := `snapshot:
+  on_deploy: true
+targets:
+  dev:
+    cluster: my-cluster
+    snapshot:
+      skip_storage_classes: ["", nfs]
+deploys:
+  app:
+    manifests: k8s/app
+    target: dev
+    snapshot_on_deploy: false
+`
+	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Snapshot.OnDeploy || cfg.SnapshotOnDeploy(cfg.Deploys["app"]) {
+		t.Errorf("on_deploy: top-level %v, deploy %v", cfg.Snapshot.OnDeploy, cfg.SnapshotOnDeploy(cfg.Deploys["app"]))
+	}
+	if got := cfg.SnapshotSkipStorageClasses(cfg.Deploys["app"]); !reflect.DeepEqual(got, []string{"", "nfs"}) {
+		t.Errorf("skip_storage_classes: got %q", got)
 	}
 }
 

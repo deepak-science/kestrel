@@ -65,6 +65,7 @@ Fields, per deploy:
 | `snapshot_class` | both | VolumeSnapshotClass for `kest snapshot` / `--snapshot` (default: per-driver default class) |
 | `snapshot_skip` | both | PVCs to leave out of snapshots: globs on the PVC name, or `namespace/name` |
 | `snapshot_keep` | both | keep the newest N ready kest snapshots per PVC and delete older ones (default: top-level `snapshot.keep`; unset or `0` keeps all) |
+| `snapshot_on_deploy` | both | snapshot before every apply, as if `--snapshot` were passed (default: top-level `snapshot.on_deploy`, else `false`) |
 
 ### Target resolution (cluster-agnostic)
 
@@ -88,6 +89,7 @@ kest deploy gitea --wait=false       # apply without waiting for workload rollou
 kest deploy gitea --wait-all         # wait on every workload, not just the ones the apply changed
 kest deploy gitea --force-conflicts  # take back fields edited live
 kest deploy gitea --snapshot         # snapshot the app's volumes first; abort if that fails
+kest deploy gitea --snapshot=false   # skip the snapshot snapshot_on_deploy would take
 kest snapshot gitea                  # just the snapshots
 kest deploy --all                    # every app
 kest deploy --all --target homelab   # every app on a target
@@ -150,18 +152,37 @@ snapshot: 1 ready
 
 `kest deploy --snapshot` (and `kestci deploy --snapshot`) does the same before an apply, ahead of any deploy scripts, and aborts the deploy if a snapshot fails or times out. `--diff` never snapshots.
 
+To snapshot on every apply without passing the flag, set `snapshot.on_deploy: true` at the top level, or `snapshot_on_deploy: true` on a deploy. A deploy's setting overrides the top-level one, and `--snapshot` / `--snapshot=false` override both for one run. kest and kestci read the same config, so a local deploy snapshots exactly when CI would.
+
+```yaml
+snapshot:
+  on_deploy: true
+deploys:
+  monitoring:
+    snapshot_on_deploy: false   # large, fast-churning volumes
+```
+
 - **Requirements:** the cluster needs the CSI snapshot CRDs and snapshot controller ([external-snapshotter](https://github.com/kubernetes-csi/external-snapshotter)) plus a CSI driver that supports snapshots. kest stays storage-agnostic; it doesn't use storage-specific backup CRDs.
 - **Class selection:** each PVC uses `snapshot_class:` if set, which must match its storage driver. Otherwise it uses the VolumeSnapshotClass marked default for its driver, or the driver's only class.
-- **All or nothing:** if any bound PVC can't be snapshotted (no class for its driver, e.g. a local-path volume), kest creates nothing and lists the PVCs it couldn't snapshot. A pre-upgrade backup that silently skips a volume is worse than none. To leave a volume out on purpose (an NFS share, a cache), list it under `snapshot_skip:`; kest prints each skipped PVC.
+- **All or nothing:** if any bound PVC can't be snapshotted (no class for its driver, e.g. a local-path volume, or a static PV with no storage class), kest creates nothing and lists the PVCs it couldn't snapshot. A pre-upgrade backup that silently skips a volume is worse than none. Leave a volume out on purpose in one of two places; kest prints each skipped PVC and why.
+  - **Per target, by storage class:** `snapshot.skip_storage_classes` on a target lists storage classes that can't or shouldn't be snapshotted on that cluster, such as an NFS class with no snapshot support. `""` matches PVCs with no storage class, i.e. statically provisioned volumes. This covers every deploy on the target, so a new app with a share mounted doesn't fail its first snapshot.
+  - **Per deploy, by PVC:** `snapshot_skip:` lists PVC names (globs, or `namespace/name`) the deploy doesn't need, such as a cache or a metrics store.
 
   ```yaml
+  targets:
+    homelab:
+      cluster: my-cluster
+      snapshot:
+        skip_storage_classes: ["", nfs]
   deploys:
     media:
       manifests: k8s/media
       namespace: media
       target: homelab
-      snapshot_skip: [library, "cache-*"]
+      snapshot_skip: ["cache-*"]
   ```
+
+  Any other volume that can't be snapshotted still fails the run.
 - **Retention:** snapshots are labeled `app.kubernetes.io/managed-by=kest` and `kest/deploy=<app>`. By default kest never deletes them. Set `snapshot_keep: N` on a deploy, or `snapshot.keep: N` at the top level for every deploy, and kest keeps the newest N ready snapshots per PVC and deletes its older ones, printing each. `--keep N` (`--snapshot-keep N` on `deploy`) overrides the config for one run, and `0` turns retention off.
 
   ```yaml

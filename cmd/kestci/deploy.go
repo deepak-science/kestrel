@@ -5,6 +5,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/deepak-science/kestrel/internal/config"
 	"github.com/deepak-science/kestrel/internal/deploy"
 	"github.com/deepak-science/kestrel/internal/guard"
 	"github.com/deepak-science/kestrel/internal/runner"
@@ -20,8 +21,10 @@ var (
 	deployWaitTO     time.Duration
 	deployForceConf  bool
 	deploySnapshot   bool
-	deploySnapTO     time.Duration
-	deploySnapKeep   int
+	// deploySnapshotSet is whether --snapshot was passed, which overrides snapshot_on_deploy either way.
+	deploySnapshotSet bool
+	deploySnapTO      time.Duration
+	deploySnapKeep    int
 	// deploySnapKeepSet is whether --snapshot-keep was passed, since 0 is a meaningful value.
 	deploySnapKeepSet bool
 )
@@ -37,6 +40,7 @@ the environment (ambient). Guards are always enforced — there is no --force.`,
 			return err
 		}
 		deploySnapKeepSet = cmd.Flags().Changed("snapshot-keep")
+		deploySnapshotSet = cmd.Flags().Changed("snapshot")
 		if deployAllApps {
 			return ciDeployAllApps(args)
 		}
@@ -83,9 +87,10 @@ func ciDeploySingleApp(name string, extra []string) error {
 		return err
 	}
 
+	snapshotted := action == deploy.ActionApply && snapshotOnDeploy(d)
 	if action == deploy.ActionApply {
 		// Before deploy scripts, which may run migrations.
-		if deploySnapshot {
+		if snapshotted {
 			if err := deploy.Snapshot(cfg, name, d, res, deploy.Policy{Ambient: true}, deploySnapTO); err != nil {
 				return fmt.Errorf("pre-deploy snapshot: %w", err)
 			}
@@ -110,7 +115,7 @@ func ciDeploySingleApp(name string, extra []string) error {
 		return err
 	}
 	// Only after a successful apply, so retries of a failing deploy can't rotate out the last good snapshots.
-	if action == deploy.ActionApply && deploySnapshot && keep > 0 {
+	if snapshotted && keep > 0 {
 		if why := deploy.RetentionSkip(d, pol, extra, result); why != "" {
 			fmt.Fprintf(os.Stderr, "snapshot: retention skipped, %s\n", why)
 		} else if err := deploy.PruneSnapshots(cfg, name, d, res, deploy.Policy{Ambient: true}, keep); err != nil {
@@ -146,10 +151,18 @@ func init() {
 	deployCmd.Flags().BoolVar(&deployWaitAll, "wait-all", false, "with --wait, wait on every workload in the manifests and fail on any that isn't ready, changed or not")
 	deployCmd.Flags().DurationVar(&deployWaitTO, "wait-timeout", 5*time.Minute, "overall rollout deadline for --wait")
 	deployCmd.Flags().BoolVar(&deployForceConf, "force-conflicts", false, "server_side deploys: take ownership of fields another field manager holds, reverting live edits to them")
-	deployCmd.Flags().BoolVar(&deploySnapshot, "snapshot", false, "before applying, snapshot every PVC in the app's namespace; abort if it fails")
+	deployCmd.Flags().BoolVar(&deploySnapshot, "snapshot", false, "before applying, snapshot every PVC in the app's namespace; abort if it fails (default: snapshot_on_deploy / snapshot.on_deploy; --snapshot=false skips)")
 	deployCmd.Flags().DurationVar(&deploySnapTO, "snapshot-timeout", 10*time.Minute, "how long --snapshot waits for snapshots to become readyToUse")
 	deployCmd.Flags().IntVar(&deploySnapKeep, "snapshot-keep", 0, "with --snapshot, after a successful apply keep the newest N ready kest snapshots per PVC and delete older ones (overrides snapshot_keep; 0 keeps all)")
 	rootCmd.AddCommand(deployCmd)
+}
+
+// snapshotOnDeploy is --snapshot when passed, else the deploy's snapshot_on_deploy setting.
+func snapshotOnDeploy(d config.Deploy) bool {
+	if deploySnapshotSet {
+		return deploySnapshot
+	}
+	return cfg.SnapshotOnDeploy(d)
 }
 
 // waitTimeout is the rollout wait for deploy.Policy; zero when --wait is unset.
