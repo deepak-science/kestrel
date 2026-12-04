@@ -84,6 +84,8 @@ Rough build order. Each lists the shape first, then where it gets hard.
 
 One selection for roots and deploys, on `kest` and `kestci`: a deploy is selected when any of its inputs changed.
 
+**DONE for an explicit base:** `deploy --changed[=<ref>]` and `deploy --list [--json]` on both binaries ([deploy.md](deploy.md#deploying-what-changed)). Inputs are the manifest dir (non-recursive, kubectl's extensions), a local chart dir, values files, deploy scripts, and the deploy's and its target's `.kestconfig` entries compared with the config at the ref. A removed deploy is reported and not acted on; an empty selection exits 0. Still open: the last-applied base (needs the record in 2), keep-going for a batch (a matrix over `--list --json` covers it for now), and sharing one `Select` with roots and drift.
+
 - **Inputs are wider than the manifest dir.** Values files, a local chart directory, deploy scripts (including inherited `helm.deploy_scripts`), the deploy's own `.kestconfig` entry and its target's entry. A remote chart's `version:` bump exists only in `.kestconfig`, so the old config has to be read from the base ref (`git show <ref>:.kestconfig`) and compared entry by entry.
 - **"Changed since what" has no good answer on the default branch.** `ChangedRoots` defaults to the merge-base with main, which on main is `HEAD`, so nothing is ever changed. CI's own "previous push" SHA works until a deploy fails: the next push diffs from the failed commit forward and the failed app is never retried. The correct base is the commit last applied to the cluster, which is the record in (2). Until then `--changed=<ref>` is the only honest form on kestci.
 - **Removed things.** A deleted manifest dir or `deploys:` entry is a change with nothing left to deploy. It belongs to pruning ([pruning.md](pruning.md)); `--changed` should name it and not act.
@@ -126,6 +128,8 @@ One table of every root and deploy, offline by default: target, pins, dirty, cha
 #### 4. Drift report and history
 
 Enough detail in the sweep's own output that nobody re-runs checks, plus memory across sweeps.
+
+**DONE for root detail:** a drifted root's table rows and `--json` `details` list each changed resource and attribute, rendered by the `--summary` code with sensitive values masked. The sweep plans to a planfile in a private temp dir, deleted when the check ends, so a saved `kest.tfplan` is untouched. History, finding keys and the schema version below are still open.
 
 - **The root check keeps one line.** `DriftPlan` captures stdout and stores the summary line. A resource-level summary comes from `show -json` on a planfile, and the sweep writes none.
 - **A sweep planfile can't use the saved-plan path.** `.terraform/kest.tfplan` may be a reviewed plan waiting for `apply --plan`. Sweep plans go to a temp path and are deleted. They hold secrets in plaintext, on a CI runner.
