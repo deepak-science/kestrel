@@ -136,10 +136,14 @@ jobs:
           fetch-depth: 0
       # install kestci as in the examples
       - id: list
-        run: echo "apps=$(kestci deploy --list --json --changed="${{ github.event.before }}")" >>"$GITHUB_OUTPUT"
+        # Assigned first: inside the echo, a failed kestci would still leave the step green.
+        run: |
+          apps=$(kestci deploy --list --json --changed="${{ github.event.before }}")
+          echo "apps=$apps" >>"$GITHUB_OUTPUT"
   deploy:
     needs: changes
     if: needs.changes.outputs.apps != '[]'
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:

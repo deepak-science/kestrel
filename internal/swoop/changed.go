@@ -107,7 +107,8 @@ func mergeBase(dir string) (string, error) {
 // gitDiffFiles returns the files changed between ref and the working tree, relative to the repo root.
 // A local module can live outside the discovery base, so the diff must cover the whole repo; --no-relative overrides a user's diff.relative=true.
 func gitDiffFiles(repoRoot, ref string) ([]string, error) {
-	cmd := exec.Command("git", "diff", "--name-only", "--no-relative", ref)
+	// --no-renames lists a moved file under both paths: the directory it left changed too.
+	cmd := exec.Command("git", "diff", "--name-only", "--no-relative", "--no-renames", ref)
 	cmd.Dir = repoRoot
 	out, err := cmd.Output()
 	if err != nil {

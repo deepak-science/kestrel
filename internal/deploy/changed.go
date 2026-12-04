@@ -37,12 +37,14 @@ type Selected struct {
 func Select(cfg *config.Config, sel Selection) (Selected, error) {
 	names := cfg.DeployNames()
 	if sel.Target != "" {
-		names = cfg.DeploysForTarget(sel.Target)
-	}
-	if len(names) == 0 {
-		return Selected{}, errors.New("no deploys found")
+		if names = cfg.DeploysForTarget(sel.Target); len(names) == 0 {
+			return Selected{}, fmt.Errorf("no deploys found for target %q", sel.Target)
+		}
 	}
 	if sel.Changed == "" {
+		if len(names) == 0 {
+			return Selected{}, errors.New("no deploys found")
+		}
 		return Selected{Names: names}, nil
 	}
 
@@ -60,19 +62,23 @@ func Select(cfg *config.Config, sel Selection) (Selected, error) {
 	}
 
 	out := Selected{Ref: ch.Ref}
-	var old *config.Config
+	// Both sides of the entry comparison are the project file alone: cfg also carries global settings, which the file at the ref can't.
+	var now, old *config.Config
 	configChanged := cfg.Sources.Project != "" && slices.Contains(files, cfg.Sources.Project)
 	if configChanged {
+		if now, err = config.LoadFromPath(cfg.Sources.Project); err != nil {
+			return Selected{}, err
+		}
 		if old = configAt(cfg.Sources.Project, ch.Ref); old != nil {
 			for name := range old.Deploys {
-				if _, ok := cfg.Deploys[name]; !ok {
+				if _, ok := now.Deploys[name]; !ok {
 					out.Removed = append(out.Removed, name)
 				}
 			}
 			slices.Sort(out.Removed)
 		}
 	}
-	out.Names = changedDeploys(cfg, old, configChanged, names, files)
+	out.Names = changedDeploys(cfg, now, old, configChanged, names, files)
 	return out, nil
 }
 
@@ -91,12 +97,12 @@ func configAt(configPath, ref string) *config.Config {
 	return old
 }
 
-// changedDeploys is the pure logic: the names whose config entry differs from old's, or that have an input among files (absolute paths).
-func changedDeploys(cfg, old *config.Config, configChanged bool, names, files []string) []string {
+// changedDeploys is the pure logic: the names whose entry differs between the project configs now and old, or that have an input among files (absolute paths).
+func changedDeploys(cfg, now, old *config.Config, configChanged bool, names, files []string) []string {
 	var out []string
 	for _, name := range names {
 		d := cfg.Deploys[name]
-		changed := configChanged && entryChanged(cfg, old, name)
+		changed := configChanged && entryChanged(now, old, name)
 		for i := 0; !changed && i < len(files); i++ {
 			changed = isInput(cfg, d, files[i])
 		}
@@ -134,8 +140,8 @@ func isInput(cfg *config.Config, d config.Deploy, file string) bool {
 	return false
 }
 
-// entryChanged compares what a deploy applies, and where, between old and cfg. Snapshot settings don't count: they change no object.
-func entryChanged(cfg, old *config.Config, name string) bool {
+// entryChanged compares what a deploy applies, and where, between two uncomposed project configs. Snapshot settings don't count: they change no object.
+func entryChanged(now, old *config.Config, name string) bool {
 	if old == nil {
 		return true
 	}
@@ -143,15 +149,14 @@ func entryChanged(cfg, old *config.Config, name string) bool {
 	if !ok {
 		return true
 	}
-	now := cfg.Deploys[name]
-	if !slices.Equal(cfg.EffectiveDeployScriptsForDeploy(now), old.EffectiveDeployScriptsForDeploy(was)) {
+	is := now.Deploys[name]
+	if !slices.Equal(now.EffectiveDeployScriptsForDeploy(is), old.EffectiveDeployScriptsForDeploy(was)) {
 		return true
 	}
-	if !reflect.DeepEqual(applied(now), applied(was)) {
+	if !reflect.DeepEqual(applied(is), applied(was)) {
 		return true
 	}
-	// ProjectTargets, not Targets: a target that only the global config defines isn't in git on either side.
-	a, b := cfg.ProjectTargets[now.Target], old.Targets[was.Target]
+	a, b := now.Targets[is.Target], old.Targets[was.Target]
 	a.Snapshot, b.Snapshot = config.TargetSnapshotConfig{}, config.TargetSnapshotConfig{}
 	return !reflect.DeepEqual(a, b)
 }

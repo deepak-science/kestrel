@@ -22,7 +22,7 @@ func changedCfg(dir string) *config.Config {
 			"remote": {Target: "dev", Chart: "charts/app", Repo: "https://charts.example.com", Version: "1.0.0"},
 			"oci":    {Target: "dev", Chart: "oci://registry.example.com/charts/app"},
 		},
-		ProjectTargets: map[string]config.TargetConfig{"dev": {Cluster: "eks-dev"}},
+		Targets: map[string]config.TargetConfig{"dev": {Cluster: "eks-dev"}},
 	}
 }
 
@@ -45,7 +45,7 @@ func TestChangedDeploys_Files(t *testing.T) {
 		{"scripts/shared.sh", "oci,remote,web"},
 		{"docs/notes.md", ""},
 	} {
-		got := changedDeploys(cfg, nil, false, names, []string{filepath.Join(dir, tc.file)})
+		got := changedDeploys(cfg, nil, nil, false, names, []string{filepath.Join(dir, tc.file)})
 		if strings.Join(got, ",") != tc.want {
 			t.Errorf("%s selected %v, want %q", tc.file, got, tc.want)
 		}
@@ -83,14 +83,19 @@ func TestChangedDeploys_Config(t *testing.T) {
 		var old *config.Config
 		if tc.mutate != nil {
 			old = changedCfg(dir)
-			// A config read from git is uncomposed: its targets are under Targets.
-			old.Targets, old.ProjectTargets = old.ProjectTargets, nil
 			tc.mutate(old)
 		}
-		got := changedDeploys(cfg, old, true, cfg.DeployNames(), nil)
+		got := changedDeploys(cfg, changedCfg(dir), old, true, cfg.DeployNames(), nil)
 		if strings.Join(got, ",") != tc.want {
 			t.Errorf("%s: selected %v, want %q", tc.name, got, tc.want)
 		}
+	}
+
+	// Deploy scripts the global config supplies are in the composed config only, and in neither project file.
+	cfg, now, old := changedCfg(dir), changedCfg(dir), changedCfg(dir)
+	now.Helm, old.Helm = config.HelmConfig{}, config.HelmConfig{}
+	if got := changedDeploys(cfg, now, old, true, cfg.DeployNames(), nil); len(got) != 0 {
+		t.Errorf("global deploy scripts selected %v, want nothing", got)
 	}
 }
 
@@ -136,21 +141,32 @@ deploys:
 	after := strings.Replace(strings.Replace(before, `"7.3.0"`, `"8.0.0"`, 1), "  gone: {manifests: k8s/gone, target: dev}\n", "", 1)
 	write(".kestconfig", after)
 	write("k8s/web/10-deployment.yaml", "a: 2\n")
-	git("commit", "-q", "-am", "two")
-
-	cfg, err := config.Parse([]byte(after))
-	if err != nil {
+	// A file moved between deploys changes both: the one it left still has the object applied.
+	if err := os.Mkdir(filepath.Join(dir, "k8s/cache"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cfg.Sources.Project = filepath.Join(dir, ".kestconfig")
-	cfg.ProjectTargets = cfg.Targets
+	git("mv", "k8s/db/10-statefulset.yaml", "k8s/cache/10-statefulset.yaml")
+	git("commit", "-q", "-am", "two")
+
+	load := func(content string) *config.Config {
+		t.Helper()
+		cfg, err := config.Parse([]byte(content))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Sources.Project = filepath.Join(dir, ".kestconfig")
+		// As the global config would supply them: not in the project file at either commit.
+		cfg.Helm.DeployScripts = []string{"scripts/global.sh"}
+		return cfg
+	}
+	cfg := load(after)
 
 	sel, err := Select(cfg, Selection{Changed: "HEAD~1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(sel.Names, ","); got != "grafana,web" {
-		t.Errorf("changed since HEAD~1 = %q, want grafana,web", got)
+	if got := strings.Join(sel.Names, ","); got != "db,grafana,web" {
+		t.Errorf("changed since HEAD~1 = %q, want db,grafana,web", got)
 	}
 	if got := strings.Join(sel.Removed, ","); got != "gone" {
 		t.Errorf("removed = %q, want gone", got)
@@ -173,6 +189,20 @@ deploys:
 	}
 	if _, err := Select(cfg, Selection{Target: "prod"}); err == nil {
 		t.Error("a target with no deploys wasn't an error")
+	}
+	if _, err := Select(cfg, Selection{Target: "prod", Changed: "HEAD~1"}); err == nil {
+		t.Error("a target with no deploys wasn't an error under --changed")
+	}
+
+	// Removing the last deploy is an empty selection that names what was removed, not an error.
+	const empty = "targets:\n  dev: {cluster: eks-dev}\n"
+	write(".kestconfig", empty)
+	sel, err = Select(load(empty), Selection{Changed: "HEAD"})
+	if err != nil || len(sel.Names) != 0 || strings.Join(sel.Removed, ",") != "db,grafana,web" {
+		t.Errorf("last deploys removed = %+v, %v; want no names, removed db,grafana,web", sel, err)
+	}
+	if _, err := Select(load(empty), Selection{}); err == nil {
+		t.Error("no deploys at all wasn't an error without --changed")
 	}
 }
 
