@@ -226,7 +226,7 @@ func snapshotNamespaces(d config.Deploy, res Resolution, opts runner.Options) ([
 		return []string{d.Namespace}, nil
 	}
 	if d.Kind() != config.DeployManifest {
-		return nil, fmt.Errorf("set namespace: on the deploy to snapshot its volumes, or snapshot_on_deploy: false to skip snapshots for it")
+		return nil, fmt.Errorf("set namespace: on the deploy to snapshot its volumes; snapshot_on_deploy: false only stops deploys from snapshotting it automatically")
 	}
 	snapOpts := opts
 	snapOpts.CaptureStdout = true
