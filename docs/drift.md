@@ -81,7 +81,7 @@ certificate) reports drift on every sweep. A release that is mid-operation
 - `--init` runs `init` on each root first, one at a time, since terraform's
   plugin cache isn't safe for concurrent init. Without it, an uninitialized
   root is reported as an error.
-- `--json` prints the results as a JSON array instead of the table
+- `--json` prints the results as a [JSON document](#json-output) instead of the table
 
 A `--dir` or `--target` that matches nothing is an error, so a typo can't
 shrink the sweep to whatever is left and report it clean. An exclusion that
@@ -129,6 +129,33 @@ binary it applies to, so a renamed root can't leave a stale exclusion behind.
 
 `kest drift` refreshes each AWS SSO session once up front. `kestci drift` uses
 ambient credentials like the rest of kestci; a fresh checkout needs `--init`.
+
+## JSON output
+
+`--json` prints one document:
+
+```json
+{
+  "schema": 1,
+  "generated_at": "2026-01-02T03:04:05Z",
+  "commit": "9f2c1e0…",
+  "items": [
+    {"kind": "root", "name": "dev/vpc", "status": "clean", "summary": "no changes"},
+    {"kind": "root", "name": "prd/rds", "target": "prod", "status": "drift",
+     "summary": "0 to add, 1 to change, 0 to destroy",
+     "details": ["~   aws_db_instance.main", "      allocated_storage: 100 → 200"]},
+    {"kind": "deploy", "name": "web", "target": "dev", "status": "error", "error": "kubectl diff: …"},
+    {"kind": "root", "name": "prd/dns", "status": "skipped", "summary": "the CI role can't read prd state"}
+  ]
+}
+```
+
+- `schema` moves when a field is renamed, removed or changes meaning. New fields don't move it, so ignore keys you don't know.
+- `generated_at` is UTC. `commit` is the checked-out `HEAD`, absent outside a git repo; it says nothing about uncommitted changes.
+- `target` is a deploy's target, or the target a root is bound to under `roots:`; absent for an unbound root.
+- `status` is `clean`, `drift`, `error` or `skipped`. `details` lines are for people: their wording isn't covered by `schema`.
+
+Before 1.5 `--json` printed the `items` array alone.
 
 ## In CI
 

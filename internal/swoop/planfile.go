@@ -99,7 +99,8 @@ func hashConfigDir(h io.Writer, dir, label string) error {
 	return nil
 }
 
-func gitHead(dir string) string {
+// GitHead is the commit checked out in dir's repo; empty outside one.
+func GitHead(dir string) string {
 	cmd := exec.Command("git", "rev-parse", "HEAD")
 	cmd.Dir = dir
 	out, err := cmd.Output()
@@ -116,7 +117,7 @@ func currentPlanMeta(root Root, res Resolution, kubeEnv map[string]string, now t
 	}
 	return planMeta{
 		Fingerprint: fp,
-		GitHead:     gitHead(root.AbsPath),
+		GitHead:     GitHead(root.AbsPath),
 		AWSProfile:  res.Effective,
 		CreatedAt:   now,
 		KubeEnv:     kubeEnv,
