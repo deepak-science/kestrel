@@ -222,26 +222,37 @@
             '';
       });
 
-      devShells = eachSystem (pkgs: {
-        default = pkgs.mkShell {
-          buildInputs = with pkgs; [
-            go
-            gotools
-            golangci-lint
-            go-tools
-            gopls
-            terraform
-            opentofu
-            kubernetes-helm
-            kubectl
-            awscli2
+      devShells = eachSystem (
+        pkgs:
+        let
+          ciTools = [
+            pkgs.go
             gomod2nix.packages.${pkgs.stdenv.hostPlatform.system}.default
             hanko.packages.${pkgs.stdenv.hostPlatform.system}.default
           ];
-          shellHook = ''
-            echo "kestrel devshell"
-          '';
-        };
-      });
+        in
+        {
+          default = pkgs.mkShell {
+            buildInputs =
+              ciTools
+              ++ (with pkgs; [
+                gotools
+                golangci-lint
+                go-tools
+                gopls
+                terraform
+                opentofu
+                kubernetes-helm
+                kubectl
+                awscli2
+              ]);
+            shellHook = ''
+              echo "kestrel devshell"
+            '';
+          };
+          # What the gomod2nix and seal CI jobs run in; leaves out terraform, which is unfree and so built from source.
+          ci = pkgs.mkShell { buildInputs = ciTools; };
+        }
+      );
     };
 }
