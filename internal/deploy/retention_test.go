@@ -6,8 +6,10 @@ import (
 	"time"
 )
 
-func snapAt(pvc, name string, day int, ready bool) snapInfo {
-	return snapInfo{Name: name, Namespace: "apps", PVC: pvc, Ready: ready, Created: time.Date(2026, 11, day, 0, 0, 0, 0, time.UTC)}
+func day(d int) time.Time { return time.Date(2026, 11, d, 0, 0, 0, 0, time.UTC) }
+
+func snapAt(pvc, name string, d int, ready bool) snapInfo {
+	return snapInfo{Name: name, Namespace: "apps", PVC: pvc, Ready: ready, Created: day(d)}
 }
 
 func names(snaps []snapInfo) []string {
@@ -26,12 +28,12 @@ func TestPlanRetention_KeepsNewestReadyPerPVC(t *testing.T) {
 		snapAt("logs", "logs-1", 1, true),
 		snapAt("logs", "logs-2", 2, true),
 	}
-	del, orphaned := planRetention(snaps, map[string]bool{"apps/data": true, "apps/logs": true}, 2)
-	if got, want := names(del), []string{"data-1"}; !reflect.DeepEqual(got, want) {
+	plan := planRetention(snaps, map[string]time.Time{"apps/data": day(0), "apps/logs": day(0)}, 2)
+	if got, want := names(plan.Delete), []string{"data-1"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("delete: got %v, want %v", got, want)
 	}
-	if len(orphaned) != 0 {
-		t.Errorf("orphaned: got %v", orphaned)
+	if len(plan.Orphaned) != 0 || len(plan.Earlier) != 0 {
+		t.Errorf("kept aside: orphaned %v, earlier %v", plan.Orphaned, plan.Earlier)
 	}
 }
 
@@ -43,8 +45,8 @@ func TestPlanRetention_FailedSnapshots(t *testing.T) {
 		snapAt("data", "data-3", 3, true),
 		snapAt("data", "data-4-pending", 4, false),
 	}
-	del, _ := planRetention(snaps, map[string]bool{"apps/data": true}, 2)
-	if got, want := names(del), []string{"data-2-failed"}; !reflect.DeepEqual(got, want) {
+	plan := planRetention(snaps, map[string]time.Time{"apps/data": day(0)}, 2)
+	if got, want := names(plan.Delete), []string{"data-2-failed"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("delete: got %v, want %v", got, want)
 	}
 }
@@ -55,19 +57,36 @@ func TestPlanRetention_OrphanedPVCKeepsEverything(t *testing.T) {
 		snapAt("gone", "gone-2", 2, true),
 		snapAt("gone", "gone-3", 3, true),
 	}
-	del, orphaned := planRetention(snaps, map[string]bool{"apps/data": true}, 1)
-	if len(del) != 0 {
-		t.Errorf("delete: got %v, want none", names(del))
+	plan := planRetention(snaps, map[string]time.Time{"apps/data": day(0)}, 1)
+	if len(plan.Delete) != 0 {
+		t.Errorf("delete: got %v, want none", names(plan.Delete))
 	}
-	if orphaned["apps/gone"] != 3 {
-		t.Errorf("orphaned: got %v", orphaned)
+	if plan.Orphaned["apps/gone"] != 3 {
+		t.Errorf("orphaned: got %v", plan.Orphaned)
+	}
+}
+
+// Snapshots taken before a PVC was recreated under the same name are of the old volume, so they are kept and take no slot.
+func TestPlanRetention_RecreatedPVC(t *testing.T) {
+	snaps := []snapInfo{
+		snapAt("data", "data-old-1", 1, true),
+		snapAt("data", "data-old-2", 2, true),
+		snapAt("data", "data-new-1", 5, true),
+		snapAt("data", "data-new-2", 6, true),
+	}
+	plan := planRetention(snaps, map[string]time.Time{"apps/data": day(4)}, 1)
+	if got, want := names(plan.Delete), []string{"data-new-1"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("delete: got %v, want %v", got, want)
+	}
+	if plan.Earlier["apps/data"] != 2 {
+		t.Errorf("earlier: got %v", plan.Earlier)
 	}
 }
 
 func TestPlanRetention_ZeroKeepsAll(t *testing.T) {
 	snaps := []snapInfo{snapAt("data", "data-1", 1, true), snapAt("data", "data-2", 2, true)}
-	if del, _ := planRetention(snaps, map[string]bool{"apps/data": true}, 0); len(del) != 0 {
-		t.Errorf("delete: got %v, want none", names(del))
+	if plan := planRetention(snaps, map[string]time.Time{"apps/data": day(0)}, 0); len(plan.Delete) != 0 {
+		t.Errorf("delete: got %v, want none", names(plan.Delete))
 	}
 }
 

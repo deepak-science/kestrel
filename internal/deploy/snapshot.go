@@ -24,6 +24,7 @@ const (
 
 type pvcInfo struct {
 	Name, Namespace, StorageClass, Phase string
+	Created                              time.Time
 }
 
 type snapClass struct {
@@ -241,7 +242,7 @@ func listPVCs(namespaces []string, res Resolution, opts runner.Options) ([]pvcIn
 			return nil, fmt.Errorf("list PVCs in %s: %w", ns, err)
 		}
 		for _, it := range l.Items {
-			pvcs = append(pvcs, pvcInfo{Name: it.Metadata.Name, Namespace: ns, StorageClass: it.Spec.StorageClassName, Phase: it.Status.Phase})
+			pvcs = append(pvcs, pvcInfo{Name: it.Metadata.Name, Namespace: ns, StorageClass: it.Spec.StorageClassName, Phase: it.Status.Phase, Created: it.Metadata.CreationTimestamp})
 		}
 	}
 	return pvcs, nil

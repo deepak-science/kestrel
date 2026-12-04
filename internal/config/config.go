@@ -430,6 +430,9 @@ func loadFile(path string) (*Config, error) {
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("parsing %s: %w", path, err)
 	}
+	if cfg.Snapshot.Keep < 0 {
+		return nil, fmt.Errorf("%s: snapshot.keep can't be negative", path)
+	}
 	return &cfg, nil
 }
 

@@ -595,6 +595,14 @@ func TestEffectiveSnapshotKeep(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "snapshot_keep") {
 		t.Errorf("negative snapshot_keep: got %v", err)
 	}
+
+	path := filepath.Join(t.TempDir(), "test.yaml")
+	if err := os.WriteFile(path, []byte("snapshot:\n  keep: -1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadFile(path); err == nil || !strings.Contains(err.Error(), "snapshot.keep") {
+		t.Errorf("negative snapshot.keep: got %v", err)
+	}
 }
 
 func TestLoadFile_Deploys(t *testing.T) {

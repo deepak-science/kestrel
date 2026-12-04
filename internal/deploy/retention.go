@@ -16,13 +16,22 @@ type snapInfo struct {
 	Created                     time.Time
 }
 
+type retentionPlan struct {
+	Delete []snapInfo
+	// Orphaned counts kept snapshots per namespace/PVC whose PVC no longer exists.
+	Orphaned map[string]int
+	// Earlier counts kept snapshots per namespace/PVC taken before the current PVC of that name was created.
+	Earlier map[string]int
+}
+
 // planRetention picks the snapshots to delete so each PVC keeps its newest keep ready ones.
 // A snapshot that never became ready doesn't count toward keep, and goes once a newer ready one exists.
-// Snapshots of a PVC that no longer exists may be the last copy of its data, so they are all kept and counted in orphaned.
-func planRetention(snaps []snapInfo, livePVCs map[string]bool, keep int) (del []snapInfo, orphaned map[string]int) {
-	orphaned = map[string]int{}
+// Snapshots of a volume that is gone may be the last copy of its data, so they are all kept: the PVC was deleted, or was recreated under the same name after the snapshot was taken.
+// livePVCs maps namespace/name to the PVC's creation time.
+func planRetention(snaps []snapInfo, livePVCs map[string]time.Time, keep int) retentionPlan {
+	plan := retentionPlan{Orphaned: map[string]int{}, Earlier: map[string]int{}}
 	if keep <= 0 {
-		return nil, orphaned
+		return plan
 	}
 	groups := map[string][]snapInfo{}
 	for _, s := range snaps {
@@ -30,11 +39,14 @@ func planRetention(snaps []snapInfo, livePVCs map[string]bool, keep int) (del []
 			continue
 		}
 		key := s.Namespace + "/" + s.PVC
-		if !livePVCs[key] {
-			orphaned[key]++
-			continue
+		switch pvcCreated, ok := livePVCs[key]; {
+		case !ok:
+			plan.Orphaned[key]++
+		case s.Created.Before(pvcCreated):
+			plan.Earlier[key]++
+		default:
+			groups[key] = append(groups[key], s)
 		}
-		groups[key] = append(groups[key], s)
 	}
 
 	keys := make([]string, 0, len(groups))
@@ -56,14 +68,23 @@ func planRetention(snaps []snapInfo, livePVCs map[string]bool, keep int) (del []
 			case s.Ready:
 				ready++
 				if ready > keep {
-					del = append(del, s)
+					plan.Delete = append(plan.Delete, s)
 				}
 			case ready > 0:
-				del = append(del, s)
+				plan.Delete = append(plan.Delete, s)
 			}
 		}
 	}
-	return del, orphaned
+	return plan
+}
+
+func sortedCountKeys(m map[string]int) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // PruneSnapshots deletes the deploy's kest-labeled snapshots beyond the newest keep ready ones per PVC.
@@ -90,9 +111,9 @@ func PruneSnapshots(cfg *config.Config, name string, d config.Deploy, res Resolu
 	if err != nil {
 		return err
 	}
-	live := map[string]bool{}
+	live := map[string]time.Time{}
 	for _, pvc := range pvcs {
-		live[pvc.Namespace+"/"+pvc.Name] = true
+		live[pvc.Namespace+"/"+pvc.Name] = pvc.Created
 	}
 
 	selector := managedByLabel + "=kest," + DeployLabel + "=" + name
@@ -117,14 +138,13 @@ func PruneSnapshots(cfg *config.Config, name string, d config.Deploy, res Resolu
 		}
 	}
 
-	del, orphaned := planRetention(snaps, live, keep)
-	orphanKeys := make([]string, 0, len(orphaned))
-	for k := range orphaned {
-		orphanKeys = append(orphanKeys, k)
+	plan := planRetention(snaps, live, keep)
+	del := plan.Delete
+	for _, k := range sortedCountKeys(plan.Orphaned) {
+		p("snapshot: keeping all %d of %s (PVC no longer exists)\n", plan.Orphaned[k], k)
 	}
-	sort.Strings(orphanKeys)
-	for _, k := range orphanKeys {
-		p("snapshot: keeping all %d of %s (PVC no longer exists)\n", orphaned[k], k)
+	for _, k := range sortedCountKeys(plan.Earlier) {
+		p("snapshot: keeping all %d of %s taken before the PVC was recreated\n", plan.Earlier[k], k)
 	}
 	if len(del) == 0 {
 		p("snapshot: keep %d per volume, nothing to delete\n\n", keep)
@@ -164,6 +184,7 @@ func PruneSnapshots(cfg *config.Config, name string, d config.Deploy, res Resolu
 func warnRetainClasses(del []snapInfo, res Resolution, opts runner.Options, p func(string, ...any)) {
 	vscs, err := kubectlList([]string{"get", "volumesnapshotclass"}, res, opts)
 	if err != nil {
+		p("warning: couldn't list VolumeSnapshotClasses to check deletionPolicy (%v); a Retain class keeps the data of deleted snapshots\n", err)
 		return
 	}
 	used := map[string]bool{}

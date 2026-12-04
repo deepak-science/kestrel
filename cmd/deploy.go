@@ -116,8 +116,11 @@ func deploySingleApp(name string, extra []string) error {
 		return err
 	}
 	// Only after a successful apply, so retries of a failing deploy can't rotate out the last good snapshots.
-	if snapshotted {
-		if err := deploy.PruneSnapshots(cfg, name, d, res, deploy.Policy{}, keep); err != nil {
+	if snapshotted && keep > 0 {
+		// Helm waits on its own; a manifest apply with --wait=false hasn't shown the rollout is good.
+		if d.Kind() == config.DeployManifest && waitTimeout() == 0 {
+			fmt.Fprintln(os.Stderr, "snapshot: retention skipped, the rollout wasn't checked (--wait=false)")
+		} else if err := deploy.PruneSnapshots(cfg, name, d, res, deploy.Policy{}, keep); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: %s deployed, but snapshot retention failed: %v\n", name, err)
 		}
 	}
