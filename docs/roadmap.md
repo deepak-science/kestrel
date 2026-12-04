@@ -39,6 +39,8 @@ A ~30-change upgrade pass (app image bumps, helm chart majors, platform TF roots
   - **Retention — DONE.** `snapshot_keep: N` per deploy (or `snapshot.keep`, `--keep`, `--snapshot-keep`) keeps the newest N ready kest snapshots per PVC. `deploy --snapshot` prunes only after a successful apply; `kest snapshot --prune-only` clears a backlog. Snapshots of a deleted or recreated PVC are always kept. Verified on a kind cluster with the hostpath CSI driver, and covered for kest and kestci by `test/snapshot/snapshot.sh` (the `snapshot-smoke` flake check) against a stubbed kubectl.
   - Restore stays manual (PVC `dataSource`).
 - **`snapshot_skip:` — DONE.** Per-deploy globs on PVC name or `namespace/name` leave volumes out of snapshots; each skipped PVC is printed, and the all-or-nothing error points at it.
+- **Snapshot on deploy from config — DONE.** `snapshot.on_deploy` / per-deploy `snapshot_on_deploy`, with `--snapshot` / `--snapshot=false` as one-run overrides on kest and kestci. A CLI-only switch meant CI was all-apps-or-none and a hand-run risky deploy skipped the snapshot unless someone remembered the flag.
+- **Per-target `skip_storage_classes` — DONE.** All or nothing stays the rule, but a cluster fact (this storage class has no snapshot support; `""` for static PVs) is declared once on the target instead of as a PVC glob in every deploy. Best-effort-with-warnings was rejected: in CI a warning nobody reads is a silent skip. Static PVs now get their own error instead of `storage class "" not found`. Open: a static PV can still be CSI (`spec.csi.driver`); reading the driver from the bound PV would let those be snapshotted, at the cost of needing `get` on PersistentVolumes.
 
 ## Fleet view: above one root / one app (exploratory)
 

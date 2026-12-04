@@ -274,7 +274,7 @@ kest deploy homepage                 # helm upgrade --install (local or third-pa
 kest deploy homepage --diff          # read-only preview (helm --dry-run / kubectl diff)
 kest deploy gitea --confirm          # diff, ask, then apply in one run
 kest deploy --all --target homelab   # all apps on a target
-kest deploy gitea --snapshot         # CSI-snapshot the app's PVCs first, abort if that fails
+kest deploy gitea --snapshot         # CSI-snapshot the app's PVCs first, abort if that fails (or set snapshot.on_deploy)
 kest snapshot gitea                  # just the snapshots
 kest deploy gitea -- --validate=strict  # pass extra args to kubectl/helm
 ```

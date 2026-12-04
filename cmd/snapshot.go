@@ -24,7 +24,9 @@ the app's namespace and wait until each is readyToUse.
 The namespace is the deploy's namespace:, or for manifest deploys without one,
 the namespaces of the manifests' existing objects. Each PVC gets the deploy's
 snapshot_class:, or the default (or only) VolumeSnapshotClass for its storage
-driver. If any bound PVC can't be snapshotted, nothing is created.
+driver. If any bound PVC can't be snapshotted, nothing is created; leave
+volumes out with the deploy's snapshot_skip: or the target's
+snapshot.skip_storage_classes.
 
 Snapshots are labeled kest/deploy=<app>. With snapshot_keep: N on the deploy
 (or snapshot.keep, or --keep), kest then deletes its own snapshots beyond the

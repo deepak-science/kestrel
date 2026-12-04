@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -58,6 +59,10 @@ func planSnapshots(pvcs []pvcInfo, provisioners map[string]string, classes []sna
 			continue
 		}
 		where := p.Namespace + "/" + p.Name
+		if p.StorageClass == "" {
+			problems = append(problems, fmt.Sprintf("%s: no storage class (a statically provisioned volume), so no snapshot driver", where))
+			continue
+		}
 		driver, ok := provisioners[p.StorageClass]
 		if !ok {
 			problems = append(problems, fmt.Sprintf("%s: storage class %q not found", where, p.StorageClass))
@@ -92,6 +97,18 @@ func planSnapshots(pvcs []pvcInfo, provisioners map[string]string, classes []sna
 func skipPVCs(pvcs []pvcInfo, patterns []string) (kept, skipped []pvcInfo) {
 	for _, p := range pvcs {
 		if matchesAny(p, patterns) {
+			skipped = append(skipped, p)
+		} else {
+			kept = append(kept, p)
+		}
+	}
+	return kept, skipped
+}
+
+// skipStorageClasses drops PVCs whose storage class is listed; "" matches a PVC with none.
+func skipStorageClasses(pvcs []pvcInfo, classes []string) (kept, skipped []pvcInfo) {
+	for _, p := range pvcs {
+		if slices.Contains(classes, p.StorageClass) {
 			skipped = append(skipped, p)
 		} else {
 			kept = append(kept, p)
@@ -209,7 +226,7 @@ func snapshotNamespaces(d config.Deploy, res Resolution, opts runner.Options) ([
 		return []string{d.Namespace}, nil
 	}
 	if d.Kind() != config.DeployManifest {
-		return nil, fmt.Errorf("set namespace: on the deploy to snapshot its volumes")
+		return nil, fmt.Errorf("set namespace: on the deploy to snapshot its volumes, or snapshot_on_deploy: false to skip snapshots for it")
 	}
 	snapOpts := opts
 	snapOpts.CaptureStdout = true
@@ -272,6 +289,14 @@ func Snapshot(cfg *config.Config, name string, d config.Deploy, res Resolution, 
 	for _, s := range skipped {
 		p("snapshot: skip %s/%s (snapshot_skip)\n", s.Namespace, s.Name)
 	}
+	pvcs, skipped = skipStorageClasses(pvcs, cfg.SnapshotSkipStorageClasses(d))
+	for _, s := range skipped {
+		class := "no storage class"
+		if s.StorageClass != "" {
+			class = "storage class " + s.StorageClass
+		}
+		p("snapshot: skip %s/%s (%s, target %s skip_storage_classes)\n", s.Namespace, s.Name, class, d.Target)
+	}
 	if len(pvcs) == 0 {
 		p("snapshot: no PVCs to snapshot in %s\n", strings.Join(namespaces, ", "))
 		return nil
@@ -296,7 +321,7 @@ func Snapshot(cfg *config.Config, name string, d config.Deploy, res Resolution, 
 
 	plan, problems := planSnapshots(pvcs, provisioners, classes, d.SnapshotClass)
 	if len(problems) > 0 {
-		return fmt.Errorf("can't snapshot every volume:\n  %s\nadd volumes that don't need one to the deploy's snapshot_skip", strings.Join(problems, "\n  "))
+		return fmt.Errorf("can't snapshot every volume:\n  %s\nadd volumes that don't need one to the deploy's snapshot_skip, or their storage class to targets.%s.snapshot.skip_storage_classes", strings.Join(problems, "\n  "), d.Target)
 	}
 	if len(plan) == 0 {
 		p("snapshot: no bound PVCs in %s\n", strings.Join(namespaces, ", "))

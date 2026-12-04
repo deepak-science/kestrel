@@ -170,7 +170,7 @@ list \
   "$(snap gone-kest-2 gone 03T00:00:00 true csi-default)" >"$STUB_STATE/volumesnapshot.json"
 
 # ── project fixture ─────────────────────────────────────────────────────────
-# mkproject [TOP-LEVEL-YAML] [DEPLOY-YAML]: extra lines for the top level and for the demo deploy.
+# mkproject [TOP-LEVEL-YAML] [DEPLOY-YAML] [TARGET-YAML]: extra lines for the top level, the demo deploy, and the dev target.
 
 mkproject() {
   local dir
@@ -192,6 +192,7 @@ targets:
   dev:
     cluster: my-cluster
 EOF
+    [[ -n ${3:-} ]] && printf '    %s\n' "$3"
   } >"$dir/.kestconfig"
   printf "%s" "$dir"
 }
@@ -312,6 +313,49 @@ run "$proj" "$KEST" deploy demo --diff --snapshot
 assert_not_contains "--diff never snapshots" "KUBECTL create" "$calls"
 assert_not_contains "--diff never prunes" "KUBECTL delete" "$calls"
 
+echo
+echo "▶ snapshot.on_deploy makes --snapshot the default"
+sproj=$(mkproject $'snapshot:\n  on_deploy: true')
+run "$sproj" "$KEST" deploy demo --force
+assert_order "on_deploy: snapshot before apply" "KUBECTL create" "KUBECTL apply"
+run "$sproj" "$KEST" deploy demo --force --snapshot=false
+assert_not_contains "--snapshot=false overrides on_deploy" "KUBECTL create" "$calls"
+assert_contains "--snapshot=false still applies" "KUBECTL apply" "$calls"
+run "$sproj" "$KEST" deploy demo --diff
+assert_not_contains "on_deploy: --diff never snapshots" "KUBECTL create" "$calls"
+run "$(mkproject $'snapshot:\n  on_deploy: true' "snapshot_on_deploy: false")" "$KEST" deploy demo --force
+assert_not_contains "deploy snapshot_on_deploy: false opts out" "KUBECTL create" "$calls"
+run "$(mkproject "" "snapshot_on_deploy: true")" "$KEST" deploy demo --force
+assert_contains "deploy snapshot_on_deploy: true opts in" "KUBECTL create" "$calls"
+sproj=$(mkproject $'snapshot:\n  on_deploy: true\n  keep: 2')
+run "$sproj" "$KEST" deploy demo --force
+assert_order "on_deploy: prune after apply" "KUBECTL apply" "KUBECTL delete"
+
+echo
+echo "▶ target skip_storage_classes"
+cp "$STUB_STATE/pvc.json" "$STUB_STATE/pvc.json.orig"
+pvc_class() { # name class
+  printf '{"metadata":{"name":"%s","namespace":"demo","creationTimestamp":"2026-11-01T00:00:00Z"},"spec":{"storageClassName":"%s"},"status":{"phase":"Bound"}}' "$1" "$2"
+}
+list "$(pvc data 01)" "$(pvc_class share nfs)" "$(pvc_class static "")" >"$STUB_STATE/pvc.json"
+list '{"metadata":{"name":"fast"},"provisioner":"csi.example.com"}' '{"metadata":{"name":"nfs"},"provisioner":"nfs.example.com"}' >"$STUB_STATE/storageclass.json"
+run "$plain" "$KEST" snapshot demo
+assert_contains "static PV problem names it" "demo/static: no storage class" "$out"
+assert_contains "unsupported driver still fails" "demo/share: no VolumeSnapshotClass for driver nfs.example.com" "$out"
+assert_contains "error points at skip_storage_classes" "targets.dev.snapshot.skip_storage_classes" "$out"
+assert_not_contains "nothing created" "KUBECTL create" "$calls"
+sproj=$(mkproject "" "" $'snapshot:\n      skip_storage_classes: ["", nfs]')
+run "$sproj" "$KEST" snapshot demo
+assert_contains "skips the listed class" "snapshot: skip demo/share (storage class nfs, target dev skip_storage_classes)" "$out"
+assert_contains "empty class skips PVCs with none" "snapshot: skip demo/static (no storage class, target dev skip_storage_classes)" "$out"
+assert_contains "snapshots the rest" "snapshot: 1 ready" "$out"
+sproj=$(mkproject "" "" $'snapshot:\n      skip_storage_classes: [nfs]')
+run "$sproj" "$KEST" snapshot demo
+assert_contains "an unlisted unsnapshottable class still fails" "demo/static: no storage class" "$out"
+assert_not_contains "still all or nothing" "KUBECTL create" "$calls"
+mv "$STUB_STATE/pvc.json.orig" "$STUB_STATE/pvc.json"
+list '{"metadata":{"name":"fast"},"provisioner":"csi.example.com"}' >"$STUB_STATE/storageclass.json"
+
 # ── kestci surface (optional — needs a kestci binary and git for its guards) ─
 if [[ -n $KESTCI && -x $KESTCI ]] && command -v git >/dev/null; then
   echo
@@ -330,6 +374,20 @@ if [[ -n $KESTCI && -x $KESTCI ]] && command -v git >/dev/null; then
   assert_not_contains "kestci: failed deploy prunes nothing" "KUBECTL delete" "$calls"
   CI=true run "$proj" "$KESTCI" deploy demo --snapshot --wait=false
   assert_contains "kestci: --wait=false skips retention" "snapshot: retention skipped" "$out"
+
+  echo
+  echo "▶ kestci deploy with snapshot.on_deploy"
+  proj=$(mkproject $'snapshot:\n  on_deploy: true')
+  (
+    cd "$proj"
+    git init -q .
+    git add -A
+    git -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false commit -q -m fixture
+  )
+  CI=true run "$proj" "$KESTCI" deploy demo
+  assert_order "kestci on_deploy: snapshot before apply" "KUBECTL create" "KUBECTL apply"
+  CI=true run "$proj" "$KESTCI" deploy demo --snapshot=false
+  assert_not_contains "kestci: --snapshot=false overrides on_deploy" "KUBECTL create" "$calls"
 fi
 
 # ── summary ──────────────────────────────────────────────────────────────────

@@ -153,3 +153,30 @@ func TestSkipPVCs(t *testing.T) {
 		t.Errorf("skipped %v, want %v", got, want)
 	}
 }
+
+func TestSkipStorageClasses(t *testing.T) {
+	pvcs := []pvcInfo{
+		{Name: "data", Namespace: "apps", StorageClass: "fast"},
+		{Name: "share", Namespace: "apps", StorageClass: "nfs"},
+		{Name: "static", Namespace: "apps"},
+	}
+	kept, skipped := skipStorageClasses(pvcs, []string{"", "nfs"})
+	if len(kept) != 1 || kept[0].Name != "data" {
+		t.Errorf("kept %+v", kept)
+	}
+	if len(skipped) != 2 || skipped[0].Name != "share" || skipped[1].Name != "static" {
+		t.Errorf("skipped %+v", skipped)
+	}
+	if kept, _ := skipStorageClasses(pvcs, nil); len(kept) != 3 {
+		t.Errorf("no classes: kept %+v", kept)
+	}
+}
+
+// A static PV has no storage class to name a driver, and the problem should say so.
+func TestPlanSnapshots_StaticVolume(t *testing.T) {
+	pvcs := []pvcInfo{{Name: "share", Namespace: "apps", Phase: "Bound"}}
+	_, problems := planSnapshots(pvcs, testProvisioners, testClasses, "")
+	if len(problems) != 1 || !strings.Contains(problems[0], "apps/share: no storage class") {
+		t.Errorf("got problems %v", problems)
+	}
+}

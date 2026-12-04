@@ -23,8 +23,10 @@ var (
 	deployWaitTO     time.Duration
 	deployForceConf  bool
 	deploySnapshot   bool
-	deployConfirm    bool
-	deploySnapKeep   int
+	// deploySnapshotSet is whether --snapshot was passed, which overrides snapshot_on_deploy either way.
+	deploySnapshotSet bool
+	deployConfirm     bool
+	deploySnapKeep    int
 	// deploySnapKeepSet is whether --snapshot-keep was passed, since 0 is a meaningful value.
 	deploySnapKeepSet bool
 )
@@ -43,6 +45,7 @@ read-only preview (kubectl diff / helm --dry-run), and --force to bypass guards.
 Args after -- are passed through to helm/kubectl.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		deploySnapKeepSet = cmd.Flags().Changed("snapshot-keep")
+		deploySnapshotSet = cmd.Flags().Changed("snapshot")
 		if deployAllApps {
 			return deployAllAppsRun(args)
 		}
@@ -98,10 +101,10 @@ func deploySingleApp(name string, extra []string) error {
 		printContext = false
 	}
 
-	snapshotted := action == deploy.ActionApply && deploySnapshot
+	snapshotted := action == deploy.ActionApply && snapshotOnDeploy(d)
 	if action == deploy.ActionApply {
 		// Before deploy scripts, which may run migrations.
-		if deploySnapshot {
+		if snapshotted {
 			if err := deploy.Snapshot(cfg, name, d, res, deploy.Policy{}, snapshotTimeout); err != nil {
 				return fmt.Errorf("pre-deploy snapshot: %w", err)
 			}
@@ -195,10 +198,18 @@ func init() {
 	deployCmd.Flags().BoolVar(&deployConfirm, "confirm", false, "show the diff, ask, then apply in one run (needs a terminal)")
 	deployCmd.Flags().DurationVar(&deployWaitTO, "wait-timeout", 5*time.Minute, "overall rollout deadline for --wait")
 	deployCmd.Flags().BoolVar(&deployForceConf, "force-conflicts", false, "server_side deploys: take ownership of fields another field manager holds, reverting live edits to them")
-	deployCmd.Flags().BoolVar(&deploySnapshot, "snapshot", false, "before applying, snapshot every PVC in the app's namespace (see kest snapshot); abort if it fails")
+	deployCmd.Flags().BoolVar(&deploySnapshot, "snapshot", false, "before applying, snapshot every PVC in the app's namespace (see kest snapshot); abort if it fails (default: snapshot_on_deploy / snapshot.on_deploy; --snapshot=false skips)")
 	deployCmd.Flags().DurationVar(&snapshotTimeout, "snapshot-timeout", 10*time.Minute, "how long --snapshot waits for snapshots to become readyToUse")
 	deployCmd.Flags().IntVar(&deploySnapKeep, "snapshot-keep", 0, "with --snapshot, after a successful apply keep the newest N ready kest snapshots per PVC and delete older ones (overrides snapshot_keep; 0 keeps all)")
 	rootCmd.AddCommand(deployCmd)
+}
+
+// snapshotOnDeploy is --snapshot when passed, else the deploy's snapshot_on_deploy setting.
+func snapshotOnDeploy(d config.Deploy) bool {
+	if deploySnapshotSet {
+		return deploySnapshot
+	}
+	return cfg.SnapshotOnDeploy(d)
 }
 
 // waitTimeout is the rollout wait for deploy.Policy; zero when --wait is unset.

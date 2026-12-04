@@ -58,6 +58,15 @@ type TargetConfig struct {
 	// project root), e.g. one written by a terraform output. Empty uses the
 	// ambient kubeconfig ($KUBECONFIG / ~/.kube/config).
 	Kubeconfig string `yaml:"kubeconfig,omitempty"`
+
+	// Snapshot holds snapshot settings for every deploy on this target.
+	Snapshot TargetSnapshotConfig `yaml:"snapshot,omitempty"`
+}
+
+// TargetSnapshotConfig describes the target cluster's storage for `kest snapshot` / `deploy --snapshot`.
+type TargetSnapshotConfig struct {
+	// SkipStorageClasses leaves PVCs of these storage classes out of every deploy's snapshots; "" matches PVCs with no storage class.
+	SkipStorageClasses []string `yaml:"skip_storage_classes,omitempty"`
 }
 
 // RootConfig is the per-root settings block under `roots:`.
@@ -109,6 +118,8 @@ type Deploy struct {
 	SnapshotSkip []string `yaml:"snapshot_skip,omitempty"`
 	// SnapshotKeep is how many ready kest snapshots to keep per PVC. nil inherits snapshot.keep; 0 keeps them all.
 	SnapshotKeep *int `yaml:"snapshot_keep,omitempty"`
+	// SnapshotOnDeploy is whether an apply snapshots first. nil inherits snapshot.on_deploy.
+	SnapshotOnDeploy *bool `yaml:"snapshot_on_deploy,omitempty"`
 }
 
 // Deploy executor kinds.
@@ -278,6 +289,8 @@ type SnapshotConfig struct {
 	// Keep is how many ready kest snapshots to keep per PVC; deploys inherit it unless they set snapshot_keep.
 	// Zero keeps them all.
 	Keep int `yaml:"keep,omitempty"`
+	// OnDeploy makes every apply snapshot first, as if --snapshot were passed; deploys inherit it unless they set snapshot_on_deploy.
+	OnDeploy bool `yaml:"on_deploy,omitempty"`
 }
 
 // DriftConfig lists the checks a drift sweep skips.
@@ -695,6 +708,16 @@ func (c *Config) EffectiveSnapshotKeep(d Deploy) int {
 		return *d.SnapshotKeep
 	}
 	return c.Snapshot.Keep
+}
+
+// SnapshotOnDeploy is whether an apply of d snapshots first: the deploy's snapshot_on_deploy, falling back to the top-level snapshot.on_deploy.
+func (c *Config) SnapshotOnDeploy(d Deploy) bool {
+	return boolOr(d.SnapshotOnDeploy, c.Snapshot.OnDeploy)
+}
+
+// SnapshotSkipStorageClasses is the deploy's target's snapshot.skip_storage_classes.
+func (c *Config) SnapshotSkipStorageClasses(d Deploy) []string {
+	return c.Targets[d.Target].Snapshot.SkipStorageClasses
 }
 
 func sortedKeys[V any](m map[string]V) []string {
