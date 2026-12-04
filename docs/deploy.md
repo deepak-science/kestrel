@@ -64,6 +64,7 @@ Fields, per deploy:
 | `deploy_scripts` | both | override `helm.deploy_scripts` (`nil` = inherit, `[]` = skip) |
 | `snapshot_class` | both | VolumeSnapshotClass for `kest snapshot` / `--snapshot` (default: per-driver default class) |
 | `snapshot_skip` | both | PVCs to leave out of snapshots: globs on the PVC name, or `namespace/name` |
+| `snapshot_keep` | both | keep the newest N ready kest snapshots per PVC and delete older ones (default: top-level `snapshot.keep`; unset or `0` keeps all) |
 
 ### Target resolution (cluster-agnostic)
 
@@ -161,7 +162,22 @@ snapshot: 1 ready
       target: homelab
       snapshot_skip: [library, "cache-*"]
   ```
-- **Retention:** snapshots are labeled `app.kubernetes.io/managed-by=kest` and `kest/deploy=<app>`. kest never deletes them; prune with `kubectl delete volumesnapshot -l kest/deploy=<app>`.
+- **Retention:** snapshots are labeled `app.kubernetes.io/managed-by=kest` and `kest/deploy=<app>`. By default kest never deletes them. Set `snapshot_keep: N` on a deploy, or `snapshot.keep: N` at the top level for every deploy, and kest keeps the newest N ready snapshots per PVC and deletes its older ones, printing each. `--keep N` (`--snapshot-keep N` on `deploy`) overrides the config for one run, and `0` turns retention off.
+
+  ```yaml
+  snapshot:
+    keep: 5            # every deploy
+  deploys:
+    media:
+      snapshot_keep: 2 # this deploy
+  ```
+
+  - **When:** `kest snapshot` deletes after the new snapshots are ready. `deploy --snapshot` deletes only after the apply and rollout wait succeed, so retries of a failing deploy accumulate snapshots instead of rotating out the last good ones. A retention failure after a successful deploy is a warning, not a failed deploy.
+  - **Backlog:** `kest snapshot <app> --prune-only` applies retention without taking a new snapshot.
+  - **Scope:** only snapshots carrying both kest labels, in the namespaces `kest snapshot` covers. Snapshots made by hand or by the storage system's own schedules are never touched.
+  - **Never ready:** a snapshot that didn't become `readyToUse` takes none of the N slots, and is deleted once a newer ready snapshot of the same PVC exists.
+  - **Deleted PVCs:** snapshots of a PVC that no longer exists are all kept, since they may be the only copy of its data; kest prints how many it left.
+  - **`deletionPolicy: Retain`:** deleting a `VolumeSnapshot` whose class retains leaves the backend snapshot in place. kest warns when that applies.
 - **Restore** is a normal CSI restore: create a PVC with `dataSource` pointing at the snapshot.
 
 ### Guards
