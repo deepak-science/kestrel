@@ -342,3 +342,63 @@ func TestCheckBatchFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestRows(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("needs git")
+	}
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	write := func(path string) {
+		t.Helper()
+		full := filepath.Join(dir, path)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("a: 1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("k8s/web/10-deployment.yaml")
+	write("k8s/db/10-statefulset.yaml")
+	git("init", "-q", "-b", "main")
+	git("add", ".")
+	git("commit", "-q", "-m", "one")
+	// Untracked, in a directory git would otherwise report as one entry; and a rename, dirty on both sides.
+	write("k8s/cache/10-deployment.yaml")
+	git("mv", "k8s/db/10-statefulset.yaml", "k8s/moved.yaml")
+
+	cfg := &config.Config{
+		Sources: config.Sources{Project: filepath.Join(dir, ".kestconfig")},
+		Deploys: map[string]config.Deploy{
+			"web":     {Target: "dev", Manifests: "k8s/web"},
+			"db":      {Target: "dev", Manifests: "k8s/db"},
+			"cache":   {Target: "dev", Manifests: "k8s/cache", Namespace: "cache"},
+			"grafana": {Target: "prod", Chart: "grafana", Repo: "https://charts.example.com", Version: "8.0.0"},
+		},
+	}
+	rows := Rows(cfg, cfg.DeployNames())
+	var b bytes.Buffer
+	PrintRows(&b, rows)
+	got := b.String()
+	for _, want := range []string{
+		"NAME     KIND      TARGET  NAMESPACE  SOURCE     VERSION  DIRTY",
+		"cache    manifest  dev     cache      k8s/cache  -        *",
+		"db       manifest  dev     -          k8s/db     -        *",
+		"grafana  helm      prod    -          grafana    8.0.0    \n",
+		"web      manifest  dev     -          k8s/web    -        \n",
+		"4 deploy(s)",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("table missing %q:\n%s", want, got)
+		}
+	}
+}

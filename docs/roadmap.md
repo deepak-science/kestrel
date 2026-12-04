@@ -118,7 +118,7 @@ Roots have no shared place to write.
 
 #### 3. `kest status`
 
-One table of every root and deploy, offline by default: target, pins, dirty, changed since last apply, last apply, last drift result and its age, excluded or not. `--live` runs the sweep. `swoop list` is this table for roots.
+One table of every root and deploy, offline by default: target, pins, dirty, changed since last apply, last apply, last drift result and its age, excluded or not. `--live` runs the sweep. `swoop list` is this table for roots, and `kest deploy list` is its start for deploys: kind, target, namespace, source, chart version and dirty, from config and git, with no record or cluster columns yet.
 
 - **Offline and complete pull apart.** Deploy records are in the cluster, so reading them needs credentials and one list call per target. Either status reads clusters by default (an SSO prompt for a "status" command), or it shows a cached copy with its age.
 - **Every cell has a source and an age.** Local state, a cluster record and an imported sweep can disagree. The table has to say which it is showing, or a stale "clean" reads as current.
@@ -134,7 +134,7 @@ Enough detail in the sweep's own output that nobody re-runs checks, plus memory 
 - **The root check keeps one line.** `DriftPlan` captures stdout and stores the summary line. A resource-level summary comes from `show -json` on a planfile, and the sweep writes none.
 - **A sweep planfile can't use the saved-plan path.** `.terraform/kest.tfplan` may be a reviewed plan waiting for `apply --plan`. Sweep plans go to a temp path and are deleted. They hold secrets in plaintext, on a CI runner.
 - **Raw plan text in a job summary leaks** anything not marked sensitive. Consumers do this today. The `--summary` renderer masks; a `--report` should use it and never raw output.
-- **Findings have no identity.** `Item.Details` is free text. "New since last sweep" needs a stable key per finding (kind, name, object, field path), or a wording change in a release reads as all-new drift. `--json` also has no schema version, timestamp or target.
+- **Findings have no identity.** `Item.Details` is free text. "New since last sweep" needs a stable key per finding (kind, name, object, field path), or a wording change in a release reads as all-new drift. **DONE for the envelope:** `--json` is a document with `schema`, `generated_at`, `commit` and `items`, and each item carries its `target` ([drift.md](drift.md#json-output)). Finding keys are still open, and `details` wording is explicitly outside the schema.
 - **Flapping.** Charts that render a random value drift every sweep, and one network error would reset a "drifted since" clock. An errored check has to carry the previous finding forward, not clear it.
 - **The baseline needs a home,** the same problem as root records. Same answer: `--baseline <file>` in, updated file out, transport is the consumer's.
 - **Metrics.** A Prometheus text rendering of the result is cheap. kest pushing anywhere is not its job.
