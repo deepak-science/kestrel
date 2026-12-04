@@ -172,7 +172,7 @@ snapshot: 1 ready
       snapshot_keep: 2 # this deploy
   ```
 
-  - **When:** `kest snapshot` deletes after the new snapshots are ready. `deploy --snapshot` deletes only after the apply and rollout wait succeed, so retries of a failing deploy accumulate snapshots instead of rotating out the last good ones. A manifest deploy skips retention, and says why, when the rollout wasn't checked (`--wait=false`), when a workload in the manifests is still not ready (including one the deploy didn't wait on because it was already degraded), or when `--dry-run` was passed through. A retention failure after a successful deploy is a warning, not a failed deploy.
+  - **When:** `kest snapshot` deletes after the new snapshots are ready. `deploy --snapshot` deletes only after the apply and rollout wait succeed, so retries of a failing deploy accumulate snapshots instead of rotating out the last good ones. A manifest deploy skips retention, and says why, when the rollout wasn't checked (`--wait=false`), when a workload in the manifests is still not ready (including one the deploy didn't wait on because it was already degraded), or when `--dry-run` was passed through. A helm deploy skips it for `--dry-run`, `--atomic=false` or `--wait=false`. A retention failure after a successful deploy is a warning, not a failed deploy.
   - **Backlog:** `kest snapshot <app> --prune-only` applies retention without taking a new snapshot.
   - **Scope:** only snapshots carrying both kest labels, in the namespaces `kest snapshot` covers. Snapshots made by hand or by the storage system's own schedules are never touched.
   - **Never ready:** a snapshot that didn't become `readyToUse` takes none of the N slots, and is deleted once a newer ready snapshot of the same PVC exists.

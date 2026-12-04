@@ -95,8 +95,13 @@ func RetentionSkip(d config.Deploy, pol Policy, extra []string, result *ExecResu
 			return "the apply was a dry run"
 		}
 	}
-	// Helm applies wait on their own (--atomic).
+	// Helm applies wait on their own (--atomic), unless a passthrough flag turns that off.
 	if d.Kind() != config.DeployManifest {
+		for _, a := range extra {
+			if a == "--atomic=false" || a == "--wait=false" {
+				return "helm's rollout wait was turned off (" + a + ")"
+			}
+		}
 		return ""
 	}
 	if pol.Wait <= 0 {

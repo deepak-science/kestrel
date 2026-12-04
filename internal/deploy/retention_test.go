@@ -111,6 +111,8 @@ func TestRetentionSkip(t *testing.T) {
 		"manifest dry run":      {manifest, waited, []string{"--dry-run=server"}, &ExecResult{}, "dry run"},
 		"helm waits on its own": {helm, Policy{}, nil, &ExecResult{}, ""},
 		"helm dry run":          {helm, Policy{}, []string{"--dry-run"}, &ExecResult{}, "dry run"},
+		"helm atomic off":       {helm, Policy{}, []string{"--atomic=false"}, &ExecResult{}, "turned off"},
+		"helm wait off":         {helm, Policy{}, []string{"--wait=false"}, &ExecResult{}, "turned off"},
 	}
 	for name, c := range cases {
 		got := RetentionSkip(c.d, c.pol, c.extra, c.result)
