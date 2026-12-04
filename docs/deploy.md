@@ -102,7 +102,7 @@ kest deploy gitea --force            # bypass guards (CI-only, clean-worktree, b
 
 ### Deploying what changed
 
-`--changed[=<ref>]` selects the deploys with an input that differs between a git ref and the working tree. A deploy's inputs are:
+`--changed[=<ref>]` selects the deploys with an input that differs between a git ref and the working tree, untracked files included. A file moved from one deploy to another counts for both. A deploy's inputs are:
 
 - its manifest directory: `.yaml`, `.yml` and `.json` files directly in it, which is what `kubectl apply -f` reads. Other files and subdirectories don't count.
 - a local chart directory, recursively. A chart with `repo:` or an `oci://` ref isn't in the repo.

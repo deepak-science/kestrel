@@ -104,7 +104,7 @@ func mergeBase(dir string) (string, error) {
 	return "", fmt.Errorf("--changed: no merge-base with main or master (a shallow checkout needs fetch-depth: 0); pass a ref, e.g. --changed=HEAD~1")
 }
 
-// gitDiffFiles returns the files changed between ref and the working tree, relative to the repo root.
+// gitDiffFiles returns the files changed between ref and the working tree, untracked ones included, relative to the repo root.
 // A local module can live outside the discovery base, so the diff must cover the whole repo; --no-relative overrides a user's diff.relative=true.
 func gitDiffFiles(repoRoot, ref string) ([]string, error) {
 	// --no-renames lists a moved file under both paths: the directory it left changed too.
@@ -114,9 +114,16 @@ func gitDiffFiles(repoRoot, ref string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	// git diff skips untracked files, and a new file is a change to whatever reads its directory.
+	cmd = exec.Command("git", "ls-files", "--others", "--exclude-standard")
+	cmd.Dir = repoRoot
+	untracked, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
 
 	var files []string
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+	for _, line := range strings.Split(string(out)+string(untracked), "\n") {
 		if line != "" {
 			files = append(files, line)
 		}

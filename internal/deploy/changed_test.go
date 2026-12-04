@@ -50,6 +50,18 @@ func TestChangedDeploys_Files(t *testing.T) {
 			t.Errorf("%s selected %v, want %q", tc.file, got, tc.want)
 		}
 	}
+
+	// Absolute paths are used as written, trailing slash and all.
+	cfg.Deploys = map[string]config.Deploy{
+		"web":   {Target: "dev", Manifests: filepath.Join(dir, "k8s/web") + "/"},
+		"local": {Target: "dev", Chart: filepath.Join(dir, "charts/app") + "/"},
+	}
+	for file, want := range map[string]string{"k8s/web/10-deployment.yaml": "web", "charts/app/templates/deployment.yaml": "local"} {
+		got := changedDeploys(cfg, nil, nil, false, cfg.DeployNames(), []string{filepath.Join(dir, file)})
+		if strings.Join(got, ",") != want {
+			t.Errorf("%s with a trailing-slash absolute path selected %v, want %q", file, got, want)
+		}
+	}
 }
 
 func TestChangedDeploys_Config(t *testing.T) {
@@ -182,6 +194,15 @@ deploys:
 	}
 	if notes := strings.Join(sel.Notes(), "\n"); !strings.Contains(notes, "no deploys changed since") {
 		t.Errorf("notes = %q", notes)
+	}
+
+	// A new file nobody has added yet is still something the next apply reads.
+	write("k8s/db/20-service.yaml", "a: 1\n")
+	if sel, err = Select(cfg, Selection{Changed: "true"}); err != nil || strings.Join(sel.Names, ",") != "db" {
+		t.Errorf("with an untracked manifest = %v, %v; want db", sel.Names, err)
+	}
+	if err := os.Remove(filepath.Join(dir, "k8s/db/20-service.yaml")); err != nil {
+		t.Fatal(err)
 	}
 
 	if _, err := Select(cfg, Selection{Changed: "no-such-ref"}); err == nil {

@@ -115,8 +115,10 @@ func changedDeploys(cfg, now, old *config.Config, configChanged bool, names, fil
 
 // isInput reports whether file is something the deploy applies or runs.
 func isInput(cfg *config.Config, d config.Deploy, file string) bool {
+	// Cleaned: an absolute path is used as written, and a trailing slash would never match a changed file.
+	resolve := func(p string) string { return filepath.Clean(cfg.ProjectPath(p)) }
 	if d.Manifests != "" {
-		m := cfg.ProjectPath(d.Manifests)
+		m := resolve(d.Manifests)
 		if file == m {
 			return true
 		}
@@ -127,13 +129,13 @@ func isInput(cfg *config.Config, d config.Deploy, file string) bool {
 	}
 	// A chart with a repo, or an OCI ref, isn't in this repo.
 	if d.Chart != "" && d.Repo == "" && !strings.Contains(d.Chart, "://") {
-		chart := cfg.ProjectPath(d.Chart)
+		chart := resolve(d.Chart)
 		if file == chart || strings.HasPrefix(file, chart+string(filepath.Separator)) {
 			return true
 		}
 	}
 	for _, p := range append(slices.Clone(d.Values), cfg.EffectiveDeployScriptsForDeploy(d)...) {
-		if file == cfg.ProjectPath(p) {
+		if file == resolve(p) {
 			return true
 		}
 	}
