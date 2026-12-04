@@ -255,6 +255,56 @@ deploys:
 	}
 }
 
+func TestCheckSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	for _, d := range []string{"shared", "k8s/web", "k8s/db", "charts/real"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "shared/10-deployment.yaml"), []byte("a: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{
+		"k8s/linked":                "../shared",
+		"k8s/db/10-deployment.yaml": "../../shared/10-deployment.yaml",
+		"charts/app":                "real",
+	} {
+		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+	}
+	cfg := &config.Config{
+		Sources: config.Sources{Project: filepath.Join(dir, ".kestconfig")},
+		Deploys: map[string]config.Deploy{
+			"web":    {Target: "dev", Manifests: "k8s/web"},
+			"linked": {Target: "dev", Manifests: "k8s/linked"},
+			"db":     {Target: "dev", Manifests: "k8s/db"},
+			"chart":  {Target: "dev", Chart: "charts/app"},
+			// Not in this repo, whatever charts/app is locally.
+			"remote":  {Target: "dev", Chart: "charts/app", Repo: "https://charts.example.com"},
+			"missing": {Target: "dev", Manifests: "k8s/gone"},
+		},
+	}
+	if err := checkSymlinks(cfg, []string{"web", "remote", "missing"}); err != nil {
+		t.Errorf("no symlinked inputs, got %v", err)
+	}
+	err := checkSymlinks(cfg, cfg.DeployNames())
+	if err == nil {
+		t.Fatal("symlinked inputs weren't refused")
+	}
+	for _, want := range []string{"chart: charts/app", "db: k8s/db/10-deployment.yaml", "linked: k8s/linked", "DON'T USE SYMLINKS"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error missing %q:\n%v", want, err)
+		}
+	}
+	for _, clean := range []string{"web:", "remote:", "missing:"} {
+		if strings.Contains(err.Error(), clean) {
+			t.Errorf("error names %q:\n%v", clean, err)
+		}
+	}
+}
+
 func TestPrintSelection(t *testing.T) {
 	var b bytes.Buffer
 	if err := PrintSelection(&b, nil, true); err != nil || b.String() != "[]\n" {

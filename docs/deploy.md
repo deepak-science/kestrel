@@ -109,7 +109,9 @@ kest deploy gitea --force            # bypass guards (CI-only, clean-worktree, b
 - its `values:` files and its deploy scripts, including inherited `helm.deploy_scripts`.
 - its own `.kestconfig` entry and its target's, compared field by field with the config at the ref. This is how a bumped `version:` on a third-party chart is seen. Snapshot settings don't count, since they change no object.
 
-What a deploy script reads isn't tracked, only the script itself. Paths are compared as written, so an input reached through a symlink isn't followed: a change to the files behind a symlinked manifest or chart directory doesn't select the deploy.
+What a deploy script reads isn't tracked, only the script itself.
+
+**Don't use symlinks for deploy inputs.** Paths are compared as written, so a change behind a symlink would be missed. Rather than skip it quietly, `--changed` refuses to run while a manifest directory, a file directly in one, a local chart directory, a values file or a deploy script is a symlink or sits behind one, and names each. Point the deploy at the real path.
 
 Without a ref, the base is the merge-base with `main`/`master`, the same default as `kest swoop --changed`. On the default branch that is `HEAD`, so only uncommitted changes show: pass a ref there. Give the ref with `=`; `--changed HEAD~1` is refused, since the ref would be read as an argument.
 
