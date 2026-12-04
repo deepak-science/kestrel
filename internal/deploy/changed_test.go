@@ -205,6 +205,17 @@ deploys:
 		t.Fatal(err)
 	}
 
+	// git quotes a non-ASCII name unless asked for NUL-separated output; tracked and untracked take different commands.
+	write("k8s/db/café.yaml", "a: 1\n")
+	if sel, err = Select(cfg, Selection{Changed: "true"}); err != nil || strings.Join(sel.Names, ",") != "db" {
+		t.Errorf("with an untracked non-ASCII manifest = %v, %v; want db", sel.Names, err)
+	}
+	git("add", "k8s/db/café.yaml")
+	if sel, err = Select(cfg, Selection{Changed: "true"}); err != nil || strings.Join(sel.Names, ",") != "db" {
+		t.Errorf("with a staged non-ASCII manifest = %v, %v; want db", sel.Names, err)
+	}
+	git("rm", "-q", "-f", "k8s/db/café.yaml")
+
 	if _, err := Select(cfg, Selection{Changed: "no-such-ref"}); err == nil {
 		t.Error("an unknown ref wasn't an error")
 	}

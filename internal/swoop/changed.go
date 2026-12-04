@@ -108,14 +108,15 @@ func mergeBase(dir string) (string, error) {
 // A local module can live outside the discovery base, so the diff must cover the whole repo; --no-relative overrides a user's diff.relative=true.
 func gitDiffFiles(repoRoot, ref string) ([]string, error) {
 	// --no-renames lists a moved file under both paths: the directory it left changed too.
-	cmd := exec.Command("git", "diff", "--name-only", "--no-relative", "--no-renames", ref)
+	// -z, here and below: without it git quotes and escapes names with non-ASCII characters.
+	cmd := exec.Command("git", "diff", "--name-only", "--no-relative", "--no-renames", "-z", ref)
 	cmd.Dir = repoRoot
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, err
 	}
 	// git diff skips untracked files, and a new file is a change to whatever reads its directory.
-	cmd = exec.Command("git", "ls-files", "--others", "--exclude-standard")
+	cmd = exec.Command("git", "ls-files", "--others", "--exclude-standard", "-z")
 	cmd.Dir = repoRoot
 	untracked, err := cmd.Output()
 	if err != nil {
@@ -123,7 +124,7 @@ func gitDiffFiles(repoRoot, ref string) ([]string, error) {
 	}
 
 	var files []string
-	for _, line := range strings.Split(string(out)+string(untracked), "\n") {
+	for _, line := range strings.Split(string(out)+string(untracked), "\x00") {
 		if line != "" {
 			files = append(files, line)
 		}
