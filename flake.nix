@@ -202,6 +202,24 @@
               bash ${./test/swoop/kube.sh} ${pkgs.kest}/bin/kest
               touch $out
             '';
+        # Snapshot smoke: which snapshots `kest snapshot` / `deploy --snapshot` retention deletes, and when.
+        # kubectl is stubbed by the script itself; git is for kestci's worktree guard.
+        snapshot-smoke =
+          pkgs.runCommand "kest-snapshot-smoke"
+            {
+              nativeBuildInputs = [
+                pkgs.kest
+                pkgs.kestci
+                pkgs.bash
+                pkgs.git
+              ];
+            }
+            ''
+              export HOME=$TMPDIR
+              export KESTCI=${pkgs.kestci}/bin/kestci
+              bash ${./test/snapshot/snapshot.sh} ${pkgs.kest}/bin/kest
+              touch $out
+            '';
       });
 
       devShells = eachSystem (pkgs: {
