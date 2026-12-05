@@ -161,6 +161,21 @@ func TestVersions_UnreadableLock(t *testing.T) {
 	}
 }
 
+func TestVersions_ProviderUnderBothRegistriesCountsOnce(t *testing.T) {
+	base := t.TempDir()
+	root := versionRoot(t, base, "a", map[string]string{
+		lockFile: lockWith("registry.terraform.io/hashicorp/aws", "6.2.0") + lockWith("registry.opentofu.org/hashicorp/aws", "6.2.0"),
+	})
+	report, err := Versions([]Root{root}, "tofu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []VersionEntry{{Kind: "provider", Name: "hashicorp/aws", Versions: []VersionUse{{"6.2.0", []string{"a"}}}}}
+	if !reflect.DeepEqual(report.Entries, want) {
+		t.Errorf("entries = %+v, want %+v", report.Entries, want)
+	}
+}
+
 func TestVersions_UnreadablePin(t *testing.T) {
 	base := t.TempDir()
 	root := versionRoot(t, base, "a", map[string]string{".terraform-version": "1.9.0\n"})

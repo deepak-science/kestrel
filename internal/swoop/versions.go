@@ -239,6 +239,10 @@ func Versions(roots []Root, command string) (VersionReport, error) {
 		if uses[k] == nil {
 			uses[k] = map[string][]string{}
 		}
+		// One lock file can hold a provider under both public registries; that is still one root.
+		if on := uses[k][version]; len(on) > 0 && on[len(on)-1] == root {
+			return
+		}
 		uses[k][version] = append(uses[k][version], root)
 	}
 
