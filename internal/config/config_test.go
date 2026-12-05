@@ -750,6 +750,44 @@ func TestTerraformCommand(t *testing.T) {
 	}
 }
 
+// Record settings are the project's: global config can't turn records off or move them, even through entries the project inherits.
+func TestCompose_RecordSettingsAreProjectOnly(t *testing.T) {
+	off := false
+	user := &Config{
+		Records:         &off,
+		RecordNamespace: "global",
+		Project:         "global",
+		Targets:         map[string]TargetConfig{"dev": {Cluster: "my-cluster", Records: &off, RecordNamespace: "global"}},
+		Deploys:         map[string]Deploy{"web": {Target: "dev", Manifests: "k8s/web", Records: &off, RecordNamespace: "global"}},
+	}
+	out := compose(user, &Config{})
+	if out.Records != nil || out.RecordNamespace != "" || out.Project != "" {
+		t.Errorf("top-level record settings came from global config: %v %q %q", out.Records, out.RecordNamespace, out.Project)
+	}
+	if tgt := out.Targets["dev"]; tgt.Cluster != "my-cluster" || tgt.Records != nil || tgt.RecordNamespace != "" {
+		t.Errorf("inherited target = %+v", tgt)
+	}
+	if d := out.Deploys["web"]; d.Manifests != "k8s/web" || d.Records != nil || d.RecordNamespace != "" {
+		t.Errorf("inherited deploy = %+v", d)
+	}
+	if !out.RecordsOn(out.Deploys["web"]) {
+		t.Error("global config turned records off")
+	}
+	if user.Targets["dev"].Records == nil || user.Deploys["web"].Records == nil {
+		t.Error("compose changed the global config it was given")
+	}
+
+	project := &Config{
+		Records: &off,
+		Targets: map[string]TargetConfig{"dev": {Cluster: "eks-dev", RecordNamespace: "records"}},
+		Deploys: map[string]Deploy{"web": {Target: "dev", Manifests: "k8s/web"}},
+	}
+	out = compose(user, project)
+	if out.RecordsOn(out.Deploys["web"]) || out.Targets["dev"].RecordNamespace != "records" {
+		t.Errorf("project record settings were lost: %+v", out.Targets["dev"])
+	}
+}
+
 func TestCompose_ProjectOverridesCommand(t *testing.T) {
 	user := &Config{Terraform: TerraformConfig{Command: "terraform"}}
 	project := &Config{Terraform: TerraformConfig{Command: "tofu"}}

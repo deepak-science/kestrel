@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -212,6 +213,9 @@ func StartRecord(cfg *config.Config, name string, d config.Deploy, res Resolutio
 	if err != nil {
 		return nil, err
 	}
+	if flag := destinationFlag(extra); flag != "" && !place.Off {
+		return nil, fmt.Errorf("%s: %s after -- sends this deploy somewhere .kestconfig doesn't say, and its record couldn't follow; set the target or namespace in config, or records: false", name, flag)
+	}
 	opts := runner.Options{Dir: projectRoot(cfg), Env: deployEnv(res, pol)}
 	r := &Recorder{out: pol.out(), kubectl: runnerKubectl(opts), cluster: clusterArgs(res)}
 	if d.Kind() == config.DeployHelm {
@@ -225,13 +229,34 @@ func StartRecord(cfg *config.Config, name string, d config.Deploy, res Resolutio
 	return r, r.startManifest(cfg, name, d, place)
 }
 
+// isDryRun reports whether passthrough arguments make the apply a dry run. The last --dry-run wins, and `none` or `false` is a real apply.
 func isDryRun(extra []string) bool {
+	dry := false
 	for _, a := range extra {
-		if a == "--dry-run" || strings.HasPrefix(a, "--dry-run=") {
-			return true
+		if a == "--dry-run" {
+			dry = true
+		} else if v, ok := strings.CutPrefix(a, "--dry-run="); ok {
+			dry = v != "none" && v != "false"
 		}
 	}
-	return false
+	return dry
+}
+
+// destinationFlag returns the first passthrough argument that sends the deploy to another cluster or namespace than config says, or "".
+// The record and the ownership checks follow config, so they would describe a place the deploy didn't go.
+func destinationFlag(extra []string) string {
+	for _, a := range extra {
+		name, _, _ := strings.Cut(a, "=")
+		switch name {
+		case "--context", "--kube-context", "--kubeconfig", "--cluster", "--server", "-s", "--kube-apiserver", "--namespace", "-n":
+			return name
+		}
+		// -nweb, the short flag with its value attached.
+		if strings.HasPrefix(a, "-n") && !strings.HasPrefix(a, "--") && len(a) > 2 {
+			return "-n"
+		}
+	}
+	return ""
 }
 
 func hasFlag(extra []string, flag string) bool {
@@ -259,9 +284,18 @@ func (r *Recorder) startHelm(name string, d config.Deploy, extra []string) error
 	deployID, project := shortHash(name, 16), shortHash(r.rec.Project, 16)
 
 	// helm upgrade --install would take over another deploy's or another project's release and replace its labels without complaint.
-	args := []string{"get", "secrets", "-l", "owner=helm,name=" + release, "-o", `jsonpath={range .items[*]}{.metadata.labels}{"\n"}{end}`}
-	if d.Namespace != "" {
-		args = append(args, "--namespace", d.Namespace)
+	// Helm keeps releases where HELM_DRIVER says, and with no --namespace goes where HELM_NAMESPACE says.
+	kind := "secrets"
+	switch driver := os.Getenv("HELM_DRIVER"); driver {
+	case "", "secret", "secrets":
+	case "configmap", "configmaps":
+		kind = "configmaps"
+	default:
+		return fmt.Errorf("%s: HELM_DRIVER=%s keeps releases where kest can't check whose they are; set records: false on this deploy", name, driver)
+	}
+	args := []string{"get", kind, "-l", "owner=helm,name=" + release, "-o", `jsonpath={range .items[*]}{.metadata.labels}{"\n"}{end}`}
+	if ns := cmp.Or(d.Namespace, os.Getenv("HELM_NAMESPACE")); ns != "" {
+		args = append(args, "--namespace", ns)
 	}
 	stdout, stderr, err := r.kubectl(append(args, r.cluster...), nil)
 	if err != nil {
@@ -444,26 +478,18 @@ func (r *Recorder) mine(cm *recordConfigMap) (Record, bool) {
 
 // checkReservedName refuses a deploy whose own manifests define the ConfigMap its record would be.
 func checkReservedName(cfg *config.Config, name string, d config.Deploy, namespace string) error {
-	files, err := deployInputs(cfg, d).files()
+	objects, err := deployObjects(cfg, d)
 	if err != nil {
 		return err
 	}
-	for _, f := range files {
-		if !strings.HasPrefix(f.label, "manifests") {
-			continue
+	for _, o := range objects {
+		ns := o.namespace
+		if ns == "" {
+			ns = d.Namespace
 		}
-		data, err := os.ReadFile(f.path)
-		if err != nil {
-			return err
-		}
-		for _, doc := range splitManifest(string(data)) {
-			ns := doc.Metadata.Namespace
-			if ns == "" {
-				ns = d.Namespace
-			}
-			if doc.Kind == "ConfigMap" && doc.Metadata.Name == recordName(name) && ns == namespace {
-				return fmt.Errorf("%s: %s defines ConfigMap %s, the name kest keeps this deploy's record under; rename it", name, f.path, recordName(name))
-			}
+		// With no namespace anywhere it lands where the kube context points, which may be the record's.
+		if o.kind == "ConfigMap" && o.name == recordName(name) && (ns == namespace || ns == "") {
+			return fmt.Errorf("%s: %s defines ConfigMap %s, the name kest keeps this deploy's record under; rename it", name, o.file, recordName(name))
 		}
 	}
 	return nil

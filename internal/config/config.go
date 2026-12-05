@@ -536,6 +536,13 @@ func compose(user, project *Config) *Config {
 	// Targets come from project config.
 	if len(project.Targets) > 0 {
 		out.Targets = project.Targets
+	} else if len(user.Targets) > 0 {
+		// Inherited from global config, which has no say over records.
+		out.Targets = make(map[string]TargetConfig, len(user.Targets))
+		for name, t := range user.Targets {
+			t.Records, t.RecordNamespace = nil, ""
+			out.Targets[name] = t
+		}
 	}
 	out.ProjectTargets = project.Targets
 
@@ -550,6 +557,12 @@ func compose(user, project *Config) *Config {
 	// Deploys come from project config.
 	if len(project.Deploys) > 0 {
 		out.Deploys = project.Deploys
+	} else if len(user.Deploys) > 0 {
+		out.Deploys = make(map[string]Deploy, len(user.Deploys))
+		for name, d := range user.Deploys {
+			d.Records, d.RecordNamespace = nil, ""
+			out.Deploys[name] = d
+		}
 	}
 
 	// Drift exclusions describe the project's roots and deploys, so they come from project config only.

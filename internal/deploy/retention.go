@@ -90,10 +90,8 @@ func sortedCountKeys(m map[string]int) []string {
 // RetentionSkip says why a successful apply shouldn't be followed by pruning, or "" when it may.
 // Pruning treats the newest snapshots as the ones worth keeping, which only holds once the apply is shown to have left the app healthy.
 func RetentionSkip(d config.Deploy, pol Policy, extra []string, result *ExecResult) string {
-	for _, a := range extra {
-		if a == "--dry-run" || strings.HasPrefix(a, "--dry-run=") {
-			return "the apply was a dry run"
-		}
+	if isDryRun(extra) {
+		return "the apply was a dry run"
 	}
 	// Helm applies wait on their own (--atomic), unless a passthrough flag turns that off.
 	if d.Kind() != config.DeployManifest {

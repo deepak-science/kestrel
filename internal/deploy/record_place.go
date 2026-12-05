@@ -1,10 +1,15 @@
 package deploy
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/deepak-science/kestrel/internal/config"
 )
@@ -76,42 +81,94 @@ var clusterScoped = map[string]bool{
 
 // manifestNamespaces lists the namespaces the deploy's objects land in, read from its files.
 // settled is false when that can't be told from the files: an object names no namespace and the deploy sets none, so it lands wherever the kube context points, or a file wraps its objects in a List.
+// The namespaces are listed either way: an old record is looked for in all of them.
 func manifestNamespaces(cfg *config.Config, d config.Deploy) (namespaces []string, settled bool, err error) {
-	files, err := deployInputs(cfg, d).files()
+	objects, err := deployObjects(cfg, d)
 	if err != nil {
 		return nil, false, err
 	}
 	seen := map[string]bool{}
 	settled = true
-	for _, f := range files {
-		if !strings.HasPrefix(f.label, "manifests") {
+	for _, o := range objects {
+		if o.inList {
+			settled = false
+		}
+		if clusterScoped[o.kind] {
 			continue
 		}
-		data, err := os.ReadFile(f.path)
-		if err != nil {
-			return nil, false, err
+		ns := o.namespace
+		if ns == "" {
+			ns = d.Namespace
 		}
-		for _, doc := range splitManifest(string(data)) {
-			ns := doc.Metadata.Namespace
-			switch {
-			case strings.HasSuffix(doc.Kind, "List"):
-				settled = false
-				continue
-			case clusterScoped[doc.Kind]:
-				continue
-			case ns == "":
-				ns = d.Namespace
-			}
-			if ns == "" {
-				settled = false
-				continue
-			}
-			seen[ns] = true
+		if ns == "" {
+			settled = false
+			continue
 		}
+		seen[ns] = true
 	}
 	for ns := range seen {
 		namespaces = append(namespaces, ns)
 	}
 	sort.Strings(namespaces)
 	return namespaces, settled, nil
+}
+
+// manifestObject is one object in a deploy's manifest files.
+type manifestObject struct {
+	file                  string
+	kind, name, namespace string
+	// inList is set for an object wrapped in a List.
+	inList bool
+}
+
+type objectHeader struct {
+	Kind     string `yaml:"kind"`
+	Metadata struct {
+		Name      string `yaml:"name"`
+		Namespace string `yaml:"namespace"`
+	} `yaml:"metadata"`
+}
+
+// deployObjects reads every object the deploy's manifest files hold, Lists opened.
+func deployObjects(cfg *config.Config, d config.Deploy) ([]manifestObject, error) {
+	files, err := deployInputs(cfg, d).files()
+	if err != nil {
+		return nil, err
+	}
+	var out []manifestObject
+	for _, f := range files {
+		if !strings.HasPrefix(f.label, "manifests") {
+			continue
+		}
+		data, err := os.ReadFile(f.path)
+		if err != nil {
+			return nil, err
+		}
+		// A decoder, not a split on `---`: a separator can carry a comment or a document-start tag.
+		dec := yaml.NewDecoder(bytes.NewReader(data))
+		for {
+			var doc struct {
+				objectHeader `yaml:",inline"`
+				Items        []objectHeader `yaml:"items"`
+			}
+			if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
+				break
+			} else if err != nil {
+				return nil, fmt.Errorf("%s: %w", f.path, err)
+			}
+			add := func(h objectHeader, inList bool) {
+				if h.Kind != "" {
+					out = append(out, manifestObject{file: f.path, kind: h.Kind, name: h.Metadata.Name, namespace: h.Metadata.Namespace, inList: inList})
+				}
+			}
+			if strings.HasSuffix(doc.Kind, "List") && len(doc.Items) > 0 {
+				for _, item := range doc.Items {
+					add(item, true)
+				}
+				continue
+			}
+			add(doc.objectHeader, false)
+		}
+	}
+	return out, nil
 }

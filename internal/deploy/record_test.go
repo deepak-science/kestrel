@@ -63,6 +63,111 @@ func TestLabelValue(t *testing.T) {
 	}
 }
 
+func TestIsDryRun(t *testing.T) {
+	for _, tc := range []struct {
+		extra []string
+		want  bool
+	}{
+		{nil, false},
+		{[]string{"--dry-run"}, true},
+		{[]string{"--dry-run=server"}, true},
+		{[]string{"--dry-run=client"}, true},
+		// A real apply, spelled as a dry-run flag.
+		{[]string{"--dry-run=none"}, false},
+		{[]string{"--dry-run=false"}, false},
+		// The last one wins.
+		{[]string{"--dry-run=server", "--dry-run=none"}, false},
+		{[]string{"--dry-run=none", "--dry-run"}, true},
+		{[]string{"--set", "dry-run=true"}, false},
+	} {
+		if got := isDryRun(tc.extra); got != tc.want {
+			t.Errorf("isDryRun(%v) = %v, want %v", tc.extra, got, tc.want)
+		}
+	}
+}
+
+func TestDestinationFlag(t *testing.T) {
+	for _, tc := range []struct {
+		extra []string
+		want  string
+	}{
+		{nil, ""},
+		{[]string{"--set", "image.tag=2", "--timeout=10m"}, ""},
+		{[]string{"--context=eks-dev"}, "--context"},
+		{[]string{"--kube-context", "eks-dev"}, "--kube-context"},
+		{[]string{"--kubeconfig=other"}, "--kubeconfig"},
+		{[]string{"--namespace", "web"}, "--namespace"},
+		{[]string{"-n", "web"}, "-n"},
+		{[]string{"-nweb"}, "-n"},
+		{[]string{"-n=web"}, "-n"},
+		{[]string{"--no-hooks"}, ""},
+	} {
+		if got := destinationFlag(tc.extra); got != tc.want {
+			t.Errorf("destinationFlag(%v) = %q, want %q", tc.extra, got, tc.want)
+		}
+	}
+}
+
+func TestStartRecord_RefusesADestinationOverride(t *testing.T) {
+	cfg, _ := recordFixture(t)
+	d := cfg.Deploys["web"]
+	if _, err := StartRecord(cfg, "web", d, Resolution{}, Policy{}, []string{"--context=other"}, RecordWriter{}); err == nil || !strings.Contains(err.Error(), "--context after --") {
+		t.Errorf("err = %v", err)
+	}
+	// A dry run writes nothing, so it may go anywhere.
+	if r, err := StartRecord(cfg, "web", d, Resolution{}, Policy{}, []string{"--context=other", "--dry-run=server"}, RecordWriter{}); r != nil || err != nil {
+		t.Errorf("dry run: recorder %v, err %v", r, err)
+	}
+}
+
+func TestDeployObjects(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{
+		"k8s/all.yaml": "kind: ConfigMap\nmetadata:\n  name: a\n  namespace: one\n--- # a separator with a comment\nkind: ConfigMap\nmetadata:\n  name: b\n  namespace: two\n---\n# only a comment\n---\nkind: ConfigMapList\nitems:\n- kind: ConfigMap\n  metadata:\n    name: c\n    namespace: three\n",
+	})
+	cfg := &config.Config{Sources: config.Sources{Project: filepath.Join(dir, ".kestconfig")}}
+	d := config.Deploy{Target: "dev", Manifests: "k8s/all.yaml"}
+	objects, err := deployObjects(cfg, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, o := range objects {
+		got = append(got, fmt.Sprintf("%s/%s/%s/%v", o.kind, o.namespace, o.name, o.inList))
+	}
+	if want := "ConfigMap/one/a/false ConfigMap/two/b/false ConfigMap/three/c/true"; strings.Join(got, " ") != want {
+		t.Errorf("objects = %v, want %s", got, want)
+	}
+	// A List leaves the placement unsettled, and its namespaces are still ones an old record is looked for in.
+	namespaces, settled, err := manifestNamespaces(cfg, d)
+	if err != nil || settled || strings.Join(namespaces, ",") != "one,three,two" {
+		t.Errorf("namespaces = %v, settled = %v, err = %v", namespaces, settled, err)
+	}
+}
+
+func TestCheckReservedName(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{
+		"k8s/bare.yaml":      "kind: ConfigMap\nmetadata:\n  name: kest-record-app\n",
+		"k8s/elsewhere.yaml": "kind: ConfigMap\nmetadata:\n  name: kest-record-app\n  namespace: other\n",
+		"k8s/list.yaml":      "kind: List\nitems:\n- kind: ConfigMap\n  metadata:\n    name: kest-record-app\n    namespace: records\n",
+		"k8s/late.yaml":      "kind: Service\nmetadata:\n  name: a\n  namespace: records\n--- # second\nkind: ConfigMap\nmetadata:\n  name: kest-record-app\n  namespace: records\n",
+	})
+	cfg := &config.Config{Sources: config.Sources{Project: filepath.Join(dir, ".kestconfig")}}
+	for file, refused := range map[string]bool{
+		// No namespace anywhere: it lands where the context points, which may be the record's.
+		"k8s/bare.yaml":      true,
+		"k8s/elsewhere.yaml": false,
+		"k8s/list.yaml":      true,
+		"k8s/late.yaml":      true,
+	} {
+		err := checkReservedName(cfg, "app", config.Deploy{Target: "dev", Manifests: file}, "records")
+		if (err != nil) != refused {
+			t.Errorf("%s: err = %v, want refused = %v", file, err, refused)
+		}
+	}
+}
+
 // fakeCluster stands in for kubectl: ConfigMaps by namespace/name, with resourceVersions, and helm release labels.
 type fakeCluster struct {
 	t        *testing.T
@@ -80,7 +185,7 @@ func (f *fakeCluster) kubectl(args []string, stdin []byte) (string, string, erro
 		return "", "Error from server (Forbidden): forbidden", errors.New("exit status 1")
 	}
 	switch {
-	case args[0] == "get" && args[1] == "secrets":
+	case args[0] == "get" && (args[1] == "secrets" || args[1] == "configmaps"):
 		return f.releases, "", nil
 	case args[0] == "get" && args[1] == "configmap":
 		cm := f.maps[args[4]+"/"+args[2]]
@@ -470,6 +575,27 @@ func TestRecord_HelmRefusesAnotherOwner(t *testing.T) {
 	f := &fakeCluster{t: t, deny: "get secrets"}
 	if _, err := startHelm(f, "web", config.Deploy{Chart: "charts/app"}, nil, &out); err == nil {
 		t.Error("a refused release lookup didn't stop the deploy")
+	}
+
+	// The lookup goes where helm keeps the release.
+	t.Setenv("HELM_NAMESPACE", "from-env")
+	t.Setenv("HELM_DRIVER", "configmap")
+	f = &fakeCluster{t: t}
+	if _, err := startHelm(f, "web", config.Deploy{Chart: "charts/app"}, nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(f.calls[0], "get configmaps ") || !strings.Contains(f.calls[0], "--namespace from-env") {
+		t.Errorf("lookup = %q", f.calls[0])
+	}
+	if _, err := startHelm(f, "web", config.Deploy{Chart: "charts/app", Namespace: "web"}, nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.calls[1], "--namespace web") {
+		t.Errorf("lookup with namespace: set = %q", f.calls[1])
+	}
+	t.Setenv("HELM_DRIVER", "sql")
+	if _, err := startHelm(f, "web", config.Deploy{Chart: "charts/app"}, nil, &out); err == nil || !strings.Contains(err.Error(), "HELM_DRIVER=sql") {
+		t.Errorf("HELM_DRIVER=sql: err = %v", err)
 	}
 }
 
