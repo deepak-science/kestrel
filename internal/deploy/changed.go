@@ -141,7 +141,7 @@ func symlinkedInputs(cfg *config.Config, names []string) map[string][]string {
 				inputs = append(inputs, filepath.Join(d.Manifests, e.Name()))
 			}
 		}
-		if d.Chart != "" && d.Repo == "" && !strings.Contains(d.Chart, "://") {
+		if localChart(d) {
 			inputs = append(inputs, d.Chart)
 		}
 		for _, p := range inputs {
@@ -180,45 +180,16 @@ func configAt(configPath, ref string) *config.Config {
 func changedDeploys(cfg, now, old *config.Config, configChanged bool, names, files []string) []string {
 	var out []string
 	for _, name := range names {
-		d := cfg.Deploys[name]
+		in := deployInputs(cfg, cfg.Deploys[name])
 		changed := configChanged && entryChanged(now, old, name)
 		for i := 0; !changed && i < len(files); i++ {
-			changed = isInput(cfg, d, files[i])
+			changed = in.has(files[i])
 		}
 		if changed {
 			out = append(out, name)
 		}
 	}
 	return out
-}
-
-// isInput reports whether file is something the deploy applies or runs.
-func isInput(cfg *config.Config, d config.Deploy, file string) bool {
-	// Cleaned: an absolute path is used as written, and a trailing slash would never match a changed file.
-	resolve := func(p string) string { return filepath.Clean(cfg.ProjectPath(p)) }
-	if d.Manifests != "" {
-		m := resolve(d.Manifests)
-		if file == m {
-			return true
-		}
-		// kubectl apply -f <dir> reads these extensions only, and not subdirectories.
-		if filepath.Dir(file) == m && slices.Contains([]string{".yaml", ".yml", ".json"}, filepath.Ext(file)) {
-			return true
-		}
-	}
-	// A chart with a repo, or an OCI ref, isn't in this repo.
-	if d.Chart != "" && d.Repo == "" && !strings.Contains(d.Chart, "://") {
-		chart := resolve(d.Chart)
-		if file == chart || strings.HasPrefix(file, chart+string(filepath.Separator)) {
-			return true
-		}
-	}
-	for _, p := range append(slices.Clone(d.Values), cfg.EffectiveDeployScriptsForDeploy(d)...) {
-		if file == resolve(p) {
-			return true
-		}
-	}
-	return false
 }
 
 // entryChanged compares what a deploy applies, and where, between two project configs. Snapshot settings don't count: they change no object.
