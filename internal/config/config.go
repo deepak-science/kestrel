@@ -52,6 +52,8 @@ type Config struct {
 	Records *bool `yaml:"records,omitempty"`
 	// RecordNamespace is where a manifest deploy's record goes when neither the deploy nor its target says and its manifests don't settle on one namespace (project config).
 	RecordNamespace string `yaml:"record_namespace,omitempty"`
+	// Inventory is whether a manifest deploy's record lists the objects it applied (project config). nil is off; a deploy can override it.
+	Inventory *bool `yaml:"inventory,omitempty"`
 
 	// Raw layers preserved for source-aware commands (not serialised).
 	ProjectTargets map[string]TargetConfig `yaml:"-"`
@@ -139,6 +141,8 @@ type Deploy struct {
 	Records *bool `yaml:"records,omitempty"`
 	// RecordNamespace pins the namespace a manifest deploy's record goes in. Manifest-only: a helm deploy's record is its release.
 	RecordNamespace string `yaml:"record_namespace,omitempty"`
+	// Inventory overrides the top-level inventory: for this deploy. Manifest-only: a helm release already lists its objects.
+	Inventory *bool `yaml:"inventory,omitempty"`
 }
 
 // Deploy executor kinds.
@@ -186,6 +190,9 @@ func (d Deploy) Validate(name string) error {
 		if !IsDNSLabel(d.RecordNamespace) {
 			return fmt.Errorf("deploy %q: record_namespace %q is not a namespace name", name, d.RecordNamespace)
 		}
+	}
+	if d.Inventory != nil && *d.Inventory && d.Chart != "" {
+		return fmt.Errorf("deploy %q: inventory applies to manifests: deploys only; a helm release already lists its objects", name)
 	}
 	if d.SnapshotKeep != nil && *d.SnapshotKeep < 0 {
 		return fmt.Errorf("deploy %q: snapshot_keep can't be negative", name)
@@ -560,7 +567,7 @@ func compose(user, project *Config) *Config {
 	} else if len(user.Deploys) > 0 {
 		out.Deploys = make(map[string]Deploy, len(user.Deploys))
 		for name, d := range user.Deploys {
-			d.Records, d.RecordNamespace = nil, ""
+			d.Records, d.RecordNamespace, d.Inventory = nil, "", nil
 			out.Deploys[name] = d
 		}
 	}
@@ -573,6 +580,7 @@ func compose(user, project *Config) *Config {
 	out.Project = project.Project
 	out.Records = project.Records
 	out.RecordNamespace = project.RecordNamespace
+	out.Inventory = project.Inventory
 
 	// AWS, Kubernetes and Guards come from user config (already in out via *user).
 
@@ -702,6 +710,12 @@ func (c *Config) validateRecords() error {
 			return fmt.Errorf("targets.%s: record_namespace %q is not a namespace name", name, ns)
 		}
 	}
+	for _, name := range sortedKeys(c.Deploys) {
+		// The inventory is kept in the record.
+		if d := c.Deploys[name]; d.Inventory != nil && *d.Inventory && !c.RecordsOn(d) {
+			return fmt.Errorf("deploy %q: inventory: true needs records on, and records: false applies to it", name)
+		}
+	}
 	return nil
 }
 
@@ -722,6 +736,18 @@ func (c *Config) RecordsOn(d Deploy) bool {
 		return *t
 	}
 	return boolOr(c.Records, true)
+}
+
+// InventoryOn is whether the deploy's record lists the objects it applied: its own inventory:, else the top-level one, else off.
+// Only a manifest deploy with records on has anywhere to keep the list.
+func (c *Config) InventoryOn(d Deploy) bool {
+	if d.Kind() != DeployManifest || !c.RecordsOn(d) {
+		return false
+	}
+	if d.Inventory != nil {
+		return *d.Inventory
+	}
+	return boolOr(c.Inventory, false)
 }
 
 // RootTarget returns the target bound to a root path, from the longest `roots:` key equal to the path or a directory above it.

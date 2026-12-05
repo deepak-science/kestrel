@@ -788,6 +788,48 @@ func TestCompose_RecordSettingsAreProjectOnly(t *testing.T) {
 	}
 }
 
+func TestInventoryOn(t *testing.T) {
+	on, off := true, false
+	cfg := &Config{
+		Targets: map[string]TargetConfig{"dev": {Cluster: "eks-dev"}, "quiet": {Cluster: "eks-dev", Records: &off}},
+		Deploys: map[string]Deploy{
+			"web":     {Target: "dev", Manifests: "k8s/web"},
+			"listed":  {Target: "dev", Manifests: "k8s/web", Inventory: &on},
+			"grafana": {Target: "dev", Chart: "grafana"},
+			"silent":  {Target: "quiet", Manifests: "k8s/web"},
+		},
+	}
+	if cfg.InventoryOn(cfg.Deploys["web"]) || !cfg.InventoryOn(cfg.Deploys["listed"]) {
+		t.Error("inventory is opt-in per deploy")
+	}
+	cfg.Inventory = &on
+	for name, want := range map[string]bool{"web": true, "listed": true, "grafana": false, "silent": false} {
+		if got := cfg.InventoryOn(cfg.Deploys[name]); got != want {
+			t.Errorf("project-wide inventory: %s = %v, want %v", name, got, want)
+		}
+	}
+	if err := cfg.validateRecords(); err != nil {
+		t.Errorf("project-wide inventory over a deploy with records off: %v", err)
+	}
+
+	cfg.Deploys["silent"] = Deploy{Target: "quiet", Manifests: "k8s/web", Inventory: &on}
+	if err := cfg.validateRecords(); err == nil || !strings.Contains(err.Error(), `deploy "silent": inventory: true needs records on`) {
+		t.Errorf("inventory with records off: %v", err)
+	}
+	if err := (Deploy{Target: "dev", Chart: "grafana", Inventory: &on}).Validate("grafana"); err == nil || !strings.Contains(err.Error(), "manifests: deploys only") {
+		t.Errorf("inventory on a helm deploy: %v", err)
+	}
+	if err := (Deploy{Target: "dev", Chart: "grafana", Inventory: &off}).Validate("grafana"); err != nil {
+		t.Errorf("inventory: false on a helm deploy: %v", err)
+	}
+
+	// A machine's global config can't turn it on.
+	user := &Config{Inventory: &on, Deploys: map[string]Deploy{"web": {Target: "dev", Manifests: "k8s/web", Inventory: &on}}}
+	if out := compose(user, &Config{}); out.Inventory != nil || out.Deploys["web"].Inventory != nil {
+		t.Errorf("inventory came from global config: %v %v", out.Inventory, out.Deploys["web"].Inventory)
+	}
+}
+
 func TestCompose_ProjectOverridesCommand(t *testing.T) {
 	user := &Config{Terraform: TerraformConfig{Command: "terraform"}}
 	project := &Config{Terraform: TerraformConfig{Command: "tofu"}}

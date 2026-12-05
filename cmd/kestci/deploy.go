@@ -106,7 +106,7 @@ func ciDeploySingleApp(name string, extra []string) error {
 		if rec, err = deploy.StartRecord(cfg, name, d, res, pol, extra, deploy.RecordWriter{By: "kestci", Version: buildVersion}); err != nil {
 			return err
 		}
-		pol.HelmRecord = rec.HelmArgs()
+		pol.HelmRecord, pol.Inventory = rec.HelmArgs(), rec.Inventory()
 	}
 
 	snapshotted := action == deploy.ActionApply && snapshotOnDeploy(d)
@@ -127,7 +127,7 @@ func ciDeploySingleApp(name string, extra []string) error {
 		}
 		return deploy.Execute(cfg, name, d, res, action, pol, extra)
 	}()
-	rec.Finish(err == nil && len(result.Unready) == 0)
+	rec.Finish(err == nil && len(result.Unready) == 0, result.Inventory())
 	if err != nil {
 		return err
 	}
