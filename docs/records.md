@@ -56,7 +56,8 @@ deploys:
 - With records off kest passes no `--labels` or `--description` to helm, writes no ConfigMap, and makes no record reads.
 - Turning records off leaves existing records in place. They are stale from then on, so reads ignore them: an opted-out deploy shows as `off` in `deploy list --records`, not as its last recorded state.
 - `deploy --changed=applied` refuses a selection that includes an opted-out deploy and names it, since it can't say whether that deploy changed. `--changed=<ref>` works as before.
-- `--no-record` on `deploy` skips the write for one run.
+- There is no per-run flag: a single unrecorded deploy would leave the previous record describing a cluster it no longer matches.
+- `records: false` with `inventory: true` or `prune: true` on the same deploy is a config error, since the inventory lives in the record's ConfigMap.
 
 ### Contents
 
@@ -79,11 +80,12 @@ deploys:
 ```
 
 - A ConfigMap named `kest-record-<deploy>` holds this as one `record` key, labelled `app.kubernetes.io/managed-by=kest` and `kest/record=true`, applied with field manager `kest-record`.
-- Deploy keys aren't restricted to what an object name allows. A key that is a DNS label of at most 51 characters is used as written; any other is lowercased, stripped to `[a-z0-9-]`, cut to 42 characters and suffixed with `-` and 8 hex characters of its hash. The record's `deploy` field holds the real key.
+- Deploy keys aren't restricted to what an object name allows. A key that is a DNS label of at most 51 characters is used as written; any other is lowercased, stripped to `[a-z0-9-]`, cut to 42 characters and suffixed with `-` and 8 hex characters of its hash. The record's `deploy` field holds the real key, and kest refuses to read or overwrite a record whose `deploy` isn't the key it is working on: `Foo` and a deploy literally called `foo-1a2b3c4d` can produce one name.
 - A helm release carries the fields as labels, each value kept inside what a label allows (63 bytes of `[A-Za-z0-9_.-]`): `kest/commit`, `kest/fingerprint` (truncated), `kest/at` (Unix seconds), `kest/by`, `kest/version`, `kest/dirty`, and `kest/project` (a hash of the project, for comparing).
 - The release description is `kest <short commit> <project>`, which is free text and carries the project in full.
-- `extra_args` is a boolean. The arguments themselves can hold secrets (`--set password=…`) and are never stored.
-- The object list pruning needs ([pruning.md](pruning.md)) becomes a second key, `objects`, in the same ConfigMap, written only when `inventory: true`. The record is on by default; the inventory stays opt-in. This replaces the placement in pruning.md, which had one dedicated namespace that kest created.
+- `extra_args` is a boolean, carried on helm releases as `kest/extra-args`. The arguments themselves can hold secrets (`--set password=…`) and are never stored.
+- A record with `extra_args: true` describes a deploy the fingerprint doesn't cover (`-- --set image.tag=…` changes what is applied and no input), so `--changed=applied` reads it as unknown and selects the deploy.
+- The object list pruning needs ([pruning.md](pruning.md)) becomes a second key, `objects`, in the same ConfigMap, written only when `inventory: true`. The record is on by default; the inventory stays opt-in. pruning.md had one dedicated namespace that kest created; what the move costs orphan reporting is under open decisions.
 
 ### Fingerprint
 
@@ -103,10 +105,15 @@ A hash of what the deploy applies, so "changed since last deploy" is a compariso
 
 ### Failures
 
-- **A record that can't be written is a warning, not a failed deploy.** The warning names the verb and namespace kubectl was refused and points at the manifest below. The cost of a missing record is that `--changed=applied` selects the deploy every time, which is safe.
-- **A failed manifest deploy** writes `result: failed` with the attempted commit and keeps the previous good record under `last_ok`. That takes a read before the write.
+- **Only a real apply writes.** `--diff`, a declined `--confirm` and a passthrough `--dry-run` change nothing on the cluster and write nothing, by the same test that keeps snapshot retention from running on them.
+- **A deploy with no record that can't write one gets a warning, not a failure.** The warning names the verb and namespace kubectl was refused and points at the manifest below. With no record, `--changed=applied` selects the deploy every time, which is safe.
+- **A stale record is the unsafe case.** If the record says A, B is applied and the record isn't updated, then a later return to A reads as unchanged and is skipped while the cluster runs B. So a manifest deploy that finds a record marks it `result: attempting` before it applies, and replaces that after. `attempting` reads as unknown.
+- **If an existing record can't be marked, the deploy stops before applying.** The identity could write it before and can't now, and going on would leave the stale record above. `records: false` is the way past.
+- **A failed manifest deploy** writes `result: failed` with the attempted commit and keeps the previous good record under `last_ok`, as the `attempting` mark does. That takes a read before the write.
 - **Failed means the command failed,** not only the apply: a rollout that times out or leaves a workload unready after a clean apply is recorded as failed too, so `--changed=applied` retries it. `ok` is written once `deploy` is about to exit 0.
-- **A process killed mid-apply** leaves the old record. Its fingerprint no longer matches git, so the deploy is selected again. No "attempting" record is written before the apply.
+- **A process killed mid-apply** leaves the record at `attempting`, so the deploy is selected again.
+- **Helm needs no marking.** The labels are written with the release, so a record can't lag it. An upgrade by kest with records off passes no description and reads like one made outside kest, below.
+- **Identities with unequal rights can still disagree.** A record written by an admin that a pipeline can't read or mark leaves the pipeline with no record (it deploys every time) and the admin's reads with a stale one.
 - **A failed helm upgrade** needs nothing from kest: helm marks the revision failed with the attempt's labels, and a rollback revision carries the labels of the revision it restored.
 - **A `helm upgrade` run outside kest** carries kest's labels forward unchanged, so the labels alone would lie. The record is trusted only when the deployed revision's description is kest's, or is helm's `Rollback to N` and revision N's is.
 
@@ -233,6 +240,7 @@ Out of scope here beyond the cheap half: the local state file gains the commit, 
 - **Line endings.** A checkout with `core.autocrlf` hashes differently from one without. Normalise, or document it.
 - **Foreign helm upgrades.** The description rule above costs one `helm status` per helm deploy on a read. A cheaper signal would be better.
 - **`--changed=applied` with opted-out deploys.** Refuse, as above, or select them every time as it does for a missing record.
-- **Strict mode.** Whether a pipeline can ask for a failed record write to fail the deploy.
+- **Finding the records of deleted deploys.** Once a `deploys:` entry and its manifests are gone, config no longer says which namespace its record is in. Orphan reporting ([pruning.md](pruning.md)) then needs `list` on ConfigMaps across namespaces, or it covers only the namespaces current deploys use and says so. The alternative is keeping every inventory in one `record_namespace`, which brings the Role back for everyone who prunes.
+- **Strict mode.** Whether a pipeline can ask for a failed final record write to fail the deploy.
 - **The record under drift and pruning.** A ConfigMap in the app's namespace that git doesn't contain has to be exempt, by label, from orphan reporting.
 - **User-supplied `--description` or `--labels`** after `--`: theirs win, and the record is then partial or absent.

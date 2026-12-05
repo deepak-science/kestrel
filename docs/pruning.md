@@ -22,7 +22,7 @@ Sweeps report and deploys act. `kest drift` never deletes anything.
 
 One ConfigMap per deploy, written after a successful apply.
 
-[records.md](records.md) proposes a deploy record in a ConfigMap of its own design, and supersedes this section where they differ: the inventory becomes an `objects` key in the record's ConfigMap, placed by the record's namespace rules, and kest creates no namespace.
+[records.md](records.md) proposes a deploy record in a ConfigMap of its own design, and would change this section: the inventory becomes an `objects` key in the record's ConfigMap, placed by the record's namespace rules, and kest creates no namespace. Where that leaves finding the inventory of a deleted deploy is open there.
 
 - **Namespace:** a dedicated one per cluster, `kest-system` by default and overridable per target. kest creates it if missing. A deploy's own namespace can be empty, span several, or be created by the manifests themselves, so it can't hold the record.
 - **Labels:** `app.kubernetes.io/managed-by=kest` and `kest/deploy=<app>`, the convention snapshots use. One list call per target finds every inventory.
