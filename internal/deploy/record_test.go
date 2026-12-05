@@ -183,6 +183,46 @@ type fakeCluster struct {
 	// deny fails any call whose arguments contain it.
 	deny  string
 	calls []string
+	// live holds other objects as JSON, by "Kind[.group]/namespace/name". deleted lists the ones a delete removed.
+	live    map[string]string
+	deleted []string
+	// beforeDelete runs as a delete arrives, for what happens between a plan's read and its delete.
+	beforeDelete func()
+}
+
+// fakeAPIResources is `kubectl api-resources --no-headers`: some rows have short names and some don't.
+const fakeAPIResources = `configmaps                          cm           v1                                true         ConfigMap
+namespaces                          ns           v1                                false        Namespace
+persistentvolumeclaims              pvc          v1                                true         PersistentVolumeClaim
+secrets                                          v1                                true         Secret
+services                            svc          v1                                true         Service
+deployments                         deploy       apps/v1                           true         Deployment
+customresourcedefinitions           crd,crds     apiextensions.k8s.io/v1           false        CustomResourceDefinition
+`
+
+// liveKeyOfPath turns an API path into the key the fake holds the object under.
+func liveKeyOfPath(path string) string {
+	kinds := map[string]string{"configmaps": "ConfigMap", "namespaces": "Namespace", "persistentvolumeclaims": "PersistentVolumeClaim", "secrets": "Secret", "services": "Service", "deployments": "Deployment.apps", "customresourcedefinitions": "CustomResourceDefinition.apiextensions.k8s.io"}
+	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	// /api/v1/… or /apis/<group>/<version>/…
+	if parts[0] == "apis" {
+		parts = parts[1:]
+	}
+	parts = parts[2:]
+	namespace := ""
+	if len(parts) == 4 {
+		namespace, parts = parts[1], parts[2:]
+	}
+	return kinds[parts[0]] + "/" + namespace + "/" + parts[1]
+}
+
+// liveKey reads the object a pruning get or delete names.
+func liveKey(args []string) string {
+	namespace := ""
+	if i := slices.Index(args, "--namespace"); i >= 0 {
+		namespace = args[i+1]
+	}
+	return args[1] + "/" + namespace + "/" + args[2]
 }
 
 func (f *fakeCluster) kubectl(args []string, stdin []byte) (string, string, error) {
@@ -200,6 +240,36 @@ func (f *fakeCluster) kubectl(args []string, stdin []byte) (string, string, erro
 		}
 		out, _ := json.Marshal(cm)
 		return string(out), "", nil
+	case args[0] == "get" && strings.HasPrefix(args[1], "Widget"):
+		return "", `error: the server doesn't have a resource type "Widget" in group "example.com"`, errors.New("exit status 1")
+	case args[0] == "get":
+		return f.live[liveKey(args)], "", nil
+	case args[0] == "api-resources":
+		return fakeAPIResources, "", nil
+	case args[0] == "delete":
+		if f.beforeDelete != nil {
+			f.beforeDelete()
+		}
+		key := liveKeyOfPath(args[2])
+		var opts struct {
+			Preconditions struct{ UID string }
+		}
+		var live liveObject
+		if err := json.Unmarshal(stdin, &opts); err != nil {
+			f.t.Fatal(err)
+		}
+		if f.live[key] == "" {
+			return "", `Error from server (NotFound): the server could not find the requested resource`, errors.New("exit status 1")
+		}
+		if err := json.Unmarshal([]byte(f.live[key]), &live); err != nil {
+			f.t.Fatal(err)
+		}
+		if live.Metadata.UID != opts.Preconditions.UID {
+			return "", `Error from server (Conflict): Operation cannot be fulfilled: the UID in the precondition does not match the UID in record`, errors.New("exit status 1")
+		}
+		f.deleted = append(f.deleted, key)
+		delete(f.live, key)
+		return "", "", nil
 	case args[0] == "apply":
 		var in struct {
 			Metadata struct {
@@ -274,7 +344,7 @@ func startManifest(cfg *config.Config, f *fakeCluster, name string, out *bytes.B
 		return nil, err
 	}
 	d := cfg.Deploys[name]
-	r := &Recorder{out: out, kubectl: f.kubectl, cluster: []string{"--context", "eks-dev"}, inventory: cfg.InventoryOn(d)}
+	r := &Recorder{out: out, kubectl: f.kubectl, cluster: []string{"--context", "eks-dev"}, inventory: cfg.InventoryOn(d), prune: cfg.PruneOn(d)}
 	r.rec = Record{Schema: RecordSchema, Project: cfg.Project, Deploy: name, Target: d.Target, Commit: "c0ffee", Fingerprint: "v1-new", By: "kest"}
 	return r, r.startManifest(cfg, name, d, place)
 }
@@ -289,7 +359,7 @@ func TestRecord_FirstDeploy(t *testing.T) {
 	if len(f.maps) != 0 {
 		t.Error("a first deploy wrote before applying")
 	}
-	r.Finish(true, nil)
+	_ = r.Finish(true, nil)
 	got := f.record("web", "web")
 	if got == nil || got.Result != ResultOK || got.Fingerprint != "v1-new" || got.LastOK != nil {
 		t.Errorf("record after a first deploy = %+v", got)
@@ -320,7 +390,7 @@ func TestRecord_MarksThenFinishes(t *testing.T) {
 		t.Errorf("record while deploying = %+v", marked)
 	}
 
-	r.Finish(false, nil)
+	_ = r.Finish(false, nil)
 	failed := f.record("web", "web")
 	if failed.Result != ResultFailed || failed.LastOK == nil || failed.LastOK.Fingerprint != "v1-old" {
 		t.Errorf("record after a failed deploy = %+v", failed)
@@ -334,7 +404,7 @@ func TestRecord_MarksThenFinishes(t *testing.T) {
 	if got := f.record("web", "web"); got.LastOK == nil || got.LastOK.Fingerprint != "v1-old" {
 		t.Errorf("last_ok after a failure then a new attempt = %+v", got.LastOK)
 	}
-	r.Finish(true, nil)
+	_ = r.Finish(true, nil)
 	if got := f.record("web", "web"); got.Result != ResultOK || got.LastOK != nil {
 		t.Errorf("record after success = %+v", got)
 	}
@@ -391,7 +461,7 @@ func TestRecord_FirstWriteRefusedIsAWarning(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.deny = "apply"
-	r.Finish(true, nil)
+	_ = r.Finish(true, nil)
 	if !strings.Contains(out.String(), "warning: web: its record in namespace web wasn't written") || !strings.Contains(out.String(), "Forbidden") {
 		t.Errorf("output = %q", out.String())
 	}
@@ -410,8 +480,8 @@ func TestRecord_OvertakenDeployLosesTheWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	fast.rec.Fingerprint = "v1-newer"
-	fast.Finish(true, nil)
-	slow.Finish(true, nil)
+	_ = fast.Finish(true, nil)
+	_ = slow.Finish(true, nil)
 	if got := f.record("web", "web"); got.Fingerprint != "v1-newer" {
 		t.Errorf("the overtaken deploy's record won: %+v", got)
 	}
@@ -429,7 +499,7 @@ func TestRecord_FirstDeployFindsARecordAtTheEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.put("web", Record{Project: "github.com/example/other", Deploy: "web", Result: ResultOK, Fingerprint: "v1-theirs"})
-	r.Finish(true, nil)
+	_ = r.Finish(true, nil)
 	if got := f.record("web", "web"); got.Fingerprint != "v1-theirs" {
 		t.Errorf("another project's record was written over: %+v", got)
 	}
@@ -444,7 +514,7 @@ func TestRecord_FirstDeployFindsARecordAtTheEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.put("web", Record{Project: cfg.Project, Deploy: "web", Result: ResultOK, Fingerprint: "v1-earlier"})
-	r.Finish(true, nil)
+	_ = r.Finish(true, nil)
 	if got := f.record("web", "web"); got.Fingerprint != "v1-new" {
 		t.Errorf("record = %+v", got)
 	}
@@ -457,7 +527,7 @@ func TestRecord_UnplacedWritesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.Finish(true, nil)
+	_ = r.Finish(true, nil)
 	if len(f.maps) != 0 {
 		t.Errorf("an unplaced deploy wrote %v", f.maps)
 	}
@@ -475,7 +545,7 @@ func TestRecord_RetiresARecordLeftBehind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.Finish(true, nil)
+	_ = r.Finish(true, nil)
 	if got := f.record("one", "two"); got.Result != ResultOff || got.Fingerprint != "v1-old" {
 		t.Errorf("record left behind = %+v", got)
 	}
@@ -497,7 +567,7 @@ func TestRecord_Off(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.Finish(true, nil)
+	_ = r.Finish(true, nil)
 	if got := f.record("web", "web"); got.Result != ResultOff || got.Fingerprint != "v1-old" {
 		t.Errorf("record after a deploy with records off = %+v", got)
 	}

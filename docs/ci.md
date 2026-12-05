@@ -165,6 +165,10 @@ jobs:
   run: kestci deploy --changed=applied
 ```
 
+### Pruning in CI
+
+A deploy with [`prune: true`](deploy.md#pruning) prunes under `kestci` too, with one limit: a deploy that would delete more than 10 objects deletes none and fails, so a bad merge can't empty a namespace unattended. Run `kest deploy <app>` from a terminal to carry out a larger one. Protected kinds are never deleted without `prune_protected:`, in CI or out.
+
 ## Current limitations (CI ergonomics)
 
 These are known gaps where `kestci` lags `kest swoop`; they shape the examples

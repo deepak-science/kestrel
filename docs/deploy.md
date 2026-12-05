@@ -210,13 +210,50 @@ kubectl get configmap -n gitea kest-record-gitea -o jsonpath='{.data.objects}'
 ```
 
 ```json
-[{"apiVersion":"apps/v1","kind":"Deployment","namespace":"gitea","name":"gitea"},{"apiVersion":"v1","kind":"Namespace","name":"gitea"}]
+[{"apiVersion":"apps/v1","kind":"Deployment","namespace":"gitea","name":"gitea","uid":"…"},{"apiVersion":"v1","kind":"Namespace","name":"gitea","uid":"…"}]
 ```
 
-- The list is replaced only by a whole, successful deploy: one that failed, didn't finish rolling out, or ran with passthrough arguments (which can apply part of the manifests) leaves the last good list in place.
-- An object dropped from the manifests drops out of the list at the next successful deploy. Nothing is deleted from the cluster; the list is what pruning ([pruning.md](pruning.md)) will go by.
+- The list is replaced only by a whole, successful deploy: one that failed, didn't finish rolling out, or ran with passthrough arguments (which can apply part of the manifests) never takes anything off it. When the apply itself went through and something after it failed, what it applied is added, so the list only ever shrinks on success.
+- An object dropped from the manifests drops out of the list at the next successful deploy. On its own the inventory deletes nothing; `prune: true` is what acts on it.
 - Turning `inventory` off removes the list at the next deploy. Like the other record settings it isn't one of the deploy's inputs, so changing it doesn't select the deploy under `--changed`; the list appears, or goes, the next time the deploy runs.
 - It is off by default, needs records on, and doesn't apply to helm deploys, whose release already lists its objects. An `unplaced` deploy has nowhere to keep one and warns.
+
+#### Pruning
+
+Removing a file from a manifest dir leaves its object running. With `prune: true` a deploy deletes the objects it applied before and no longer does, going by its inventory (which `prune` turns on). The design is in [pruning.md](pruning.md).
+
+```yaml
+deploys:
+  gitea:
+    manifests: k8s-manifests/gitea
+    target: dev
+    prune: true
+    prune_protected: [PersistentVolumeClaim]   # optional, see below
+```
+
+`--diff` and `--confirm` list what the deploy would prune under the diff, and an apply prints what it did:
+
+```
+no longer in the manifests:
+configmap/old-settings in gitea would be pruned
+persistentvolumeclaim/cache in gitea protected: a PersistentVolumeClaim is deleted only with prune_protected: [PersistentVolumeClaim]
+configmap/shared in gitea left: deploy "gitea-extras" applies it
+```
+
+- **Only after a whole, successful deploy.** A failed apply, an unfinished rollout, and a deploy with passthrough arguments prune nothing. Pruning goes by whatever inventory there is: a deploy that never kept one only records on its first run with `prune: true`, and what was orphaned before then still needs a manual delete, but one that already ran with `inventory: true` prunes on the first.
+- **Protected kinds.** A Namespace, PersistentVolumeClaim, PersistentVolume or CustomResourceDefinition is reported and left, unless the deploy lists the kind in `prune_protected:`. It stays in the inventory, so it is reported on every deploy until it is deleted or opted in.
+- **A Namespace with something left in it.** Deleting a namespace deletes everything inside, so even an opted-in Namespace is left while it holds the deploy's own record, an object this prune is leaving (kept, protected, not its own, or failed to delete), or an object another deploy on the target applies. A manifest that names no namespace counts against every Namespace, since where it lands depends on the kube context. What blocks a Namespace stays in the inventory with it, so it goes on blocking.
+- **A CustomResourceDefinition with objects left.** Deleting one deletes every object of its kind, so an opted-in CRD is left while a deploy on the target still applies an object of that kind, or one this prune is leaving exists.
+- **Keep annotation.** An object annotated `kest/resource-policy: keep` or `helm.sh/resource-policy: keep` is left. It stays in the inventory and is reported as `kept` on each deploy, so that it goes on protecting the Namespace it is in; take the annotation off to let the next deploy prune it. The annotation is read from the live object, so `kubectl annotate` can protect something whose file is already gone.
+- **An owner of something that is staying.** Deleting an object has the cluster delete what it owns. An object that owns something staying (by `ownerReferences`: an object this prune is leaving, one another deploy applies, or one this deploy just applied) is left too, and so on up a chain. Dependents go before their owners, and an owner stays if a dependent fails to delete. If one of the objects can't be read, nothing is pruned that run. Only objects a deploy listed are looked at: what a controller made from an owner goes with it.
+- **Claimed objects.** An object that any manifest deploy on the same target still has in its files is left, so renaming a deploy or moving a file between deploys deletes nothing. The match is by kind, name and namespace.
+- **Not the same object.** An object deleted and made again by something else has another UID than the one the deploy applied, and is left. It stays listed while it exists, so that it goes on protecting the Namespace it is in. The delete itself carries that UID for the API server to check, so one replaced at the last moment is left too.
+- **Overtaken deploys.** Just before deleting, a deploy checks that no other deploy of the same app has touched its record since it started; if one has, it prunes nothing and fails. Two deploys of one app at once are still best avoided: the check narrows the race and doesn't close it.
+- **Deletion isn't waited on.** `pruned` means the delete was accepted; a finalizer can keep the object around after the deploy ends. What the object owns is removed by the cluster in the background.
+- **The deploy needs to list API resources** (`kubectl api-resources`), to address each delete, and `delete` on the kinds it prunes.
+- **A prune that fails fails the deploy.** The apply stands, the record says `failed`, and the objects stay in the inventory, so the next deploy, or `--changed=applied`, tries again.
+- **`kestci` prunes at most 10 objects per deploy.** A plan over that deletes nothing and fails the run; `kest deploy <app>` from a terminal has no limit.
+- A helm deploy doesn't take `prune:`: helm already deletes what a chart stops rendering. `prune: true` needs records on and a placed record.
 
 ### Versions across deploys
 
@@ -382,8 +419,9 @@ usually shouldn't).
 - **Not an image-tag pipeline.** `kest deploy` applies what's in your chart and
   values as-is — no image-tag resolution and no automatic values layering beyond
   the `values:` list you give it. Bake your own tags into values or pass `--set`.
-- **Not GitOps.** No `--prune`, no drift reconcile — `--diff` is the only read
-  path. Argo/Flux own continuous reconciliation if you want it.
+- **Not GitOps.** No reconcile loop: nothing changes on the cluster outside a
+  deploy you ran, and pruning is opt-in per deploy. Argo/Flux own continuous
+  reconciliation if you want it.
 - **Not the platform.** Cluster-tier helm (traefik, cert-manager, longhorn, …)
   belongs in terraform `helm_release` where its state lives. `deploys:` is for
   apps running *on* the platform.

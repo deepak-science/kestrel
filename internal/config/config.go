@@ -5,6 +5,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/adrg/xdg"
@@ -143,7 +144,14 @@ type Deploy struct {
 	RecordNamespace string `yaml:"record_namespace,omitempty"`
 	// Inventory overrides the top-level inventory: for this deploy. Manifest-only: a helm release already lists its objects.
 	Inventory *bool `yaml:"inventory,omitempty"`
+	// Prune deletes, after a successful apply, the objects this deploy applied before and no longer does. It implies inventory. Manifest-only: helm prunes its own releases.
+	Prune bool `yaml:"prune,omitempty"`
+	// PruneProtected names the protected kinds (ProtectedKinds) this deploy's pruning may delete.
+	PruneProtected []string `yaml:"prune_protected,omitempty"`
 }
+
+// ProtectedKinds are reported by pruning and not deleted unless the deploy lists them in prune_protected: deleting one takes data, or everything inside it, along.
+var ProtectedKinds = []string{"Namespace", "PersistentVolumeClaim", "PersistentVolume", "CustomResourceDefinition"}
 
 // Deploy executor kinds.
 const (
@@ -193,6 +201,19 @@ func (d Deploy) Validate(name string) error {
 	}
 	if d.Inventory != nil && *d.Inventory && d.Chart != "" {
 		return fmt.Errorf("deploy %q: inventory applies to manifests: deploys only; a helm release already lists its objects", name)
+	}
+	switch {
+	case d.Prune && d.Chart != "":
+		return fmt.Errorf("deploy %q: prune applies to manifests: deploys only; helm deletes what a chart stops rendering", name)
+	case d.Prune && d.Inventory != nil && !*d.Inventory:
+		return fmt.Errorf("deploy %q: prune: true goes by the inventory, and inventory: false turns it off", name)
+	case len(d.PruneProtected) > 0 && !d.Prune:
+		return fmt.Errorf("deploy %q: prune_protected does nothing without prune: true", name)
+	}
+	for _, kind := range d.PruneProtected {
+		if !slices.Contains(ProtectedKinds, kind) {
+			return fmt.Errorf("deploy %q: prune_protected: %q is not a protected kind (%s); every other kind is pruned already", name, kind, strings.Join(ProtectedKinds, ", "))
+		}
 	}
 	if d.SnapshotKeep != nil && *d.SnapshotKeep < 0 {
 		return fmt.Errorf("deploy %q: snapshot_keep can't be negative", name)
@@ -568,6 +589,7 @@ func compose(user, project *Config) *Config {
 		out.Deploys = make(map[string]Deploy, len(user.Deploys))
 		for name, d := range user.Deploys {
 			d.Records, d.RecordNamespace, d.Inventory = nil, "", nil
+			d.Prune, d.PruneProtected = false, nil
 			out.Deploys[name] = d
 		}
 	}
@@ -712,8 +734,12 @@ func (c *Config) validateRecords() error {
 	}
 	for _, name := range sortedKeys(c.Deploys) {
 		// The inventory is kept in the record.
-		if d := c.Deploys[name]; d.Inventory != nil && *d.Inventory && !c.RecordsOn(d) {
+		d := c.Deploys[name]
+		if d.Inventory != nil && *d.Inventory && !c.RecordsOn(d) {
 			return fmt.Errorf("deploy %q: inventory: true needs records on, and records: false applies to it", name)
+		}
+		if d.Prune && !c.RecordsOn(d) {
+			return fmt.Errorf("deploy %q: prune: true needs records on, and records: false applies to it", name)
 		}
 	}
 	return nil
@@ -744,10 +770,18 @@ func (c *Config) InventoryOn(d Deploy) bool {
 	if d.Kind() != DeployManifest || !c.RecordsOn(d) {
 		return false
 	}
+	if d.Prune {
+		return true
+	}
 	if d.Inventory != nil {
 		return *d.Inventory
 	}
 	return boolOr(c.Inventory, false)
+}
+
+// PruneOn is whether the deploy deletes what it stopped applying: prune: true on a manifest deploy with records on.
+func (c *Config) PruneOn(d Deploy) bool {
+	return d.Prune && d.Kind() == DeployManifest && c.RecordsOn(d)
 }
 
 // RootTarget returns the target bound to a root path, from the longest `roots:` key equal to the path or a directory above it.

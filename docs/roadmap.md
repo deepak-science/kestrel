@@ -30,7 +30,7 @@ A ~30-change upgrade pass (app image bumps, helm chart majors, platform TF roots
 
   **Now the default** for manifest deploys (`server_side: false` opts out). A server-side diff across 15 real manifest deploys found one conflict: a StatefulSet's `volumeClaimTemplates`, an atomic field that kubectl doesn't hand from client-side to server-side ownership once defaults are filled in. kest now explains that error and points at a one-time `--force-conflicts`.
   Foreign-manager fields are now reported by `kest drift`, which flags fields owned by hand-run kubectl commands (see the fleet section).
-- **Prune deleted manifests.** Removing a file from a manifest dir leaves the object running; it had to be deleted by hand. `kubectl apply --prune` is legacy and dangerous. Opt-in per deploy entry (`prune: true`), always shown in `--diff`, driven by a kest-written inventory in the cluster rather than ApplySets. Design: [pruning.md](pruning.md). The inventory is written (`inventory: true`); pruning from it is not built.
+- **Prune deleted manifests.** Removing a file from a manifest dir leaves the object running; it had to be deleted by hand. `kubectl apply --prune` is legacy and dangerous. Opt-in per deploy entry (`prune: true`), always shown in `--diff`, driven by a kest-written inventory in the cluster rather than ApplySets. Design: [pruning.md](pruning.md). **Done** for deploys: `prune: true` ([deploy.md](deploy.md#pruning)). Reporting orphans in `kest drift` and removing a deleted deploy are not built.
 
 ### P2 — scoping and rituals
 

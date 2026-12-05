@@ -127,8 +127,7 @@ func ciDeploySingleApp(name string, extra []string) error {
 		}
 		return deploy.Execute(cfg, name, d, res, action, pol, extra)
 	}()
-	rec.Finish(err == nil && len(result.Unready) == 0, result.Inventory())
-	if err != nil {
+	if err = rec.Close(cfg, d, result, err, deploy.UnattendedPruneLimit); err != nil {
 		return err
 	}
 	// Only after a successful apply, so retries of a failing deploy can't rotate out the last good snapshots.
