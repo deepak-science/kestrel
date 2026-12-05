@@ -56,6 +56,8 @@ type Policy struct {
 	ForceConflicts bool
 	// Stdout receives the server-side apply change summary. Defaults to os.Stdout.
 	Stdout io.Writer
+	// HelmRecord are the flags that write the deploy record onto a helm release (Recorder.HelmArgs). Applies only.
+	HelmRecord []string
 }
 
 func (p Policy) out() io.Writer {
@@ -120,7 +122,12 @@ func Execute(cfg *config.Config, name string, d config.Deploy, res Resolution, a
 		if release == "" {
 			release = name
 		}
-		args = helmArgs(release, d, res, action, extra)
+		helmExtra := extra
+		if action == ActionApply {
+			// Ahead of the passthrough arguments, which may end in a `--`-style tail.
+			helmExtra = append(append([]string{}, pol.HelmRecord...), extra...)
+		}
+		args = helmArgs(release, d, res, action, helmExtra)
 	case config.DeployManifest:
 		command = "kubectl"
 		args = kubectlArgs(d.Manifests, res, d.Namespace, kubectlOpts{

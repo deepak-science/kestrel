@@ -1,6 +1,6 @@
 # Deploy records — design
 
-Status: **proposed, not implemented.** The claims under "Spike results" were run against a disposable local cluster (Kubernetes 1.35, kubectl 1.37, helm 3.17.3 and 4.3.1). Open decisions are listed at the end.
+Status: **partly implemented.** Records are written (steps 1 and 2 under "Order of work"); nothing reads them yet, so `deploy list --records` and `--changed=applied` don't exist. The claims under "Spike results" were run against a disposable local cluster (Kubernetes 1.35, kubectl 1.37, helm 3.17.3 and 4.3.1). Open decisions are listed at the end.
 
 ## Problem
 
@@ -35,7 +35,7 @@ A deploy none of these places has no record. `deploy list` shows it as `unplaced
 
 - Rule 2 keeps the common case free of configuration and of new permissions: an app whose manifests all say `namespace: web` records itself in `web`. It is read from files, so `deploy list` knows where to look without a cluster.
 - `record_namespace:` is the only setting about records. The deploy's `namespace:` counts under rule 2 only as it does for kubectl: it is where an object that names no namespace lands. Snapshots find a deploy's namespaces the same way.
-- Rule 2 doesn't apply when an object names no namespace and the deploy sets none, since that object lands wherever the kube context points.
+- Rule 2 doesn't apply when an object names no namespace and the deploy sets none, since that object lands wherever the kube context points. The built-in cluster-scoped kinds (Namespace, ClusterRole, CustomResourceDefinition and the like) are known and skipped. A cluster-scoped custom resource can't be told from a namespaced one without the cluster, so it reads as an object with no namespace. Nor does it apply to a file that wraps its objects in a `List`.
 - A deploy that grows a second namespace moves its record to rule 3 onwards. The record it leaves behind would be believed again if the manifests went back to one namespace, so before applying, kest looks for this deploy's record in every namespace its manifests name and marks any outside the current placement `result: off`, under the same rules as any other mark. `record_namespace:` on the deploy pins the placement and avoids the move.
 - `deploy list` prints the namespace each record is expected in.
 
@@ -124,6 +124,8 @@ Once a `deploys:` entry and its manifests are gone, config no longer says which 
 ### Failures
 
 - **Only a real apply writes.** `--diff`, a declined `--confirm` and a passthrough `--dry-run` change nothing on the cluster and write nothing, by the same test that keeps snapshot retention from running on them.
+- **A passthrough flag can't move a recorded deploy.** `--context`, `--kubeconfig`, `--namespace` and their kin after `--` send the apply somewhere config doesn't say, where the record and the ownership checks wouldn't follow, so a deploy with records on refuses them. `--dry-run=none` is a real apply and is recorded as one.
+- **Helm's own environment is followed.** The release is looked up in `HELM_NAMESPACE` when the deploy sets no `namespace:`, and in ConfigMaps under `HELM_DRIVER=configmap`. Any other driver keeps releases where kest can't check whose they are, and the deploy stops unless records are off.
 - **The lookup comes first, and only "not found" means no record.** A manifest deploy reads its record, and marks it, before anything that changes the cluster: ahead of deploy scripts and the pre-deploy snapshot, not just ahead of the apply. Forbidden, or any other error, stops the deploy there: a record may exist that this identity can't keep current, and someone who can read it would later see a stale one.
 - **A deploy with no record that can't write one gets a warning, not a failure.** The warning names the verb and namespace kubectl was refused and points at the manifest below. With no record, `--changed=applied` selects the deploy every time, which is safe.
 - **The record's name is reserved.** A manifest that itself defines a ConfigMap named like the deploy's record in that namespace is a config error, and kest never writes over a ConfigMap that lacks the `kest/record` label.

@@ -106,8 +106,12 @@ func ensureSSOSession(profile string) error {
 // SetBuildInfo wires build-time version/commit/date into the root command,
 // surfaced via `kest --version`. Stamped by hanko via ldflags at build time.
 func SetBuildInfo(version, commit, date string) {
+	buildVersion = version
 	rootCmd.Version = fmt.Sprintf("%s (commit %s, built %s)", version, commit, date)
 }
+
+// buildVersion is the bare version, for deploy records.
+var buildVersion = "dev"
 
 func Execute() {
 	err := rootCmd.Execute()

@@ -109,22 +109,33 @@ func deploySingleApp(name string, extra []string) error {
 		printContext = false
 	}
 
-	snapshotted := action == deploy.ActionApply && snapshotOnDeploy(d)
+	pol := deploy.Policy{PrintContext: printContext, Wait: waitTimeout(), WaitAll: deployWaitAll, ForceConflicts: deployForceConf}
+	var rec *deploy.Recorder
 	if action == deploy.ActionApply {
-		// Before deploy scripts, which may run migrations.
-		if snapshotted {
-			if err := deploy.Snapshot(cfg, name, d, res, deploy.Policy{}, snapshotTimeout); err != nil {
-				return fmt.Errorf("pre-deploy snapshot: %w", err)
-			}
-		}
-		if err := runDeployScripts(name, cfg.EffectiveDeployScriptsForDeploy(d)); err != nil {
+		// Before the snapshot and the scripts: a record that can't be kept honest stops the deploy while nothing has changed.
+		if rec, err = deploy.StartRecord(cfg, name, d, res, pol, extra, deploy.RecordWriter{By: "kest", Version: buildVersion}); err != nil {
 			return err
 		}
+		pol.HelmRecord = rec.HelmArgs()
 	}
 
-	slog.Info("deploying app", "app", name, "kind", d.Kind(), "target", d.Target, "action", action)
-	pol := deploy.Policy{PrintContext: printContext, Wait: waitTimeout(), WaitAll: deployWaitAll, ForceConflicts: deployForceConf}
-	result, err := deploy.Execute(cfg, name, d, res, action, pol, extra)
+	snapshotted := action == deploy.ActionApply && snapshotOnDeploy(d)
+	result, err := func() (*deploy.ExecResult, error) {
+		if action == deploy.ActionApply {
+			// Before deploy scripts, which may run migrations.
+			if snapshotted {
+				if err := deploy.Snapshot(cfg, name, d, res, deploy.Policy{}, snapshotTimeout); err != nil {
+					return nil, fmt.Errorf("pre-deploy snapshot: %w", err)
+				}
+			}
+			if err := runDeployScripts(name, cfg.EffectiveDeployScriptsForDeploy(d)); err != nil {
+				return nil, err
+			}
+		}
+		slog.Info("deploying app", "app", name, "kind", d.Kind(), "target", d.Target, "action", action)
+		return deploy.Execute(cfg, name, d, res, action, pol, extra)
+	}()
+	rec.Finish(err == nil && len(result.Unready) == 0)
 	if err != nil {
 		return err
 	}

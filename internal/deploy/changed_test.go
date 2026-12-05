@@ -418,15 +418,16 @@ func TestRows(t *testing.T) {
 	PrintRows(&b, rows)
 	got := b.String()
 	for _, want := range []string{
-		"NAME     KIND      TARGET  NAMESPACE  SOURCE      VERSION  DIRTY",
-		"api      manifest  dev     -          k8s/api     -        *",
-		"cache    manifest  dev     cache      k8s/cache   -        *",
-		"db       manifest  dev     -          k8s/db      -        *",
-		"grafana  helm      prod    -          grafana     8.0.0    *",
+		"NAME     KIND      TARGET  NAMESPACE  SOURCE      VERSION  RECORD    DIRTY",
+		"api      manifest  dev     -          k8s/api     -        unplaced  *",
+		"cache    manifest  dev     cache      k8s/cache   -        unplaced  *",
+		"db       manifest  dev     -          k8s/db      -        unplaced  *",
+		"grafana  helm      prod    -          grafana     8.0.0    release   *",
 		// A change behind the symlink can't be seen, so this isn't reported clean.
-		"linked   manifest  dev     -          k8s/linked  -        ?",
-		"loki     helm      prod    -          loki        6.0.0    \n",
-		"web      manifest  dev     -          k8s/web     -        \n",
+		"linked   manifest  dev     -          k8s/linked  -        unplaced  ?",
+		"loki     helm      prod    -          loki        6.0.0    release   \n",
+		"web      manifest  dev     -          k8s/web     -        unplaced  \n",
+		"unplaced = no record",
 		"7 deploy(s)",
 		"DON'T USE SYMLINKS",
 	} {

@@ -46,6 +46,13 @@ type Config struct {
 
 	Guards GuardsConfig `yaml:"guards,omitempty"`
 
+	// Project names the project in deploy records, so two projects' records can be told apart (project config). Empty uses the origin remote.
+	Project string `yaml:"project,omitempty"`
+	// Records is whether a deploy writes a record of itself to the cluster (project config). nil is on; a target or a deploy can override it.
+	Records *bool `yaml:"records,omitempty"`
+	// RecordNamespace is where a manifest deploy's record goes when neither the deploy nor its target says and its manifests don't settle on one namespace (project config).
+	RecordNamespace string `yaml:"record_namespace,omitempty"`
+
 	// Raw layers preserved for source-aware commands (not serialised).
 	ProjectTargets map[string]TargetConfig `yaml:"-"`
 	Sources        Sources                 `yaml:"-"`
@@ -64,6 +71,11 @@ type TargetConfig struct {
 
 	// Snapshot holds snapshot settings for every deploy on this target.
 	Snapshot TargetSnapshotConfig `yaml:"snapshot,omitempty"`
+
+	// Records overrides the top-level records: for every deploy on this target.
+	Records *bool `yaml:"records,omitempty"`
+	// RecordNamespace overrides the top-level record_namespace: for this target.
+	RecordNamespace string `yaml:"record_namespace,omitempty"`
 }
 
 // TargetSnapshotConfig describes the target cluster's storage for `kest snapshot` / `deploy --snapshot`.
@@ -123,6 +135,10 @@ type Deploy struct {
 	SnapshotKeep *int `yaml:"snapshot_keep,omitempty"`
 	// SnapshotOnDeploy is whether an apply snapshots first. nil inherits snapshot.on_deploy.
 	SnapshotOnDeploy *bool `yaml:"snapshot_on_deploy,omitempty"`
+	// Records overrides the target's and the top-level records: for this deploy.
+	Records *bool `yaml:"records,omitempty"`
+	// RecordNamespace pins the namespace a manifest deploy's record goes in. Manifest-only: a helm deploy's record is its release.
+	RecordNamespace string `yaml:"record_namespace,omitempty"`
 }
 
 // Deploy executor kinds.
@@ -162,6 +178,14 @@ func (d Deploy) Validate(name string) error {
 		return fmt.Errorf("deploy %q: target is required", name)
 	case d.ServerSide != nil && *d.ServerSide && d.Chart != "":
 		return fmt.Errorf("deploy %q: server_side applies to manifests: deploys only", name)
+	}
+	if d.RecordNamespace != "" {
+		if d.Chart != "" {
+			return fmt.Errorf("deploy %q: record_namespace applies to manifests: deploys only; a helm deploy's record is its release", name)
+		}
+		if !IsDNSLabel(d.RecordNamespace) {
+			return fmt.Errorf("deploy %q: record_namespace %q is not a namespace name", name, d.RecordNamespace)
+		}
 	}
 	if d.SnapshotKeep != nil && *d.SnapshotKeep < 0 {
 		return fmt.Errorf("deploy %q: snapshot_keep can't be negative", name)
@@ -407,6 +431,9 @@ func Load() (*Config, error) {
 	if err := project.validateRoots(); err != nil {
 		return nil, fmt.Errorf("loading project config: %s: %w", projectPath, err)
 	}
+	if err := project.validateRecords(); err != nil {
+		return nil, fmt.Errorf("loading project config: %s: %w", projectPath, err)
+	}
 
 	out := compose(user, project)
 
@@ -509,6 +536,13 @@ func compose(user, project *Config) *Config {
 	// Targets come from project config.
 	if len(project.Targets) > 0 {
 		out.Targets = project.Targets
+	} else if len(user.Targets) > 0 {
+		// Inherited from global config, which has no say over records.
+		out.Targets = make(map[string]TargetConfig, len(user.Targets))
+		for name, t := range user.Targets {
+			t.Records, t.RecordNamespace = nil, ""
+			out.Targets[name] = t
+		}
 	}
 	out.ProjectTargets = project.Targets
 
@@ -523,12 +557,22 @@ func compose(user, project *Config) *Config {
 	// Deploys come from project config.
 	if len(project.Deploys) > 0 {
 		out.Deploys = project.Deploys
+	} else if len(user.Deploys) > 0 {
+		out.Deploys = make(map[string]Deploy, len(user.Deploys))
+		for name, d := range user.Deploys {
+			d.Records, d.RecordNamespace = nil, ""
+			out.Deploys[name] = d
+		}
 	}
 
 	// Drift exclusions describe the project's roots and deploys, so they come from project config only.
 	out.Drift = project.Drift
 	out.Coverage = project.Coverage
 	out.Snapshot = project.Snapshot
+	// Records are a property of the project's deploys: a machine's global config can't turn them off or move them.
+	out.Project = project.Project
+	out.Records = project.Records
+	out.RecordNamespace = project.RecordNamespace
 
 	// AWS, Kubernetes and Guards come from user config (already in out via *user).
 
@@ -646,6 +690,38 @@ func (c *Config) validateRoots() error {
 		}
 	}
 	return nil
+}
+
+// validateRecords checks the record_namespace settings above the deploys; Deploy.Validate checks a deploy's own.
+func (c *Config) validateRecords() error {
+	if c.RecordNamespace != "" && !IsDNSLabel(c.RecordNamespace) {
+		return fmt.Errorf("record_namespace %q is not a namespace name", c.RecordNamespace)
+	}
+	for _, name := range sortedKeys(c.Targets) {
+		if ns := c.Targets[name].RecordNamespace; ns != "" && !IsDNSLabel(ns) {
+			return fmt.Errorf("targets.%s: record_namespace %q is not a namespace name", name, ns)
+		}
+	}
+	return nil
+}
+
+// IsDNSLabel reports whether s can name a namespace: at most 63 of [a-z0-9-], starting and ending alphanumeric.
+func IsDNSLabel(s string) bool {
+	if s == "" || len(s) > 63 || s[0] == '-' || s[len(s)-1] == '-' {
+		return false
+	}
+	return strings.Trim(s, "abcdefghijklmnopqrstuvwxyz0123456789-") == ""
+}
+
+// RecordsOn is whether the deploy writes a record: its own records:, else its target's, else the top-level one, else on.
+func (c *Config) RecordsOn(d Deploy) bool {
+	if d.Records != nil {
+		return *d.Records
+	}
+	if t := c.Targets[d.Target].Records; t != nil {
+		return *t
+	}
+	return boolOr(c.Records, true)
 }
 
 // RootTarget returns the target bound to a root path, from the longest `roots:` key equal to the path or a directory above it.
