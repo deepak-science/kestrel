@@ -124,7 +124,7 @@ func planRemove(cfg *config.Config, name, target string, protected []string, c t
 	if err != nil {
 		return nil, err
 	}
-	rm.p = pruner{kubectl: c.kubectl, cluster: c.args, protected: protected, claims: claims, optIn: "--prune-protected KIND", recordNamespace: rm.Orphan.Namespace, removing: true}
+	rm.p = pruner{kubectl: c.kubectl, cluster: c.args, protected: protected, claims: claims, optIn: "--prune-protected KIND", recordNamespace: rm.Orphan.Namespace, removing: true, records: targetRecords(cfg, target)}
 	rm.rec = &Recorder{kubectl: c.kubectl, cluster: c.args}
 	rm.Items = rm.p.plan(rm.Orphan.Objects)
 	return rm, nil
@@ -212,8 +212,11 @@ func (rm *Removal) Run(out io.Writer) error {
 	}
 	// Checked once more just ahead of the namespace that holds it: a deploy that rewrote the record meanwhile keeps its namespace.
 	rm.p.beforeRecordNamespace = func() error {
-		var err error
-		rv, err = rm.rec.write(o.Namespace, o.record, rv, listed)
+		// The version held is kept on a failure: later writes must still fail against a record that changed.
+		next, err := rm.rec.write(o.Namespace, o.record, rv, listed)
+		if err == nil {
+			rv = next
+		}
 		return err
 	}
 	rm.p.delete(rm.Items)

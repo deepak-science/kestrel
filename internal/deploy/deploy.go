@@ -83,6 +83,8 @@ type ExecResult struct {
 	Unready []string
 	// Applied lists the objects a manifest apply left on the cluster, when Policy.Inventory asked. Nil when they couldn't be read.
 	Applied []ObjectRef
+	// AppliedOwners are the UIDs of the objects that own something in Applied.
+	AppliedOwners []string
 	// Prune is what a manifest diff found the deploy would prune.
 	Prune []PruneItem
 }
@@ -208,6 +210,11 @@ func Execute(cfg *config.Config, name string, d config.Deploy, res Resolution, a
 			}
 		}
 		out.Applied = objectRefs(applied)
+		for _, o := range applied {
+			for _, owner := range o.Metadata.OwnerReferences {
+				out.AppliedOwners = append(out.AppliedOwners, owner.UID)
+			}
+		}
 	}
 
 	if wait {

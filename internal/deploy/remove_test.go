@@ -241,6 +241,27 @@ func TestRemove_RecordNamespaceKeptWhenTheRecordChanges(t *testing.T) {
 	if !strings.Contains(out.String(), "namespace/docs not pruned: not deleted, since the record in it changed while this ran") {
 		t.Errorf("output:\n%s", out.String())
 	}
+	// The newer record is the other deploy's, and isn't written over with what this removal still holds.
+	if rec, objects := f.record("docs", "docs"), f.maps["docs/kest-record-docs"].Data[inventoryKey]; rec.Result != ResultOK || objects != "" {
+		t.Errorf("the newer record was overwritten: %+v, inventory %q", rec, objects)
+	}
+}
+
+// A namespace can hold the record of a deploy that is still in config, whose own objects are elsewhere.
+func TestRemove_NamespaceHoldingACurrentDeploysRecordIsLeft(t *testing.T) {
+	namespace := ref("v1", "Namespace", "", "docs")
+	cfg, _, f, cluster := removeFixture(t, namespace)
+	cfg.Deploys["web"] = withRecordNamespace(cfg.Deploys["web"], "docs")
+	rm, err := planRemove(cfg, "docs", "dev", []string{"Namespace"}, cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := actions(rm.Items); got != "Namespace/docs=protected" || !strings.Contains(rm.Items[0].Why, `it holds the record of deploy "web"`) {
+		t.Errorf("plan = %q, why %q", got, rm.Items[0].Why)
+	}
+	if err := rm.Run(&bytes.Buffer{}); err == nil || len(f.deleted) != 0 {
+		t.Errorf("err = %v, deleted = %v", err, f.deleted)
+	}
 }
 
 func TestRemove_RecordMidDeployIsRefused(t *testing.T) {
