@@ -184,7 +184,7 @@ func TestOrphans_HelmReleases(t *testing.T) {
 	if got := orphanNames(rep); got != "grafana loki" {
 		t.Fatalf("orphans = %q", got)
 	}
-	if want := "orphaned: no deploy in .kestconfig makes helm release loki in namespace monitoring on this target; last deployed 2026-01-15T10:04:05Z at commit 3f2a9c1e5b7d by kest"; rep.Orphans[1].Details[0] != want {
+	if want := "orphaned: no deploy in .kestconfig makes helm release loki in namespace monitoring on this target; release status deployed, last deployed 2026-01-15T10:04:05Z at commit 3f2a9c1e5b7d by kest"; rep.Orphans[1].Details[0] != want {
 		t.Errorf("details = %q\nwant %q", rep.Orphans[1].Details[0], want)
 	}
 	if !strings.Contains(rep.Orphans[0].Details[0], "helm release stale in namespace charted") {
@@ -195,6 +195,53 @@ func TestOrphans_HelmReleases(t *testing.T) {
 	cfg.Project = ""
 	if rep, err := orphans(cfg, "dev", targetCluster{kubectl: c.kubectl}); err != nil || len(rep.Orphans) != 0 {
 		t.Errorf("unnamed project: orphans = %q, err = %v", orphanNames(rep), err)
+	}
+}
+
+func TestOrphans_HelmReleaseEdges(t *testing.T) {
+	cfg, c := orphanFixture(t)
+	mine := shortHash(cfg.Project, 16)
+	release := func(name, status, deploy string) map[string]string {
+		return map[string]string{"owner": "helm", "name": name, "version": "1", "status": status, "kest/project": mine, "kest/deploy": deploy, "kest/deploy-id": shortHash(deploy, 16)}
+	}
+	// A second target name for the same cluster, with a helm deploy of its own in the shared namespace.
+	cfg.Targets["dev-alias"] = cfg.Targets["dev"]
+	cfg.Deploys["tempo"] = config.Deploy{Target: "dev-alias", Chart: "tempo", Namespace: "monitoring"}
+	// A helm deploy with no namespace goes where the kube context points.
+	cfg.Deploys["bare"] = config.Deploy{Target: "dev", Chart: "bare"}
+	c.releases["monitoring"] = []map[string]string{
+		release("graf", "deployed", "grafana"),
+		release("tempo", "deployed", "tempo"),
+		// The deploy's release_name used to be this.
+		release("graf-old", "deployed", "grafana"),
+		// A failed upgrade can leave workloads running.
+		release("loki", "failed", "loki"),
+		release("removed", "uninstalled", "removed"),
+	}
+	c.releases[""] = []map[string]string{release("bare", "deployed", "bare"), release("adrift", "pending-upgrade", "adrift")}
+
+	rep, err := orphans(cfg, "dev", targetCluster{kubectl: c.kubectl})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := orphanNames(rep); got != "adrift grafana loki" {
+		t.Fatalf("orphans = %q", got)
+	}
+	for i, want := range []string{
+		"helm release adrift in the kube context's namespace on this target; release status pending-upgrade",
+		"helm release graf-old in namespace monitoring on this target; release status deployed",
+		"helm release loki in namespace monitoring on this target; release status failed",
+	} {
+		if !strings.Contains(rep.Orphans[i].Details[0], want) {
+			t.Errorf("details = %q, want %q", rep.Orphans[i].Details[0], want)
+		}
+	}
+
+	// A namespace whose releases can't be listed is said to be unsearched.
+	c.fail = map[string]string{"--namespace monitoring": "Error from server (Forbidden): secrets is forbidden"}
+	rep, err = orphans(cfg, "dev", targetCluster{kubectl: c.kubectl})
+	if err != nil || orphanNames(rep) != "adrift" || rep.Partial != "helm releases couldn't be listed in namespace monitoring" {
+		t.Errorf("forbidden: orphans = %q, partial = %q, err = %v", orphanNames(rep), rep.Partial, err)
 	}
 }
 

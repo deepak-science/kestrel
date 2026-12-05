@@ -121,9 +121,12 @@ func orphans(cfg *config.Config, target string, c targetCluster) (OrphanReport, 
 		rep.Orphans = append(rep.Orphans, o)
 	}
 
-	released, err := orphanedReleases(cfg, target, project, c.args, read)
+	released, partial, err := orphanedReleases(cfg, target, project, c.args, read)
 	if err != nil {
 		return rep, err
+	}
+	if partial != "" {
+		rep.Partial = strings.TrimPrefix(rep.Partial+"; "+partial, "; ")
 	}
 	rep.Orphans = append(rep.Orphans, released...)
 	sort.SliceStable(rep.Orphans, func(i, j int) bool { return rep.Orphans[i].Deploy < rep.Orphans[j].Deploy })
@@ -146,60 +149,97 @@ func recordNamespaces(cfg *config.Config, target string) []string {
 	return out
 }
 
-// orphanedReleases finds this project's helm releases that no helm deploy on the target makes, in the namespaces its helm deploys use.
-func orphanedReleases(cfg *config.Config, target, project string, cluster []string, read func(args ...string) (string, bool, error)) ([]Orphan, error) {
+// sameCluster reports whether two targets resolve to one cluster as far as config can tell: the same kube context and kubeconfig.
+func sameCluster(cfg *config.Config, a, b string) bool {
+	if a == b {
+		return true
+	}
+	ra, errA := Resolve(cfg, a)
+	rb, errB := Resolve(cfg, b)
+	return errA == nil && errB == nil && ra.KubeContext == rb.KubeContext && ra.Kubeconfig == rb.Kubeconfig
+}
+
+// helmRelease is a release a helm deploy in config makes.
+type helmRelease struct{ id, name, namespace string }
+
+// orphanedReleases finds this project's helm releases that no helm deploy on the target's cluster makes, in the namespaces its helm deploys use.
+// partial names the namespaces it wasn't allowed to look in.
+func orphanedReleases(cfg *config.Config, target, project string, cluster []string, read func(args ...string) (string, bool, error)) (found []Orphan, partial string, err error) {
 	// With no project name the releases carry none either, and whose they are can't be told.
 	if project == "" || helmElsewhere(cluster) != "" {
-		return nil, nil
+		return nil, "", nil
 	}
 	kind, err := helmStore()
 	if err != nil {
-		return nil, nil
+		return nil, "", nil
 	}
-	// made maps a deploy's id to the namespace its release goes in.
-	made := map[string]string{}
-	var namespaces []string
-	for _, name := range cfg.DeploysForTarget(target) {
+	// A release carries no target, so a deploy on another target of the same cluster accounts for its release too.
+	var made []helmRelease
+	scopes := map[string]bool{}
+	for _, name := range cfg.DeployNames() {
 		d := cfg.Deploys[name]
-		if d.Kind() != config.DeployHelm {
+		if d.Kind() != config.DeployHelm || !sameCluster(cfg, target, d.Target) {
 			continue
 		}
-		ns := helmNamespace(d)
-		made[shortHash(name, 16)] = ns
-		if ns != "" {
-			namespaces = append(namespaces, ns)
+		release := d.ReleaseName
+		if release == "" {
+			release = name
 		}
+		made = append(made, helmRelease{id: shortHash(name, 16), name: release, namespace: helmNamespace(d)})
+		if d.Target == target {
+			scopes[helmNamespace(d)] = true
+		}
+	}
+	accounted := func(labels map[string]string, ns string) bool {
+		for _, m := range made {
+			// A deploy with no namespace goes where the kube context points, which could be this one.
+			if m.id == labels["kest/deploy-id"] && m.name == labels["name"] && (m.namespace == ns || m.namespace == "" || ns == "") {
+				return true
+			}
+		}
+		return false
+	}
+
+	namespaces := make([]string, 0, len(scopes))
+	for ns := range scopes {
+		namespaces = append(namespaces, ns)
 	}
 	sort.Strings(namespaces)
-
-	var out []Orphan
-	for i, ns := range namespaces {
-		if i > 0 && ns == namespaces[i-1] {
-			continue
+	var denied []string
+	for _, ns := range namespaces {
+		args := []string{"get", kind, "-l", "owner=helm", "-o", `jsonpath={range .items[*]}{.metadata.labels}{"\n"}{end}`}
+		where := "the kube context's namespace"
+		// No namespace asks kubectl for the kube context's, which is where helm put the release.
+		if ns != "" {
+			args, where = append(args, "--namespace", ns), "namespace "+ns
 		}
-		stdout, forbidden, err := read("get", kind, "-l", "owner=helm", "--namespace", ns, "-o", `jsonpath={range .items[*]}{.metadata.labels}{"\n"}{end}`)
+		stdout, forbidden, err := read(args...)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		if forbidden {
+			denied = append(denied, where)
 			continue
 		}
 		for _, labels := range newestRevisions(stdout) {
-			id := labels["kest/deploy-id"]
-			if labels["status"] != "deployed" || id == "" || labels["kest/project"] != shortHash(project, 16) {
+			// An uninstall kept for its history is finished. A failed or interrupted upgrade can still have workloads running.
+			if labels["kest/deploy-id"] == "" || labels["kest/project"] != shortHash(project, 16) || strings.HasPrefix(labels["status"], "uninstall") {
 				continue
 			}
-			if at, ok := made[id]; ok && at == ns {
+			if accounted(labels, ns) {
 				continue
 			}
 			at := ""
 			if unix, err := strconv.ParseInt(labels["kest/at"], 10, 64); err == nil {
 				at = time.Unix(unix, 0).UTC().Format(time.RFC3339)
 			}
-			out = append(out, Orphan{Deploy: labels["kest/deploy"], Namespace: ns, Release: labels["name"], Details: []string{fmt.Sprintf("orphaned: no deploy in .kestconfig makes helm release %s in namespace %s on this target; last deployed %s", labels["name"], ns, lastDeployed(at, labels["kest/commit"], labels["kest/by"]))}})
+			found = append(found, Orphan{Deploy: labels["kest/deploy"], Namespace: ns, Release: labels["name"], Details: []string{fmt.Sprintf("orphaned: no deploy in .kestconfig makes helm release %s in %s on this target; release status %s, last deployed %s", labels["name"], where, labels["status"], lastDeployed(at, labels["kest/commit"], labels["kest/by"]))}})
 		}
 	}
-	return out, nil
+	if len(denied) > 0 {
+		partial = "helm releases couldn't be listed in " + strings.Join(denied, ", ")
+	}
+	return found, partial, nil
 }
 
 // newestRevisions picks each release's highest revision from one JSON label map per line.
@@ -261,8 +301,12 @@ func droppedObjects(cfg *config.Config, name string, d config.Deploy, res Resolu
 	}
 	var out []string
 	for _, item := range items {
-		if item.Action == PruneDelete || item.Action == PruneProtected {
+		switch item.Action {
+		case PruneDelete, PruneProtected:
 			out = append(out, item.Object.ref())
+		case PruneFailed:
+			// An object that couldn't be read may still be there: the check is incomplete, not clean.
+			return nil, fmt.Errorf("%s: %s", item.Object.ref(), item.Why)
 		}
 	}
 	return out, nil

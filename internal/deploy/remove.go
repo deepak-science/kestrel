@@ -107,7 +107,11 @@ func planRemove(cfg *config.Config, name, target string, protected []string, c t
 // Print says what Run would do.
 func (rm *Removal) Print(out io.Writer) {
 	if rm.Orphan.Release != "" {
-		_, _ = fmt.Fprintf(out, "helm release %s in namespace %s would be uninstalled\n", rm.Orphan.Release, rm.Orphan.Namespace)
+		where := "the kube context's namespace"
+		if rm.Orphan.Namespace != "" {
+			where = "namespace " + rm.Orphan.Namespace
+		}
+		_, _ = fmt.Fprintf(out, "helm release %s in %s would be uninstalled\n", rm.Orphan.Release, where)
 		return
 	}
 	printPrune(out, rm.Items, true)
@@ -132,6 +136,10 @@ func (rm *Removal) left() int {
 func (rm *Removal) Run(out io.Writer) error {
 	o := rm.Orphan
 	if o.Release != "" {
+		// No namespace is the kube context's, which helm also defaults to.
+		if o.Namespace == "" {
+			return rm.helm("uninstall", o.Release)
+		}
 		return rm.helm("uninstall", o.Release, "--namespace", o.Namespace)
 	}
 	rm.p.delete(rm.Items)

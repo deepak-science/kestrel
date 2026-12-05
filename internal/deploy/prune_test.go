@@ -471,6 +471,42 @@ func TestPrune_OvertakenDeployPrunesNothing(t *testing.T) {
 	}
 }
 
+// The same holds when this run's list came from a retired record and there was none yet at the new placement.
+func TestPrune_OvertakenAfterAMovePrunesNothing(t *testing.T) {
+	cfg, f := recordFixture(t)
+	f.live = map[string]string{}
+	d := cfg.Deploys["two"]
+	d.Prune, d.RecordNamespace = true, "records"
+	cfg.Deploys["two"] = d
+	old, kept := ref("v1", "ConfigMap", "one", "old"), ref("v1", "ConfigMap", "one", "a")
+	stored, _ := encodeInventory([]ObjectRef{old, kept})
+	f.put("one", Record{Project: cfg.Project, Deploy: "two", Result: ResultOK})
+	f.maps["one/kest-record-two"].Data[inventoryKey] = stored
+	f.live["ConfigMap/one/old"] = liveJSON(old.UID)
+
+	var out bytes.Buffer
+	slow, err := startManifest(cfg, f, "two", &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fast, _ := startManifest(cfg, f, "two", &out)
+	if err := fast.Finish(true, []ObjectRef{old, kept}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := slow.Prune(cfg, d, []ObjectRef{kept}, 0); err == nil || !strings.Contains(err.Error(), "a record appeared in namespace records") {
+		t.Errorf("err = %v", err)
+	}
+	if len(f.deleted) != 0 {
+		t.Errorf("deleted = %v", f.deleted)
+	}
+
+	// With no one else about, the run makes the record its own and prunes.
+	delete(f.maps, "records/kest-record-two")
+	if _, err := slow.Prune(cfg, d, []ObjectRef{kept}, 0); err != nil || strings.Join(f.deleted, " ") != "ConfigMap/one/old" {
+		t.Errorf("alone: err = %v, deleted = %v", err, f.deleted)
+	}
+}
+
 // What the apply added is recorded even when the prune after it fails.
 func TestClose_AFailedPruneStillRecordsWhatWasApplied(t *testing.T) {
 	dep, svc, added := ref("apps/v1", "Deployment", "web", "web"), ref("v1", "Service", "web", "web"), ref("v1", "ConfigMap", "web", "added")
