@@ -130,6 +130,22 @@ func TestVersions(t *testing.T) {
 	}
 }
 
+func TestVersionsLocalChartSpelledTwoWays(t *testing.T) {
+	cfg := versionsConfig(t, map[string]string{"charts/app/Chart.yaml": "version: 0.3.1\n"}, nil)
+	cfg.Deploys = map[string]config.Deploy{
+		"a": {Chart: "./charts/app/", Target: "dev"},
+		"b": {Chart: filepath.Join(cfg.ProjectDir(), "charts", "app"), Target: "prod"},
+	}
+	report, err := Versions(cfg, cfg.DeployNames())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []VersionEntry{{Kind: "chart", Name: "charts/app", Versions: []VersionUse{{"0.3.1", []string{"a", "b"}}}}}
+	if !reflect.DeepEqual(report.Entries, want) {
+		t.Errorf("entries = %+v, want %+v", report.Entries, want)
+	}
+}
+
 func TestVersionsErrors(t *testing.T) {
 	cfg := versionsConfig(t, map[string]string{
 		"k8s/bad/broken.yaml":        "kind: [unclosed",

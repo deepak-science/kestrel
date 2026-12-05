@@ -80,7 +80,7 @@ func Versions(cfg *config.Config, names []string) (VersionReport, error) {
 				report.Unpinned = append(report.Unpinned, name)
 				continue
 			}
-			add("chart", chartRef(d), version, name)
+			add("chart", chartRef(cfg, d), version, name)
 		case config.DeployManifest:
 			images, err := manifestImages(cfg.ProjectPath(d.Manifests))
 			if err != nil {
@@ -133,15 +133,19 @@ func localChart(d config.Deploy) bool {
 	return d.Chart != "" && d.Repo == "" && !strings.Contains(d.Chart, "://")
 }
 
-// chartRef names a chart so the same chart on two deploys compares as one: repo URL and name, an OCI ref, or a local path.
-func chartRef(d config.Deploy) string {
+// chartRef names a chart so the same chart on two deploys compares as one: repo URL and name, an OCI ref, or a local path relative to the project.
+func chartRef(cfg *config.Config, d config.Deploy) string {
 	if d.Repo != "" {
 		return strings.TrimSuffix(d.Repo, "/") + "/" + d.Chart
 	}
-	if localChart(d) {
-		return filepath.ToSlash(filepath.Clean(d.Chart))
+	if !localChart(d) {
+		return d.Chart
 	}
-	return d.Chart
+	// An absolute path and a relative one to the same chart are one chart.
+	if rel, err := filepath.Rel(cfg.ProjectDir(), cfg.ProjectPath(d.Chart)); err == nil {
+		return filepath.ToSlash(rel)
+	}
+	return filepath.ToSlash(filepath.Clean(d.Chart))
 }
 
 func localChartVersion(dir string) (string, error) {

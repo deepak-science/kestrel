@@ -78,13 +78,17 @@ Deploys never fail it.`,
 			}
 			doc.Roots = &report
 		}
-		// No deploys configured is an empty half, not an error, unless deploys were asked for.
-		if wantDeploys && (len(cfg.Deploys) > 0 || !wantRoots) {
-			sel, err := deploy.Select(cfg, deploy.Selection{Target: versionsTarget})
-			if err != nil {
-				return err
+		if wantDeploys {
+			// With nothing asked of deploys, a project that configures none gets an empty half, not an error.
+			var names []string
+			if len(cfg.Deploys) > 0 || versionsOnly == "deploys" || versionsTarget != "" {
+				sel, err := deploy.Select(cfg, deploy.Selection{Target: versionsTarget})
+				if err != nil {
+					return err
+				}
+				names = sel.Names
 			}
-			report, err := deploy.Versions(cfg, sel.Names)
+			report, err := deploy.Versions(cfg, names)
 			if err != nil {
 				return err
 			}
@@ -107,7 +111,7 @@ Deploys never fail it.`,
 			if doc.Roots != nil {
 				printRootVersions(*doc.Roots)
 			}
-			if doc.Deploys != nil {
+			if doc.Deploys != nil && doc.Deploys.Deploys > 0 {
 				if doc.Roots != nil {
 					fmt.Println()
 				}

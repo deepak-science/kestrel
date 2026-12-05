@@ -25,6 +25,19 @@ func TestUnmatchedRootKeys(t *testing.T) {
 	}
 }
 
+func TestUndeclaredDeployDirsValuesWithoutChart(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "values", "dev.yaml"))
+	c := &config.Config{
+		Sources: config.Sources{Project: filepath.Join(root, ".kestconfig")},
+		Targets: map[string]config.TargetConfig{"dev": {Cluster: "my-cluster"}},
+		Deploys: map[string]config.Deploy{"grafana": {Chart: "grafana", Repo: "https://charts.example", Target: "dev", Values: []string{"values/dev.yaml"}}},
+	}
+	if got := undeclaredDeployDirs(c, root); len(got) != 0 {
+		t.Errorf("values dir with no local chart: got %v", got)
+	}
+}
+
 func TestUndeclaredDeployDirs(t *testing.T) {
 	root := t.TempDir()
 	for _, f := range []string{"k8s/gitea/deploy.yaml", "k8s/10-wiki/deploy.yaml", "k8s/template/deploy.yaml", "k8s/single/pod.yaml", "k8s/new/deploy.yaml", "charts/app/Chart.yaml"} {
@@ -46,6 +59,13 @@ func TestUndeclaredDeployDirs(t *testing.T) {
 	c.Coverage.IgnoreDirs = []string{"k8s/template/", "charts"}
 	if got, want := undeclaredDeployDirs(c, root), []string{"k8s/new"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("with ignore_dirs: undeclaredDeployDirs = %v, want %v", got, want)
+	}
+
+	for _, all := range []string{".", root} {
+		c.Coverage.IgnoreDirs = []string{all}
+		if got := undeclaredDeployDirs(c, root); len(got) != 0 {
+			t.Errorf("ignore_dirs [%q]: got %v", all, got)
+		}
 	}
 
 	c.Deploys["app"] = config.Deploy{Chart: "charts/app", Target: "dev"}

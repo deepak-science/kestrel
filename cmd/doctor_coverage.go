@@ -49,6 +49,10 @@ func undeclaredDeployDirs(c *config.Config, projectRoot string) []string {
 		if dir == "" {
 			dir = d.Chart
 		}
+		// A values file with no chart beside it proposes a deploy with no directory to report.
+		if dir == "" {
+			continue
+		}
 		dir = filepath.ToSlash(filepath.Clean(dir))
 		switch {
 		case slices.Contains(undeclared, dir):
@@ -63,7 +67,7 @@ func undeclaredDeployDirs(c *config.Config, projectRoot string) []string {
 	return undeclared
 }
 
-// within reports whether path is dir or sits under it. Both are slash-separated.
+// within reports whether path is dir or sits under it. Both are slash-separated and relative; "." is above everything.
 func within(dir, path string) bool {
-	return path == dir || strings.HasPrefix(path, dir+"/")
+	return dir == "." || path == dir || strings.HasPrefix(path, dir+"/")
 }
