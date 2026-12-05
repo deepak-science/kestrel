@@ -50,11 +50,28 @@ type PruneItem struct {
 	Why string
 	// self is that the deploy's own manifests still hold it, by the loose match claims use: listed under another API group, say. It is left alone and not mentioned.
 	self bool
+	// crdGroup and crdKind are what a CustomResourceDefinition defines.
+	crdGroup, crdKind string
+	// blocks is that this object, being left, is why a Namespace or CustomResourceDefinition holding it wasn't deleted.
+	blocks bool
 }
 
 // held reports whether the object stays in the inventory, to be looked at again by the next deploy.
+// One that blocks its container's deletion stays as well: forgotten, it couldn't block the next deploy's.
 func (i PruneItem) held() bool {
-	return i.Action == PruneProtected || i.Action == PruneFailed
+	return i.Action == PruneProtected || i.Action == PruneFailed || i.blocks
+}
+
+// contains reports whether deleting this object would delete o: a Namespace and what is in it, a CustomResourceDefinition and the objects of its kind.
+func (i PruneItem) contains(o ObjectRef) bool {
+	switch i.Object.Kind {
+	case "Namespace":
+		return o.Namespace == i.Object.Name
+	case "CustomResourceDefinition":
+		group, _, _ := strings.Cut(o.id(), "|")
+		return i.crdKind != "" && o.Kind == i.crdKind && group == i.crdGroup
+	}
+	return false
 }
 
 // Deletions counts the objects a plan deletes.
@@ -146,6 +163,8 @@ type liveObject struct {
 		DeletionTimestamp string            `json:"deletionTimestamp"`
 		Annotations       map[string]string `json:"annotations"`
 	} `json:"metadata"`
+	// Spec is read only for a CustomResourceDefinition; any other kind's can have any shape.
+	Spec json.RawMessage `json:"spec"`
 }
 
 // pruner reads and deletes pruning candidates on one cluster.
@@ -187,35 +206,50 @@ func (p pruner) plan(candidates []ObjectRef) []PruneItem {
 		}
 		return 0
 	})
-	p.guardNamespaces(out)
+	p.guardContainers(out)
 	return out
 }
 
-// guardNamespaces holds back a Namespace whose deletion would take along something the plan leaves: deleting a namespace deletes everything in it.
-func (p pruner) guardNamespaces(items []PruneItem) {
+// guardContainers holds back a Namespace or CustomResourceDefinition whose deletion would take along something that is staying: deleting one deletes everything in it, or every object of its kind.
+// Whatever in the plan blocks one is marked, so it stays in the inventory and blocks the next deploy's plan too.
+func (p pruner) guardContainers(items []PruneItem) {
 	for i, item := range items {
-		if item.Object.Kind != "Namespace" || item.Action != PruneDelete {
+		kind := item.Object.Kind
+		if item.Action != PruneDelete || (kind != "Namespace" && kind != "CustomResourceDefinition") {
 			continue
 		}
-		ns := item.Object.Name
 		why := ""
+		for j, other := range items {
+			if j != i && item.contains(other.Object) && other.Action != PruneDelete && other.Action != PruneGone {
+				items[j].blocks = true
+				why = cmp.Or(why, other.Object.ref()+" is being left")
+			}
+		}
 		for _, c := range p.claims {
-			if c.namespace == ns {
+			switch {
+			case why != "":
+			case kind == "Namespace" && c.namespace == item.Object.Name:
 				why = fmt.Sprintf("deploy %q applies objects in it", c.deploy)
-				break
+			// Where an object with no namespace in its files lands depends on the kube context, and could be here.
+			case kind == "Namespace" && c.namespace == "" && !clusterScoped[c.kind]:
+				why = fmt.Sprintf("deploy %q applies %s %s, whose namespace its files don't settle", c.deploy, c.kind, c.name)
+			// A claim carries no API group, so any object of the kind counts.
+			case kind == "CustomResourceDefinition" && c.kind == item.crdKind:
+				why = fmt.Sprintf("deploy %q applies %s %s", c.deploy, c.kind, c.name)
 			}
 		}
-		for _, other := range items {
-			if other.Object.Namespace == ns && other.Action != PruneDelete && other.Action != PruneGone {
-				why = other.Object.ref() + " is being left"
-				break
-			}
-		}
-		if ns == p.recordNamespace {
+		switch {
+		case kind == "CustomResourceDefinition" && item.crdKind == "":
+			why = "the kind it defines couldn't be read"
+		case kind == "Namespace" && item.Object.Name == p.recordNamespace:
 			why = "it holds this deploy's record; move the record with record_namespace: first"
 		}
 		if why != "" {
-			items[i].Action, items[i].Why = PruneProtected, "deleting it would delete what is in it, and "+why
+			what := "what is in it"
+			if kind == "CustomResourceDefinition" {
+				what = "every object of its kind"
+			}
+			items[i].Action, items[i].Why = PruneProtected, "deleting it would delete "+what+", and "+why
 		}
 	}
 }
@@ -244,6 +278,17 @@ func (p pruner) judge(o ObjectRef) PruneItem {
 	if err := json.Unmarshal([]byte(stdout), &live); err != nil {
 		item.Action, item.Why = PruneFailed, "can't read it: "+err.Error()
 		return item
+	}
+	if o.Kind == "CustomResourceDefinition" {
+		var spec struct {
+			Group string `json:"group"`
+			Names struct {
+				Kind string `json:"kind"`
+			} `json:"names"`
+		}
+		if json.Unmarshal(live.Spec, &spec) == nil {
+			item.crdGroup, item.crdKind = spec.Group, spec.Names.Kind
+		}
 	}
 	keep := func(annotation string) bool { return live.Metadata.Annotations[annotation] == "keep" }
 	switch {
@@ -319,14 +364,13 @@ func (p pruner) delete(items []PruneItem) {
 			continue
 		}
 		o := item.Object
-		// Namespaces come last, so what happened to the objects inside is known: one that couldn't be deleted, or turned out to be someone else's, keeps its namespace.
-		if o.Kind == "Namespace" {
-			if left := slices.IndexFunc(items, func(other PruneItem) bool {
-				return other.Object.Namespace == o.Name && (other.Action == PruneFailed || other.Action == PruneForeign)
-			}); left >= 0 {
-				items[i].Action, items[i].Why = PruneFailed, "not deleted, since "+items[left].Object.ref()+" is still in it"
-				continue
-			}
+		// Cluster-scoped objects come last, so what happened to the objects a Namespace or CustomResourceDefinition holds is known: one that couldn't be deleted, or turned out to be someone else's, keeps its container.
+		if left := slices.IndexFunc(items, func(other PruneItem) bool {
+			return item.contains(other.Object) && (other.Action == PruneFailed || other.Action == PruneForeign)
+		}); left >= 0 {
+			items[left].blocks = true
+			items[i].Action, items[i].Why = PruneFailed, "not deleted, since "+items[left].Object.ref()+" is still there"
+			continue
 		}
 		group, _, _ := strings.Cut(o.id(), "|")
 		res, ok := resources[group+"|"+o.Kind]

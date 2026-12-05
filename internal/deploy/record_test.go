@@ -197,11 +197,12 @@ persistentvolumeclaims              pvc          v1                             
 secrets                                          v1                                true         Secret
 services                            svc          v1                                true         Service
 deployments                         deploy       apps/v1                           true         Deployment
+customresourcedefinitions           crd,crds     apiextensions.k8s.io/v1           false        CustomResourceDefinition
 `
 
 // liveKeyOfPath turns an API path into the key the fake holds the object under.
 func liveKeyOfPath(path string) string {
-	kinds := map[string]string{"configmaps": "ConfigMap", "namespaces": "Namespace", "persistentvolumeclaims": "PersistentVolumeClaim", "secrets": "Secret", "services": "Service", "deployments": "Deployment.apps"}
+	kinds := map[string]string{"configmaps": "ConfigMap", "namespaces": "Namespace", "persistentvolumeclaims": "PersistentVolumeClaim", "secrets": "Secret", "services": "Service", "deployments": "Deployment.apps", "customresourcedefinitions": "CustomResourceDefinition.apiextensions.k8s.io"}
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
 	// /api/v1/… or /apis/<group>/<version>/…
 	if parts[0] == "apis" {
