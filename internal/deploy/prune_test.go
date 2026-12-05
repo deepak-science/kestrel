@@ -185,6 +185,59 @@ func TestPrune_ProtectedKindOptedIn(t *testing.T) {
 	}
 }
 
+// Deleting a namespace deletes what is in it, so one that holds something pruning leaves is left too.
+func TestPrune_NamespaceHoldingSomethingIsLeft(t *testing.T) {
+	dep := ref("apps/v1", "Deployment", "web", "web")
+	// Holds a claim the deploy hasn't opted in, the deploy's own record, another deploy's objects, and nothing at all.
+	withClaim, withRecord, withOthers, empty := ref("v1", "Namespace", "", "data"), ref("v1", "Namespace", "", "web"), ref("v1", "Namespace", "", "one"), ref("v1", "Namespace", "", "empty")
+	claim := ref("v1", "PersistentVolumeClaim", "data", "data")
+	inEmpty := ref("v1", "ConfigMap", "empty", "settings")
+	cfg, f := pruneFixture(t, dep, withClaim, withRecord, withOthers, empty, claim, inEmpty)
+	d := cfg.Deploys["web"]
+	d.PruneProtected = []string{"Namespace"}
+	cfg.Deploys["web"] = d
+	var out bytes.Buffer
+	r, _ := startManifest(cfg, f, "web", &out)
+	keep, err := r.Prune(cfg, d, []ObjectRef{dep}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(f.deleted, " "); got != "ConfigMap/empty/settings Namespace//empty" {
+		t.Errorf("deleted %q", got)
+	}
+	if got := refNames(keep); got != "Deployment/web PersistentVolumeClaim/data Namespace/data Namespace/one Namespace/web" {
+		t.Errorf("inventory to keep = %q", got)
+	}
+	for _, want := range []string{
+		"namespace/data protected: deleting it would delete what is in it, and persistentvolumeclaim/data in data is being left",
+		"namespace/web protected: deleting it would delete what is in it, and it holds this deploy's record",
+		`namespace/one protected: deleting it would delete what is in it, and deploy "two" applies objects in it`,
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, out.String())
+		}
+	}
+}
+
+// An object in a namespace that turns out undeletable keeps the namespace.
+func TestPrune_NamespaceKeptWhenAChildDeleteFails(t *testing.T) {
+	dep, ns, inside := ref("apps/v1", "Deployment", "web", "web"), ref("v1", "Namespace", "", "old"), ref("v1", "ConfigMap", "old", "settings")
+	cfg, f := pruneFixture(t, dep, ns, inside)
+	d := cfg.Deploys["web"]
+	d.PruneProtected = []string{"Namespace"}
+	cfg.Deploys["web"] = d
+	var out bytes.Buffer
+	r, _ := startManifest(cfg, f, "web", &out)
+	f.deny = "configmaps/settings"
+	keep, err := r.Prune(cfg, d, []ObjectRef{dep}, 0)
+	if err == nil || len(f.deleted) != 0 || refNames(keep) != "Deployment/web ConfigMap/settings Namespace/old" {
+		t.Errorf("err = %v, deleted = %v, keep = %q", err, f.deleted, refNames(keep))
+	}
+	if !strings.Contains(out.String(), "namespace/old not pruned: not deleted, since configmap/settings in old is still in it") {
+		t.Errorf("output:\n%s", out.String())
+	}
+}
+
 func TestPrune_DoesNothing(t *testing.T) {
 	dep, svc := ref("apps/v1", "Deployment", "web", "web"), ref("v1", "Service", "web", "web")
 	for _, tc := range []struct {
