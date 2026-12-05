@@ -831,11 +831,11 @@ func TestInventoryOn(t *testing.T) {
 }
 
 func TestPruneOn(t *testing.T) {
-	on, off := true, false
+	on, off, zero := true, false, 0
 	cfg := &Config{
 		Targets: map[string]TargetConfig{"dev": {Cluster: "eks-dev"}, "quiet": {Cluster: "eks-dev", Records: &off}},
 		Deploys: map[string]Deploy{
-			"web":    {Target: "dev", Manifests: "k8s/web", Prune: true, PruneProtected: []string{"Namespace"}},
+			"web":    {Target: "dev", Manifests: "k8s/web", Prune: true, PruneProtected: []string{"PersistentVolume"}},
 			"silent": {Target: "quiet", Manifests: "k8s/web", Prune: true},
 		},
 	}
@@ -849,9 +849,13 @@ func TestPruneOn(t *testing.T) {
 	for want, d := range map[string]Deploy{
 		"manifests: deploys only":                 {Target: "dev", Chart: "grafana", Prune: true},
 		"inventory: false turns it off":           {Target: "dev", Manifests: "k8s/web", Prune: true, Inventory: &off},
-		"prune_protected does nothing without":    {Target: "dev", Manifests: "k8s/web", PruneProtected: []string{"Namespace"}},
+		"prune_protected does nothing without":    {Target: "dev", Manifests: "k8s/web", PruneProtected: []string{"PersistentVolume"}},
 		`"Deployment" is not a protected kind`:    {Target: "dev", Manifests: "k8s/web", Prune: true, PruneProtected: []string{"Deployment"}},
-		`"namespace" is not a protected kind (Na`: {Target: "dev", Manifests: "k8s/web", Prune: true, PruneProtected: []string{"namespace"}},
+		`"persistentvolume" is not a protected k`: {Target: "dev", Manifests: "k8s/web", Prune: true, PruneProtected: []string{"persistentvolume"}},
+		"a Namespace is never pruned":             {Target: "dev", Manifests: "k8s/web", Prune: true, PruneProtected: []string{"Namespace"}},
+		"a CustomResourceDefinition is never pru": {Target: "dev", Manifests: "k8s/web", Prune: true, PruneProtected: []string{"CustomResourceDefinition"}},
+		"prune_limit does nothing without":        {Target: "dev", Manifests: "k8s/web", PruneLimit: &zero},
+		"prune_limit must be at least 1":          {Target: "dev", Manifests: "k8s/web", Prune: true, PruneLimit: &zero},
 	} {
 		if err := d.Validate("web"); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("want %q, got %v", want, err)
@@ -862,8 +866,9 @@ func TestPruneOn(t *testing.T) {
 	}
 
 	// A machine's global config can't turn it on.
-	user := &Config{Deploys: map[string]Deploy{"web": {Target: "dev", Manifests: "k8s/web", Prune: true, PruneProtected: []string{"Namespace"}}}}
-	if d := compose(user, &Config{}).Deploys["web"]; d.Prune || d.PruneProtected != nil {
+	limit := 500
+	user := &Config{Deploys: map[string]Deploy{"web": {Target: "dev", Manifests: "k8s/web", Prune: true, PruneProtected: []string{"PersistentVolume"}, PruneLimit: &limit}}}
+	if d := compose(user, &Config{}).Deploys["web"]; d.Prune || d.PruneProtected != nil || d.PruneLimit != nil {
 		t.Errorf("prune came from global config: %+v", d)
 	}
 }

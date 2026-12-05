@@ -84,7 +84,7 @@ type ExecResult struct {
 	// Applied lists the objects a manifest apply left on the cluster, when Policy.Inventory asked. Nil when they couldn't be read.
 	Applied []ObjectRef
 	// Prune is what a manifest diff found the deploy would prune.
-	Prune []PruneItem
+	Prune Pruning
 }
 
 // Inventory is Applied, or nil for a deploy that ended before it produced a result.
