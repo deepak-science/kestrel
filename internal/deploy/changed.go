@@ -56,6 +56,11 @@ func Select(cfg *config.Config, sel Selection) (Selected, error) {
 	if ref == "true" {
 		ref = ""
 	}
+	return changedSince(cfg, names, ref)
+}
+
+// changedSince narrows names to the deploys with an input, or a config entry, that differs between ref and the working tree. An empty ref is the merge-base with main.
+func changedSince(cfg *config.Config, names []string, ref string) (Selected, error) {
 	ch, err := swoop.ChangedFiles(cfg.ProjectDir(), ref)
 	if err != nil {
 		return Selected{}, fmt.Errorf("detecting changed deploys: %w", err)
@@ -95,6 +100,21 @@ func Select(cfg *config.Config, sel Selection) (Selected, error) {
 // checkSymlinks refuses a --changed selection over deploys with a symlinked input.
 // Changed files are matched by path as written, so a change behind a symlink would be skipped without a word.
 func checkSymlinks(cfg *config.Config, names []string) error {
+	linked := symlinkedInputs(cfg, names)
+	var found []string
+	for _, name := range names {
+		for _, p := range linked[name] {
+			found = append(found, fmt.Sprintf("  %s: %s", name, p))
+		}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	return fmt.Errorf("--changed can't be trusted here: these deploy inputs are symlinks, or sit behind one, and changes behind a symlink aren't seen\n%s\nDON'T USE SYMLINKS for deploy inputs: point the deploy at the real path, or deploy by name", strings.Join(found, "\n"))
+}
+
+// symlinkedInputs maps each deploy to its inputs that are symlinks or sit behind one.
+func symlinkedInputs(cfg *config.Config, names []string) map[string][]string {
 	root := cfg.ProjectDir()
 	realRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
@@ -110,7 +130,7 @@ func checkSymlinks(cfg *config.Config, names []string) error {
 		return err == nil && real != filepath.Join(realRoot, rel)
 	}
 
-	var found []string
+	found := map[string][]string{}
 	for _, name := range names {
 		d := cfg.Deploys[name]
 		inputs := append(slices.Clone(d.Values), cfg.EffectiveDeployScriptsForDeploy(d)...)
@@ -126,14 +146,11 @@ func checkSymlinks(cfg *config.Config, names []string) error {
 		}
 		for _, p := range inputs {
 			if through(p) {
-				found = append(found, fmt.Sprintf("  %s: %s", name, p))
+				found[name] = append(found[name], p)
 			}
 		}
 	}
-	if len(found) == 0 {
-		return nil
-	}
-	return fmt.Errorf("--changed can't be trusted here: these deploy inputs are symlinks, or sit behind one, and changes behind a symlink aren't seen\n%s\nDON'T USE SYMLINKS for deploy inputs: point the deploy at the real path, or deploy by name", strings.Join(found, "\n"))
+	return found
 }
 
 // inheritScripts gives a project config the global deploy scripts when it sets none, as composing does.

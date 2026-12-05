@@ -96,6 +96,7 @@ kest deploy --all --target homelab   # every app on a target
 kest deploy --changed                # apps whose inputs changed since the merge-base with main
 kest deploy --changed=HEAD~1         # ...or since a ref
 kest deploy --list --changed=HEAD~1  # print that selection, deploy nothing
+kest deploy list                     # table of every deploy: kind, target, source, version, dirty
 kest deploy gitea -- --validate=strict  # pass extra args straight to kubectl/helm
 kest deploy gitea --force            # bypass guards (CI-only, clean-worktree, branch)
 ```
@@ -120,6 +121,20 @@ Nothing changed is not an error: kest says so and exits 0. A `deploys:` entry re
 `--list` prints the selection, one name per line, and deploys nothing. It works with `--target` and `--changed`, or alone for every deploy. `--list --json` prints a JSON array.
 
 A `--changed` batch deploys in name order and stops at the first failure, like `--all`.
+
+### Listing deploys
+
+`kest deploy list` prints what `.kestconfig` defines, from config and git alone:
+
+```
+NAME     KIND      TARGET  NAMESPACE  SOURCE              VERSION  DIRTY
+gitea    manifest  dev     -          k8s-manifests/gitea -        *
+grafana  helm      prod    monitoring grafana/grafana     8.0.0
+
+2 deploy(s)
+```
+
+`DIRTY` marks a deploy with uncommitted changes to one of its [inputs](#deploying-what-changed), staged or not, untracked files included. A `?` there means an input is a symlink, so kest can't tell. `--target` and `--changed[=<ref>]` narrow the table. It says nothing about the cluster; `kest drift` does that. For bare names in a script, use `kest deploy --list`.
 
 `--diff` is the plan analog: `helm upgrade --dry-run` for charts, `kubectl diff`
 for manifests (a present diff exits non-zero — kest treats that as "there's a

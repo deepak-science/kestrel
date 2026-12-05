@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"text/tabwriter"
+	"time"
 
 	"github.com/deepak-science/kestrel/internal/config"
 	"github.com/deepak-science/kestrel/internal/deploy"
@@ -28,8 +29,10 @@ const (
 
 // Item is one checked root or deploy.
 type Item struct {
-	Kind    string   `json:"kind"` // "root" or "deploy"
-	Name    string   `json:"name"`
+	Kind string `json:"kind"` // "root" or "deploy"
+	Name string `json:"name"`
+	// Target is a deploy's target, or the one a root is bound to under roots:.
+	Target  string   `json:"target,omitempty"`
 	Status  string   `json:"status"`
 	Summary string   `json:"summary,omitempty"`
 	Details []string `json:"details,omitempty"`
@@ -94,7 +97,7 @@ func (s Sweep) Run(roots []swoop.Root, deploys []string) []Item {
 			defer func() { <-sem; wg.Done() }()
 			var it Item
 			if err, ok := failedInit[i]; ok {
-				it = Item{Kind: "root", Name: j.root.Path, Status: Error, Error: err.Error()}
+				it = Item{Kind: "root", Name: j.root.Path, Target: s.Cfg.RootTarget(j.root.Path), Status: Error, Error: err.Error()}
 			} else if j.root != nil {
 				it, plans[i] = s.checkRoot(*j.root)
 			} else {
@@ -126,8 +129,9 @@ func (s Sweep) rootResolution(root swoop.Root) swoop.Resolution {
 
 // checkRoot returns the plan result too, for recording when it completed.
 func (s Sweep) checkRoot(root swoop.Root) (Item, *swoop.DriftResult) {
-	it := Item{Kind: "root", Name: root.Path}
-	res, err := swoop.DriftPlan(s.Cfg, root, s.rootResolution(root), s.swoopPolicy())
+	resolution := s.rootResolution(root)
+	it := Item{Kind: "root", Name: root.Path, Target: resolution.Target}
+	res, err := swoop.DriftPlan(s.Cfg, root, resolution, s.swoopPolicy())
 	switch {
 	case err != nil:
 		it.Status, it.Error = Error, err.Error()
@@ -150,6 +154,7 @@ func (s Sweep) checkDeploy(name string) Item {
 		it.Status, it.Error = Error, "not found in .kestconfig"
 		return it
 	}
+	it.Target = d.Target
 	res, err := deploy.Resolve(s.Cfg, d.Target)
 	if err != nil {
 		it.Status, it.Error = Error, err.Error()
@@ -224,11 +229,26 @@ func PrintTable(w io.Writer, items []Item) {
 	_, _ = fmt.Fprintln(w)
 }
 
-// PrintJSON writes the items as a JSON array.
-func PrintJSON(w io.Writer, items []Item) error {
+// SchemaVersion is the version of the --json document. It moves when a field is renamed, removed or changes meaning; added fields don't move it.
+const SchemaVersion = 1
+
+// Document is the --json output of a sweep.
+type Document struct {
+	Schema      int       `json:"schema"`
+	GeneratedAt time.Time `json:"generated_at"`
+	// Commit is the HEAD the sweep compared against; empty outside a git repo.
+	Commit string `json:"commit,omitempty"`
+	Items  []Item `json:"items"`
+}
+
+// PrintJSON writes the sweep as a Document.
+func PrintJSON(w io.Writer, doc Document) error {
+	if doc.Items == nil {
+		doc.Items = []Item{}
+	}
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
-	return enc.Encode(items)
+	return enc.Encode(doc)
 }
 
 // Filter narrows a sweep: Only is "", "terraform" or "deploys"; Dir limits roots to a top-level dir; Target limits deploys to a target.
@@ -358,7 +378,7 @@ func excludeRoots(cfg *config.Config, roots []swoop.Root, f Filter) ([]swoop.Roo
 	var skipped []Item
 	for _, r := range roots {
 		if i := slices.IndexFunc(exs, func(ex exclusion) bool { return ex.active && under(r, ex) }); i >= 0 {
-			skipped = append(skipped, Item{Kind: "root", Name: r.Path, Status: Skipped, Summary: exs[i].reason})
+			skipped = append(skipped, Item{Kind: "root", Name: r.Path, Target: cfg.RootTarget(r.Path), Status: Skipped, Summary: exs[i].reason})
 		} else {
 			kept = append(kept, r)
 		}
@@ -391,7 +411,7 @@ func excludeDeploys(cfg *config.Config, deploys []string, f Filter) ([]string, [
 	var skipped []Item
 	for _, d := range deploys {
 		if i := slices.IndexFunc(exs, func(ex exclusion) bool { return ex.active && ex.subject == d }); i >= 0 {
-			skipped = append(skipped, Item{Kind: "deploy", Name: d, Status: Skipped, Summary: exs[i].reason})
+			skipped = append(skipped, Item{Kind: "deploy", Name: d, Target: cfg.Deploys[d].Target, Status: Skipped, Summary: exs[i].reason})
 		} else {
 			kept = append(kept, d)
 		}
@@ -399,10 +419,11 @@ func excludeDeploys(cfg *config.Config, deploys []string, f Filter) ([]string, [
 	return kept, skipped, nil
 }
 
-// Report prints items as a table (or JSON) to stdout and returns the exit contract from Result.
-func Report(items []Item, asJSON bool) error {
+// Report prints items as a table (or JSON) to stdout and returns the exit contract from Result. dir is where the sweep ran, for the commit.
+func Report(dir string, items []Item, asJSON bool) error {
 	if asJSON {
-		if err := PrintJSON(os.Stdout, items); err != nil {
+		doc := Document{Schema: SchemaVersion, GeneratedAt: time.Now().UTC().Truncate(time.Second), Commit: swoop.GitHead(dir), Items: items}
+		if err := PrintJSON(os.Stdout, doc); err != nil {
 			return err
 		}
 	} else {

@@ -68,7 +68,8 @@ func runDrift() error {
 		Init:        driftInit,
 		Parallel:    driftParallel,
 	}.Run(sel.Roots, sel.Deploys)
-	return drift.Report(append(items, sel.Skipped...), driftJSON)
+	// The project dir, not baseDir: a deploys-only sweep doesn't need iac_dir to exist.
+	return drift.Report(cfg.ProjectDir(), append(items, sel.Skipped...), driftJSON)
 }
 
 // driftLogins refreshes each SSO profile once, before parallel checks could each prompt.
@@ -104,6 +105,6 @@ func init() {
 	driftCmd.Flags().StringArrayVar(&driftFilter.ExcludeDeploys, "exclude-deploy", nil, "skip this deploy, on top of drift.exclude_deploys (repeatable)")
 	driftCmd.Flags().BoolVar(&driftInit, "init", false, "run terraform init on each root first, one at a time")
 	driftCmd.Flags().IntVar(&driftParallel, "parallel", 4, "checks to run at once")
-	driftCmd.Flags().BoolVar(&driftJSON, "json", false, "print results as JSON instead of a table")
+	driftCmd.Flags().BoolVar(&driftJSON, "json", false, "print results as a JSON document (schema version, time, commit, items) instead of a table")
 	rootCmd.AddCommand(driftCmd)
 }

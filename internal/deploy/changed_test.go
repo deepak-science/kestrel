@@ -342,3 +342,96 @@ func TestCheckBatchFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestRows(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("needs git")
+	}
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	write := func(path string) {
+		t.Helper()
+		full := filepath.Join(dir, path)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("a: 1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	config.SetGlobalConfigPath(filepath.Join(t.TempDir(), "none.yaml"))
+	t.Cleanup(func() { config.SetGlobalConfigPath("") })
+	const committed = `deploys:
+  web: {manifests: k8s/web, target: dev}
+  db: {manifests: k8s/db, target: dev}
+  cache: {manifests: k8s/cache, target: dev, namespace: cache}
+  grafana: {chart: grafana, repo: https://charts.example.com, version: "7.3.0", target: prod}
+  loki: {chart: loki, repo: https://charts.example.com, version: "6.0.0", target: prod}
+  api: {manifests: k8s/api, target: dev}
+  linked: {manifests: k8s/linked, target: dev}
+`
+	writeConfig := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, ".kestconfig"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeConfig(committed)
+	write("k8s/web/10-deployment.yaml")
+	write("k8s/db/10-statefulset.yaml")
+	write("k8s/api/10-deployment.yaml")
+	write("shared/10-deployment.yaml")
+	if err := os.Symlink("../shared", filepath.Join(dir, "k8s/linked")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	git("init", "-q", "-b", "main")
+	git("add", ".")
+	git("commit", "-q", "-m", "one")
+	// Untracked, in a directory git would otherwise report as one entry; and a rename, dirty on both sides.
+	write("k8s/cache/10-deployment.yaml")
+	git("mv", "k8s/db/10-statefulset.yaml", "k8s/moved.yaml")
+	// Staged, then put back in the working tree only: still uncommitted.
+	if err := os.WriteFile(filepath.Join(dir, "k8s/api/10-deployment.yaml"), []byte("a: 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "k8s/api/10-deployment.yaml")
+	write("k8s/api/10-deployment.yaml")
+	// An uncommitted version bump exists only in .kestconfig, and dirties that deploy alone.
+	edited := strings.Replace(committed, `"7.3.0"`, `"8.0.0"`, 1)
+	writeConfig(edited)
+
+	cfg, err := config.Parse([]byte(edited))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Sources.Project = filepath.Join(dir, ".kestconfig")
+	rows := Rows(cfg, cfg.DeployNames())
+	var b bytes.Buffer
+	PrintRows(&b, rows)
+	got := b.String()
+	for _, want := range []string{
+		"NAME     KIND      TARGET  NAMESPACE  SOURCE      VERSION  DIRTY",
+		"api      manifest  dev     -          k8s/api     -        *",
+		"cache    manifest  dev     cache      k8s/cache   -        *",
+		"db       manifest  dev     -          k8s/db      -        *",
+		"grafana  helm      prod    -          grafana     8.0.0    *",
+		// A change behind the symlink can't be seen, so this isn't reported clean.
+		"linked   manifest  dev     -          k8s/linked  -        ?",
+		"loki     helm      prod    -          loki        6.0.0    \n",
+		"web      manifest  dev     -          k8s/web     -        \n",
+		"7 deploy(s)",
+		"DON'T USE SYMLINKS",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("table missing %q:\n%s", want, got)
+		}
+	}
+}

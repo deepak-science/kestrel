@@ -2,6 +2,7 @@ package drift
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/adrg/xdg"
 	"github.com/deepak-science/kestrel/internal/config"
@@ -155,9 +157,16 @@ func TestSweep_Init(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bad.AbsPath, "fake-init-fails"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	items := Sweep{Cfg: &config.Config{}, BaseDir: t.TempDir(), Init: true, Progress: &bytes.Buffer{}}.Run([]swoop.Root{ok, bad}, nil)
-	if items[0].Status != Clean {
-		t.Errorf("initialized root = %+v, want clean", items[0])
+	cfg := &config.Config{
+		Targets: map[string]config.TargetConfig{"dev": {}},
+		Roots:   map[string]config.RootConfig{"dev/dns": {Target: "dev"}},
+	}
+	items := Sweep{Cfg: cfg, BaseDir: t.TempDir(), Init: true, Progress: &bytes.Buffer{}}.Run([]swoop.Root{ok, bad}, nil)
+	if items[0].Status != Clean || items[0].Target != "" {
+		t.Errorf("initialized, unbound root = %+v, want clean with no target", items[0])
+	}
+	if items[1].Target != "dev" {
+		t.Errorf("failed init of a bound root has target %q, want dev", items[1].Target)
 	}
 	if items[1].Status != Error || !strings.Contains(items[1].Error, "Failed to query available provider packages") {
 		t.Errorf("failed init = %+v", items[1])
@@ -310,5 +319,41 @@ func TestSkippedItems(t *testing.T) {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("table missing %q:\n%s", want, b.String())
 		}
+	}
+}
+
+func TestPrintJSON(t *testing.T) {
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	var b bytes.Buffer
+	err := PrintJSON(&b, Document{Schema: SchemaVersion, GeneratedAt: at, Commit: "abc123", Items: []Item{
+		{Kind: "deploy", Name: "web", Target: "dev", Status: Drift, Details: []string{"differs from git: x"}},
+		{Kind: "root", Name: "dev/vpc", Status: Clean, Summary: "no changes"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Schema      int              `json:"schema"`
+		GeneratedAt string           `json:"generated_at"`
+		Commit      string           `json:"commit"`
+		Items       []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal(b.Bytes(), &got); err != nil {
+		t.Fatalf("%v\n%s", err, b.String())
+	}
+	if got.Schema != 1 || got.GeneratedAt != "2026-01-02T03:04:05Z" || got.Commit != "abc123" || len(got.Items) != 2 {
+		t.Errorf("document = %+v", got)
+	}
+	if got.Items[0]["target"] != "dev" {
+		t.Errorf("deploy item has no target: %v", got.Items[0])
+	}
+	if _, ok := got.Items[1]["target"]; ok {
+		t.Errorf("an unbound root has a target key: %v", got.Items[1])
+	}
+
+	// A sweep with nothing to report is still a document with an items array.
+	b.Reset()
+	if err := PrintJSON(&b, Document{Schema: SchemaVersion, GeneratedAt: at}); err != nil || !strings.Contains(b.String(), `"items": []`) {
+		t.Errorf("empty document = %s, %v", b.String(), err)
 	}
 }

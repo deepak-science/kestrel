@@ -104,7 +104,7 @@ func mergeBase(dir string) (string, error) {
 	return "", fmt.Errorf("--changed: no merge-base with main or master (a shallow checkout needs fetch-depth: 0); pass a ref, e.g. --changed=HEAD~1")
 }
 
-// gitDiffFiles returns the files changed between ref and the working tree, untracked ones included, relative to the repo root.
+// gitDiffFiles returns the files that differ from ref in the working tree or the index, untracked ones included, relative to the repo root.
 // A local module can live outside the discovery base, so the diff must cover the whole repo; --no-relative overrides a user's diff.relative=true.
 func gitDiffFiles(repoRoot, ref string) ([]string, error) {
 	// --no-renames lists a moved file under both paths: the directory it left changed too.
@@ -112,6 +112,13 @@ func gitDiffFiles(repoRoot, ref string) ([]string, error) {
 	cmd := exec.Command("git", "diff", "--name-only", "--no-relative", "--no-renames", "-z", ref)
 	cmd.Dir = repoRoot
 	out, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
+	// The index too: a change that is staged, then undone in the working tree only, is still uncommitted.
+	cmd = exec.Command("git", "diff", "--cached", "--name-only", "--no-relative", "--no-renames", "-z", ref)
+	cmd.Dir = repoRoot
+	staged, err := cmd.Output()
 	if err != nil {
 		return nil, err
 	}
@@ -124,8 +131,8 @@ func gitDiffFiles(repoRoot, ref string) ([]string, error) {
 	}
 
 	var files []string
-	for _, line := range strings.Split(string(out)+string(untracked), "\x00") {
-		if line != "" {
+	for _, line := range strings.Split(string(out)+string(staged)+string(untracked), "\x00") {
+		if line != "" && !slices.Contains(files, line) {
 			files = append(files, line)
 		}
 	}
@@ -139,7 +146,12 @@ func DirtyRoots(roots []Root, baseDir string) map[string]bool {
 	if err != nil {
 		return nil
 	}
-	return matchDirtyFiles(roots, baseDir, files)
+	// git reports paths from the repo root, which is above baseDir when iac_dir is set.
+	repoRoot, err := repoRootFrom(baseDir)
+	if err != nil {
+		return nil
+	}
+	return matchDirtyFiles(roots, repoRoot, files)
 }
 
 // matchDirtyFiles is the pure logic: given dirty file paths (relative to repo root),
@@ -159,7 +171,8 @@ func matchDirtyFiles(roots []Root, baseDir string, dirtyFiles []string) map[stri
 
 // gitStatusFiles returns file paths with uncommitted changes (relative to repo root).
 func gitStatusFiles(dir string) ([]string, error) {
-	cmd := exec.Command("git", "status", "--porcelain")
+	// -z keeps names unquoted; --untracked-files=all lists the files of a new directory, not just the directory.
+	cmd := exec.Command("git", "status", "--porcelain", "-z", "--untracked-files=all")
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {
@@ -167,14 +180,17 @@ func gitStatusFiles(dir string) ([]string, error) {
 	}
 
 	var files []string
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if len(line) < 4 {
+	entries := strings.Split(string(out), "\x00")
+	for i := 0; i < len(entries); i++ {
+		// Each entry is "XY <path>"; a rename or copy is followed by its original path as an entry of its own.
+		e := entries[i]
+		if len(e) < 4 {
 			continue
 		}
-		// Porcelain format: XY <space> <path> (first 3 chars are status + space).
-		file := strings.TrimSpace(line[3:])
-		if file != "" {
-			files = append(files, file)
+		files = append(files, e[3:])
+		if strings.ContainsAny(e[:2], "RC") && i+1 < len(entries) {
+			i++
+			files = append(files, entries[i])
 		}
 	}
 	return files, nil
