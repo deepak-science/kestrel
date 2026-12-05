@@ -17,10 +17,26 @@ After every `deploy`, kest writes a small record next to the thing it deployed, 
 | Deploy kind | Record lives in | Written by | Extra permissions |
 |---|---|---|---|
 | helm | labels on the release, which helm keeps on its own Secret | `--labels` on the `helm upgrade --install` kest already runs | none |
-| manifest with `namespace:` | a ConfigMap in that namespace | `kubectl apply --server-side` after the apply | none for an identity that can already apply ConfigMaps there |
-| manifest with no `namespace:` | a ConfigMap in the target's `record_namespace` | same | a Role in that namespace |
+| manifest in one namespace | a ConfigMap in that namespace | `kubectl apply --server-side` after the apply | none for an identity that can already apply ConfigMaps there |
+| manifest in several namespaces, or none | a ConfigMap in a `record_namespace` | same | a Role in that namespace |
 
 The record is written after the apply, so a namespace the manifests create exists by then.
+
+### Which namespace
+
+For a manifest deploy, the first of these that is set:
+
+1. `record_namespace:` on the deploy.
+2. `namespace:` on the deploy.
+3. The namespace of the deploy's objects, read from the manifest files, when every namespaced object names the same one.
+4. `record_namespace:` on the deploy's target.
+5. `record_namespace:` at the top of `.kestconfig`.
+6. `kest-system`.
+
+- Rule 3 keeps the common case free of configuration and of new permissions: an app whose manifests all say `namespace: web` records itself in `web`. It is read from files, so `deploy list` knows where to look without a cluster.
+- Rule 3 doesn't apply when any namespaced object leaves `metadata.namespace` out, since that object lands wherever the kube context points.
+- A deploy that grows a second namespace moves its record to rule 4 onwards and leaves the old one behind. Reads look only where the rules point, so the old record is ignored; `record_namespace:` on the deploy pins it.
+- `deploy list` prints the namespace each record is expected in.
 
 ### Opting out
 
@@ -62,10 +78,12 @@ deploys:
 }
 ```
 
-- A ConfigMap named `kest-record-<deploy>` holds this as one `record` key, labelled `app.kubernetes.io/managed-by=kest` and `kest/record=<deploy>`, applied with field manager `kest-record`.
-- A helm release carries the same fields as labels (`kest/commit`, `kest/fingerprint`, `kest/at`, `kest/by`, `kest/version`, `kest/dirty`, `kest/project`) and `--description "kest <short commit>"`.
+- A ConfigMap named `kest-record-<deploy>` holds this as one `record` key, labelled `app.kubernetes.io/managed-by=kest` and `kest/record=true`, applied with field manager `kest-record`.
+- Deploy keys aren't restricted to what an object name allows. A key that is a DNS label of at most 51 characters is used as written; any other is lowercased, stripped to `[a-z0-9-]`, cut to 42 characters and suffixed with `-` and 8 hex characters of its hash. The record's `deploy` field holds the real key.
+- A helm release carries the fields as labels, each value kept inside what a label allows (63 bytes of `[A-Za-z0-9_.-]`): `kest/commit`, `kest/fingerprint` (truncated), `kest/at` (Unix seconds), `kest/by`, `kest/version`, `kest/dirty`, and `kest/project` (a hash of the project, for comparing).
+- The release description is `kest <short commit> <project>`, which is free text and carries the project in full.
 - `extra_args` is a boolean. The arguments themselves can hold secrets (`--set password=…`) and are never stored.
-- The object list pruning needs ([pruning.md](pruning.md)) becomes a second key, `objects`, in the same ConfigMap, written only when `inventory: true`. The record is always on; the inventory stays opt-in.
+- The object list pruning needs ([pruning.md](pruning.md)) becomes a second key, `objects`, in the same ConfigMap, written only when `inventory: true`. The record is on by default; the inventory stays opt-in. This replaces the placement in pruning.md, which had one dedicated namespace that kest created.
 
 ### Fingerprint
 
@@ -86,7 +104,8 @@ A hash of what the deploy applies, so "changed since last deploy" is a compariso
 ### Failures
 
 - **A record that can't be written is a warning, not a failed deploy.** The warning names the verb and namespace kubectl was refused and points at the manifest below. The cost of a missing record is that `--changed=applied` selects the deploy every time, which is safe.
-- **A failed manifest apply** writes `result: failed` with the attempted commit and keeps the previous good record under `last_ok`. That takes a read before the write.
+- **A failed manifest deploy** writes `result: failed` with the attempted commit and keeps the previous good record under `last_ok`. That takes a read before the write.
+- **Failed means the command failed,** not only the apply: a rollout that times out or leaves a workload unready after a clean apply is recorded as failed too, so `--changed=applied` retries it. `ok` is written once `deploy` is about to exit 0.
 - **A process killed mid-apply** leaves the old record. Its fingerprint no longer matches git, so the deploy is selected again. No "attempting" record is written before the apply.
 - **A failed helm upgrade** needs nothing from kest: helm marks the revision failed with the attempt's labels, and a rollback revision carries the labels of the revision it restored.
 - **A `helm upgrade` run outside kest** carries kest's labels forward unchanged, so the labels alone would lie. The record is trusted only when the deployed revision's description is kest's, or is helm's `Rollback to N` and revision N's is.
@@ -104,17 +123,17 @@ What kest runs, and what each needs on `configmaps` in the record's namespace:
 | first write | `kubectl apply --server-side --field-manager=kest-record` | `create`, `patch` |
 | later writes | same | `patch` |
 | keep `last_ok`, check project | `kubectl get configmap kest-record-<deploy>` | `get` |
-| `deploy list --records`, `--changed=applied` | `kubectl get configmaps -l kest/record` | `list` |
+| `deploy list --records`, `--changed=applied` | `kubectl get configmaps -l kest/record=true` | `list` |
 
 Helm deploys read their record with `kubectl get secrets -l owner=helm,name=<release>`, which is access helm itself already requires.
 
 `kest doctor` checks each target with `kubectl auth can-i` and prints which records it couldn't write.
 
-### Namespaced deploys: nothing to do
+### Deploys in one namespace: nothing to do
 
 An identity bound to the built-in `edit` ClusterRole in the app's namespace, the usual grant for a deploy pipeline, already has every verb above there.
 
-### Deploys without a namespace: one Role
+### Deploys in several namespaces, or none: one Role
 
 Applied once by a cluster admin. It can live in the same repo as a manifest deploy that an admin runs, or as a terraform root; kest doesn't apply it for you.
 
@@ -132,12 +151,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [configmaps]
-    verbs: [get, create, patch]
-    # Optional. Server-side apply creates by name, so the grant can stop at the records themselves.
-    resourceNames: [kest-record-crds, kest-record-ingress]
-  - apiGroups: [""]
-    resources: [configmaps]
-    verbs: [list]
+    verbs: [get, list, create, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -149,14 +163,16 @@ roleRef:
   kind: Role
   name: kest-records
 subjects:
-  # One of these, matching how the pipeline authenticates.
   - kind: ServiceAccount
     name: ci-deployer
     namespace: ci
-  - kind: Group
-    name: kest-ci
-    apiGroup: rbac.authorization.k8s.io
+  # Or, for a pipeline that authenticates as a member of a group:
+  # - kind: Group
+  #   name: kest-ci
+  #   apiGroup: rbac.authorization.k8s.io
 ```
+
+To grant less, give `get`, `create` and `patch` a `resourceNames:` list of the records themselves (`kest-record-<deploy>` for each deploy that records here) and keep `list` in a rule of its own. Server-side apply creates by name, so the restriction holds for creation too. The list then has to follow `deploys:`.
 
 How a pipeline comes to be one of those subjects:
 
@@ -211,7 +227,8 @@ Out of scope here beyond the cheap half: the local state file gains the commit, 
 
 ## Open decisions
 
-- **Default for a manifest deploy with no `namespace:`.** `kest-system` as above, or no record until `record_namespace` is set. The first warns on every deploy until an admin acts; the second is silent and leaves holes.
+- **Last resort for a manifest deploy no rule places.** `kest-system` as above, or no record until a `record_namespace` is set. The first warns on every deploy until an admin acts; the second is silent and leaves holes.
+- **Inferring the namespace from the manifests** (rule 3). It makes the usual app need nothing, at the cost of a record that moves when the manifests grow a second namespace. The alternative is asking for `record_namespace:` or `namespace:` on every deploy.
 - **Global deploy scripts.** A project that inherits `helm.deploy_scripts` from a machine's global config would fingerprint differently on a laptop and in CI. Either only project-declared scripts count, or the inherited ones are hashed by content alone.
 - **Line endings.** A checkout with `core.autocrlf` hashes differently from one without. Normalise, or document it.
 - **Foreign helm upgrades.** The description rule above costs one `helm status` per helm deploy on a read. A cheaper signal would be better.
