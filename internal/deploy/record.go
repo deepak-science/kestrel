@@ -207,12 +207,19 @@ type Recorder struct {
 	priorObjects string
 	// retired are records left where the placement used to be that still hold an inventory.
 	retired []retiredRecord
+	// prune is that the deploy deletes what it stopped applying, going by the inventory.
+	prune bool
 }
 
 type retiredRecord struct {
 	namespace       string
 	rec             Record
 	resourceVersion string
+}
+
+// recordProject is the project name records carry: the configured one, else the origin remote.
+func recordProject(cfg *config.Config) string {
+	return cmp.Or(cfg.Project, readGit(cfg.ProjectDir()).repo)
 }
 
 // Inventory reports whether this deploy's applied objects are wanted for its record.
@@ -243,7 +250,10 @@ func StartRecord(cfg *config.Config, name string, d config.Deploy, res Resolutio
 		return r, r.startHelm(name, d, extra)
 	}
 	r.rec = newRecord(cfg, name, d, pol, extra, who, r.out)
-	r.inventory = cfg.InventoryOn(d)
+	r.inventory, r.prune = cfg.InventoryOn(d), cfg.PruneOn(d)
+	if r.prune && place.Unplaced() {
+		return nil, fmt.Errorf("%s has prune: true and nowhere to keep the inventory it goes by: its record is unplaced (set record_namespace:)", name)
+	}
 	return r, r.startManifest(cfg, name, d, place)
 }
 
@@ -662,9 +672,16 @@ func (r *Recorder) finalObjects(ok bool, applied []ObjectRef) string {
 // Finish writes how the deploy ended. ok is that the whole command succeeded, rollout included, not only the apply.
 // applied is what the apply left on the cluster, for a deploy that keeps an inventory; nil when that isn't known.
 // A failed write is a warning: the deploy itself is done, and a record still at "attempting", or missing, reads as unknown.
-func (r *Recorder) Finish(ok bool, applied []ObjectRef) {
+// With prune on it is an error: the next deploy would prune by a list this one didn't bring up to date.
+func (r *Recorder) Finish(ok bool, applied []ObjectRef) error {
 	if r == nil || r.namespace == "" {
-		return
+		return nil
+	}
+	unwritten := func() error {
+		if !r.prune {
+			return nil
+		}
+		return fmt.Errorf("%s: its inventory wasn't written, so the next deploy prunes by an old one", r.rec.Deploy)
 	}
 	rec := r.rec
 	rec.At = recordNow().UTC().Format(time.RFC3339)
@@ -677,12 +694,12 @@ func (r *Recorder) Finish(ok bool, applied []ObjectRef) {
 		cm, err := r.get(r.namespace)
 		if err != nil {
 			_, _ = fmt.Fprintf(r.out, "warning: %s: its record in namespace %s wasn't written: it couldn't be read back first\n%v\n", rec.Deploy, r.namespace, err)
-			return
+			return unwritten()
 		}
 		if cm != nil {
 			if _, mine := r.mine(cm); !mine {
 				_, _ = fmt.Fprintf(r.out, "warning: %s: its record in namespace %s wasn't written: something else created ConfigMap %s while this deploy ran\n", rec.Deploy, r.namespace, recordName(rec.Deploy))
-				return
+				return unwritten()
 			}
 			r.resourceVersion = cm.Metadata.ResourceVersion
 			if r.inventory {
@@ -693,10 +710,10 @@ func (r *Recorder) Finish(ok bool, applied []ObjectRef) {
 	objects := r.finalObjects(ok, applied)
 	if _, err := r.write(r.namespace, rec, r.resourceVersion, objects); err != nil {
 		_, _ = fmt.Fprintf(r.out, "warning: %s: its record in namespace %s wasn't written, so it will read as unknown and be selected by --changed=applied every time (permissions: %s)\n%v\n", rec.Deploy, r.namespace, recordDocs, err)
-		return
+		return unwritten()
 	}
 	if objects == "" {
-		return
+		return nil
 	}
 	// The list is at the new placement now, so the copies left behind can go.
 	for _, old := range r.retired {
@@ -704,4 +721,5 @@ func (r *Recorder) Finish(ok bool, applied []ObjectRef) {
 			_, _ = fmt.Fprintf(r.out, "warning: %s: the inventory left with its old record in namespace %s wasn't cleared; the next deploy tries again\n%v\n", rec.Deploy, old.namespace, err)
 		}
 	}
+	return nil
 }

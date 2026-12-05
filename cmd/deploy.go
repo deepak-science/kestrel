@@ -136,8 +136,7 @@ func deploySingleApp(name string, extra []string) error {
 		slog.Info("deploying app", "app", name, "kind", d.Kind(), "target", d.Target, "action", action)
 		return deploy.Execute(cfg, name, d, res, action, pol, extra)
 	}()
-	rec.Finish(err == nil && len(result.Unready) == 0, result.Inventory())
-	if err != nil {
+	if err = rec.Close(cfg, d, result, err, 0); err != nil {
 		return err
 	}
 	// Only after a successful apply, so retries of a failing deploy can't rotate out the last good snapshots.
@@ -161,7 +160,7 @@ func diffAndConfirm(name string, d config.Deploy, res deploy.Resolution, extra [
 	if err != nil {
 		return false, err
 	}
-	if d.Kind() == config.DeployManifest && out.ExitCode == 0 {
+	if d.Kind() == config.DeployManifest && out.ExitCode == 0 && deploy.Deletions(out.Prune) == 0 {
 		fmt.Fprintf(os.Stderr, "%s: no changes, nothing to apply\n", name)
 		return false, nil
 	}

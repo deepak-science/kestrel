@@ -74,7 +74,7 @@ func TestInventory_WrittenByASuccessfulDeploy(t *testing.T) {
 	if !r.Inventory() {
 		t.Fatal("a deploy with inventory on didn't ask for its objects")
 	}
-	r.Finish(true, []ObjectRef{webService, webDeployment})
+	_ = r.Finish(true, []ObjectRef{webService, webDeployment})
 	if got := refNames(f.inventory("web", "web")); got != "Deployment/web Service/web" {
 		t.Errorf("inventory after a first deploy = %q", got)
 	}
@@ -87,20 +87,20 @@ func TestInventory_WrittenByASuccessfulDeploy(t *testing.T) {
 	if got := refNames(f.inventory("web", "web")); got != "Deployment/web Service/web" {
 		t.Errorf("inventory while deploying = %q", got)
 	}
-	r.Finish(false, []ObjectRef{webDeployment})
+	_ = r.Finish(false, []ObjectRef{webDeployment})
 	if got := refNames(f.inventory("web", "web")); got != "Deployment/web Service/web" {
 		t.Errorf("inventory after a failed deploy = %q", got)
 	}
 
 	// An apply that worked and couldn't be read back.
 	r, _ = startManifest(cfg, f, "web", &out)
-	r.Finish(true, nil)
+	_ = r.Finish(true, nil)
 	if got := refNames(f.inventory("web", "web")); got != "Deployment/web Service/web" || !strings.Contains(out.String(), "inventory is left as it was") {
 		t.Errorf("inventory after an unread apply = %q, output %q", got, out.String())
 	}
 
 	r, _ = startManifest(cfg, f, "web", &out)
-	r.Finish(true, []ObjectRef{webDeployment})
+	_ = r.Finish(true, []ObjectRef{webDeployment})
 	if got := refNames(f.inventory("web", "web")); got != "Deployment/web" {
 		t.Errorf("inventory after the service went = %q", got)
 	}
@@ -112,7 +112,7 @@ func TestInventory_OffKeepsNone(t *testing.T) {
 	cfg.Inventory = &on
 	var out bytes.Buffer
 	r, _ := startManifest(cfg, f, "web", &out)
-	r.Finish(true, []ObjectRef{webDeployment})
+	_ = r.Finish(true, []ObjectRef{webDeployment})
 
 	// A list nothing keeps current would be believed again if inventory came back on.
 	cfg.Inventory = nil
@@ -126,7 +126,7 @@ func TestInventory_OffKeepsNone(t *testing.T) {
 	if got := f.inventory("web", "web"); got != nil {
 		t.Errorf("inventory while deploying with it off = %+v", got)
 	}
-	r.Finish(true, []ObjectRef{webDeployment})
+	_ = r.Finish(true, []ObjectRef{webDeployment})
 	if got := f.inventory("web", "web"); got != nil {
 		t.Errorf("inventory with it off = %+v", got)
 	}
@@ -141,14 +141,14 @@ func TestInventory_PassthroughArgumentsLeaveIt(t *testing.T) {
 	cfg.Inventory = &on
 	var out bytes.Buffer
 	r, _ := startManifest(cfg, f, "web", &out)
-	r.Finish(true, []ObjectRef{webDeployment, webService})
+	_ = r.Finish(true, []ObjectRef{webDeployment, webService})
 
 	r, _ = startManifest(cfg, f, "web", &out)
 	r.rec.Flags.ExtraArgs = true
 	if r.Inventory() {
 		t.Error("a deploy with passthrough arguments asked for its objects")
 	}
-	r.Finish(true, []ObjectRef{webDeployment})
+	_ = r.Finish(true, []ObjectRef{webDeployment})
 	if got := refNames(f.inventory("web", "web")); got != "Deployment/web Service/web" {
 		t.Errorf("inventory after -l app=web = %q", got)
 	}
@@ -166,7 +166,7 @@ func TestInventory_FollowsAMovedRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.Finish(true, []ObjectRef{a, b})
+	_ = r.Finish(true, []ObjectRef{a, b})
 
 	cfg.Deploys["two"] = withRecordNamespace(cfg.Deploys["two"], "records")
 	if _, err = startManifest(cfg, f, "two", &out); err != nil {
@@ -182,7 +182,7 @@ func TestInventory_FollowsAMovedRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The deploy fails: what the old record listed is still what is known to be applied.
-	r.Finish(false, nil)
+	_ = r.Finish(false, nil)
 	if got := refNames(f.inventory("records", "two")); got != "ConfigMap/a ConfigMap/b" {
 		t.Errorf("inventory at the new placement = %q", got)
 	}

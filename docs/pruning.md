@@ -1,6 +1,6 @@
 # Pruning manifest deploys — design
 
-Status: **partly implemented.** The inventory is written (`inventory: true`, see [deploy.md](deploy.md#inventory)); nothing reads it yet, so nothing is pruned, reported or removed. Open decisions are listed at the end.
+Status: **partly implemented.** The inventory is written (`inventory: true`) and a deploy prunes by it (`prune: true`); see [deploy.md](deploy.md#pruning). The lists in `kest drift` and `deploy --remove` are not built. Open decisions are listed at the end.
 
 ## Problem
 
@@ -24,7 +24,7 @@ One ConfigMap per deploy, written after a successful apply.
 
 The inventory is an `objects` key in the deploy's record ConfigMap ([records.md](records.md)), placed by the record's namespace rules; kest creates no namespace. How the inventory of a deleted deploy is found is under "Deleted deploys" there.
 
-- **Contents:** the applied object keys (apiVersion, kind, namespace, name), as the cluster reported them after the apply. The commit and time are the record's. No manifests, no values, no revision history.
+- **Contents:** the applied object keys (apiVersion, kind, namespace, name) and UIDs, as the cluster reported them after the apply. The commit and time are the record's. No manifests, no values, no revision history.
 - **Replaced only by a whole deploy:** a failed deploy, one whose rollout didn't finish, and one run with passthrough arguments (`-- -l app=web` applies part of the manifests) leave the last good list. A shorter list would make everything it left out a prune candidate.
 - **Follows the record:** when the record's placement moves, the list moves with it, and the old record keeps its copy until the new one is written. The old record is found only in a namespace the deploy's manifests name. Moving `record_namespace:` between two namespaces of their own leaves the old record, list included, where it was, and the new placement starts a list from the next successful deploy.
 - **A ConfigMap, not a Secret:** nothing in it is sensitive.
@@ -41,7 +41,7 @@ deploys:
 
 `inventory:` is opt-in at first, per deploy or project-wide, and becomes the default once it has run across real deploys (the path `server_side` took). `inventory: false` then opts out, and removes the list at the next deploy. Orphan reporting only covers deploys that write one.
 
-A failed inventory write is a warning when `prune` is off and an error when it's on. `prune:` isn't built, so today it is always a warning.
+A failed inventory write is a warning when `prune` is off and an error when it's on.
 
 ## Owned set
 
@@ -63,10 +63,15 @@ The first deploy with an inventory only records; objects orphaned before that st
 
 ### Guardrails
 
-- **Empty render:** if the deploy renders no objects, kest refuses to prune, so a bad path can't delete everything.
-- **Claimed objects:** an object in the rendered set of any deploy on that target is never pruned, whichever inventory lists it. This covers a renamed deploy and two deploys that share a Namespace.
-- **Protected kinds:** Namespaces, PersistentVolumeClaims, PersistentVolumes, and CustomResourceDefinitions are reported but not deleted unless the deploy opts in per kind.
+- **Empty render:** if the deploy renders no objects, kest refuses to prune, so a bad path can't delete everything. An apply whose objects couldn't be read back prunes nothing either.
+- **Whole deploys only:** a deploy with passthrough arguments prunes nothing, since `-- -l app=web` applies part of the manifests and the rest would look dropped.
+- **Claimed objects:** an object in the manifest files of any manifest deploy on that target is never pruned, whichever inventory lists it. This covers a renamed deploy and two deploys that share a Namespace. The match is by kind, name and namespace, with no API group and with a namespace the files don't settle matching any: a wrong match leaves an object running, a missed one deletes something still applied. Helm deploys' charts aren't rendered for this, and two targets that resolve to one cluster don't see each other's files.
+- **Protected kinds:** Namespaces, PersistentVolumeClaims, PersistentVolumes, and CustomResourceDefinitions are reported but not deleted unless the deploy opts in per kind with `prune_protected: [Kind, …]`. A protected object stays in the inventory.
 - **Keep annotation:** an object annotated `kest/resource-policy: keep` or `helm.sh/resource-policy: keep` is not deleted. The annotation is read from the live object, since its file is already gone from git, so `kubectl annotate` can protect something after the fact. A kept object is printed as `kept` and dropped from the inventory.
+- **Same object:** the inventory keeps each object's UID. A live object with another UID was made by something else after the applied one was deleted; it is left and dropped from the inventory.
+- **Unattended limit:** `kestci` deletes at most 10 objects in one deploy. A plan over that deletes nothing and fails the run, for someone to prune with `kest`.
+
+A delete that fails, or a plan over the limit, fails the deploy after its apply: the record says `failed` and the inventory keeps the objects, so the next deploy plans them again.
 
 ## Fleet reporting
 
@@ -109,5 +114,5 @@ It is also not a reconcile loop: nothing is deleted outside a deploy or remove t
 
 - **Project identity.** Two repos deploying an app of the same name to one cluster would share an inventory name. Either an explicit `project:` key in `.kestconfig`, or a name derived from something stable.
 - **kestci and orphaned deploys.** Report only, or allowed to remove. Report only is the safer default: a deleted config line shouldn't delete an app unattended.
-- **kestci and pruning.** Whether `prune: true` applies unattended in CI, or needs a cap on how many objects one run may delete.
-- **Protected kinds.** Whether the list above is right, and the config shape for opting in.
+- **kestci and pruning.** Built as: `prune: true` applies unattended, capped at 10 deletions per deploy. Whether the cap is right, and whether it should be configurable, is still open.
+- **Protected kinds.** Built as the four kinds above with `prune_protected:` per deploy. Whether the list is right is still open.

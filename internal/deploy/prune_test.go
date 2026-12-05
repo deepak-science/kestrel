@@ -1,0 +1,410 @@
+package deploy
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/deepak-science/kestrel/internal/config"
+)
+
+func ref(apiVersion, kind, namespace, name string) ObjectRef {
+	return ObjectRef{APIVersion: apiVersion, Kind: kind, Namespace: namespace, Name: name, UID: "uid-" + kind + "-" + name}
+}
+
+// liveJSON is an object as the cluster returns it.
+func liveJSON(uid string, annotations ...string) string {
+	var pairs []string
+	for i := 0; i+1 < len(annotations); i += 2 {
+		pairs = append(pairs, fmt.Sprintf("%q:%q", annotations[i], annotations[i+1]))
+	}
+	return fmt.Sprintf(`{"metadata":{"uid":%q,"annotations":{%s}}}`, uid, strings.Join(pairs, ","))
+}
+
+func actions(items []PruneItem) string {
+	var out []string
+	for _, i := range items {
+		out = append(out, i.Object.Kind+"/"+i.Object.Name+"="+i.Action)
+	}
+	return strings.Join(out, " ")
+}
+
+func TestMissingFromAndClaims(t *testing.T) {
+	a, b := ref("v1", "ConfigMap", "web", "a"), ref("v1", "ConfigMap", "web", "b")
+	// The same object at another version of its API isn't missing.
+	beta := ref("apps/v1beta2", "Deployment", "web", "web")
+	if got := missingFrom([]ObjectRef{a, b, beta}, []ObjectRef{a, webDeployment}); len(got) != 1 || got[0] != b {
+		t.Errorf("missing = %+v", got)
+	}
+
+	claims := []claim{
+		{kind: "ConfigMap", namespace: "web", name: "a", deploy: "web"},
+		// A namespace the files don't settle.
+		{kind: "ConfigMap", name: "loose", deploy: "other"},
+		{kind: "ClusterIssuer", namespace: "cert", name: "ca", deploy: "certs"},
+	}
+	for _, tc := range []struct {
+		o    ObjectRef
+		want string
+	}{
+		{a, "web"},
+		{ref("v1", "ConfigMap", "elsewhere", "a"), ""},
+		{ref("v1", "ConfigMap", "anywhere", "loose"), "other"},
+		// Cluster-scoped on the cluster, whatever namespace the file gave it.
+		{ref("cert-manager.io/v1", "ClusterIssuer", "", "ca"), "certs"},
+		{ref("v1", "Secret", "web", "a"), ""},
+	} {
+		if got := claimedBy(tc.o, claims); got != tc.want {
+			t.Errorf("claimedBy(%s) = %q, want %q", tc.o.ref(), got, tc.want)
+		}
+	}
+}
+
+func TestObjectRefNames(t *testing.T) {
+	for _, tc := range []struct {
+		o             ObjectRef
+		ref, resource string
+	}{
+		{webDeployment, "deployment.apps/web in web", "Deployment.apps"},
+		{webNamespace, "namespace/web", "Namespace"},
+		{ref("example.com/v1", "Widget", "web", "w"), "widget.example.com/w in web", "Widget.example.com"},
+	} {
+		if tc.o.ref() != tc.ref || tc.o.resource() != tc.resource {
+			t.Errorf("%+v: ref %q, resource %q", tc.o, tc.o.ref(), tc.o.resource())
+		}
+	}
+}
+
+// pruneFixture is a deploy of web with prune on that applied these objects last time.
+func pruneFixture(t *testing.T, prior ...ObjectRef) (*config.Config, *fakeCluster) {
+	t.Helper()
+	cfg, f := recordFixture(t)
+	d := cfg.Deploys["web"]
+	d.Prune = true
+	cfg.Deploys["web"] = d
+	f.live = map[string]string{}
+	r, err := startManifest(cfg, f, "web", &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Finish(true, prior); err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range prior {
+		f.live[o.resource()+"/"+o.Namespace+"/"+o.Name] = liveJSON(o.UID)
+	}
+	return cfg, f
+}
+
+func TestPrune(t *testing.T) {
+	dep := ref("apps/v1", "Deployment", "web", "web")
+	svc := ref("v1", "Service", "web", "web")
+	kept := ref("v1", "ConfigMap", "web", "kept")
+	helmKept := ref("v1", "ConfigMap", "web", "helm-kept")
+	oldNS := ref("v1", "Namespace", "", "old")
+	claimed := ref("v1", "ConfigMap", "one", "a")
+	gone := ref("v1", "ConfigMap", "web", "gone")
+	widget := ref("example.com/v1", "Widget", "web", "w")
+	foreign := ref("v1", "Secret", "web", "foreign")
+	dying := ref("v1", "ConfigMap", "web", "dying")
+	// The Deployment as it was listed under an API group the cluster no longer prefers: the files still hold it, so it is left alone and forgotten.
+	oldGroup := ObjectRef{APIVersion: "extensions/v1beta1", Kind: "Deployment", Namespace: "web", Name: "web", UID: dep.UID}
+
+	cfg, f := pruneFixture(t, dep, svc, kept, helmKept, oldNS, claimed, gone, widget, foreign, dying, oldGroup)
+	f.live["ConfigMap/web/kept"] = liveJSON(kept.UID, keepAnnotation, "keep")
+	f.live["ConfigMap/web/helm-kept"] = liveJSON(helmKept.UID, helmKeepAnnotation, "keep")
+	f.live["Secret/web/foreign"] = liveJSON("someone-elses")
+	f.live["ConfigMap/web/dying"] = `{"metadata":{"uid":"uid-ConfigMap-dying","deletionTimestamp":"2026-01-15T10:04:05Z"}}`
+	delete(f.live, "ConfigMap/web/gone")
+
+	var out bytes.Buffer
+	r, err := startManifest(cfg, f, "web", &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep, err := r.Prune(cfg, cfg.Deploys["web"], []ObjectRef{dep}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(f.deleted, " "); got != "Service/web/web" {
+		t.Errorf("deleted %q, want only the service", got)
+	}
+	// What is held is looked at again next time; the rest is forgotten.
+	if got := refNames(keep); got != "Deployment/web Namespace/old" {
+		t.Errorf("inventory to keep = %q", got)
+	}
+	for _, want := range []string{
+		"service/web in web pruned\n",
+		"configmap/kept in web kept: kest/resource-policy: keep\n",
+		"configmap/helm-kept in web kept: helm.sh/resource-policy: keep\n",
+		"namespace/old protected: a Namespace is deleted only with prune_protected: [Namespace]\n",
+		`configmap/a in one left: deploy "two" applies it` + "\n",
+		"secret/foreign in web left: it isn't the object this deploy applied",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, out.String())
+		}
+	}
+	for _, silent := range []string{"gone", "widget", "dying", "extensions"} {
+		if strings.Contains(out.String(), silent) {
+			t.Errorf("output mentions %s, which is already gone:\n%s", silent, out.String())
+		}
+	}
+	// Cluster-scoped objects go last.
+	if ns, service := strings.Index(out.String(), "namespace/old"), strings.Index(out.String(), "service/web"); ns < service {
+		t.Errorf("a cluster-scoped object came before a namespaced one:\n%s", out.String())
+	}
+	if err := r.Finish(true, keep); err != nil {
+		t.Fatal(err)
+	}
+	if got := refNames(f.inventory("web", "web")); got != "Deployment/web Namespace/old" {
+		t.Errorf("inventory written = %q", got)
+	}
+}
+
+func TestPrune_ProtectedKindOptedIn(t *testing.T) {
+	dep, oldNS, claim := ref("apps/v1", "Deployment", "web", "web"), ref("v1", "Namespace", "", "old"), ref("v1", "PersistentVolumeClaim", "web", "data")
+	cfg, f := pruneFixture(t, dep, oldNS, claim)
+	d := cfg.Deploys["web"]
+	d.PruneProtected = []string{"Namespace"}
+	cfg.Deploys["web"] = d
+	var out bytes.Buffer
+	r, _ := startManifest(cfg, f, "web", &out)
+	keep, err := r.Prune(cfg, d, []ObjectRef{dep}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(f.deleted, " "); got != "Namespace//old" {
+		t.Errorf("deleted %q, want the namespace and not the claim", got)
+	}
+	if got := refNames(keep); got != "Deployment/web PersistentVolumeClaim/data" {
+		t.Errorf("inventory to keep = %q", got)
+	}
+}
+
+func TestPrune_DoesNothing(t *testing.T) {
+	dep, svc := ref("apps/v1", "Deployment", "web", "web"), ref("v1", "Service", "web", "web")
+	for _, tc := range []struct {
+		name    string
+		change  func(cfg *config.Config, r *Recorder)
+		applied []ObjectRef
+		note    string
+	}{
+		{name: "prune off", change: func(_ *config.Config, r *Recorder) { r.prune = false }, applied: []ObjectRef{dep}},
+		{name: "passthrough arguments", change: func(_ *config.Config, r *Recorder) { r.rec.Flags.ExtraArgs = true }, applied: []ObjectRef{dep}, note: "nothing is pruned"},
+		// An apply that couldn't be read back is not an apply of nothing.
+		{name: "applied set unknown", change: func(*config.Config, *Recorder) {}, applied: nil},
+		{name: "nothing dropped", change: func(*config.Config, *Recorder) {}, applied: []ObjectRef{svc, dep}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, f := pruneFixture(t, dep, svc)
+			var out bytes.Buffer
+			r, err := startManifest(cfg, f, "web", &out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.change(cfg, r)
+			calls := len(f.calls)
+			keep, err := r.Prune(cfg, cfg.Deploys["web"], tc.applied, 0)
+			if err != nil || len(keep) != len(tc.applied) || len(f.deleted) != 0 || len(f.calls) != calls {
+				t.Errorf("keep = %v, err = %v, deleted = %v, calls = %v", keep, err, f.deleted, f.calls[calls:])
+			}
+			if !strings.Contains(out.String(), tc.note) {
+				t.Errorf("output = %q, want %q", out.String(), tc.note)
+			}
+		})
+	}
+	var none *Recorder
+	if keep, err := none.Prune(nil, config.Deploy{}, []ObjectRef{dep}, 0); err != nil || len(keep) != 1 {
+		t.Errorf("no recorder: keep = %v, err = %v", keep, err)
+	}
+}
+
+func TestPrune_OverTheLimitDeletesNothing(t *testing.T) {
+	dep, svc, cm := ref("apps/v1", "Deployment", "web", "web"), ref("v1", "Service", "web", "web"), ref("v1", "ConfigMap", "web", "settings")
+	cfg, f := pruneFixture(t, dep, svc, cm)
+	var out bytes.Buffer
+	r, _ := startManifest(cfg, f, "web", &out)
+	keep, err := r.Prune(cfg, cfg.Deploys["web"], []ObjectRef{dep}, 1)
+	if err == nil || !strings.Contains(err.Error(), "2 objects would be deleted, and one unattended run deletes at most 1") {
+		t.Errorf("err = %v", err)
+	}
+	if len(f.deleted) != 0 {
+		t.Errorf("deleted %v over the limit", f.deleted)
+	}
+	if got := refNames(keep); got != "Deployment/web Service/web ConfigMap/settings" && got != "Deployment/web ConfigMap/settings Service/web" {
+		t.Errorf("inventory to keep = %q", got)
+	}
+	if !strings.Contains(out.String(), "service/web in web would be pruned") {
+		t.Errorf("output = %s", out.String())
+	}
+
+	// At the limit it goes ahead.
+	r, _ = startManifest(cfg, f, "web", &out)
+	if _, err := r.Prune(cfg, cfg.Deploys["web"], []ObjectRef{dep}, 2); err != nil || len(f.deleted) != 2 {
+		t.Errorf("at the limit: err = %v, deleted = %v", err, f.deleted)
+	}
+}
+
+func TestPrune_AFailedDeleteIsHeld(t *testing.T) {
+	dep, svc := ref("apps/v1", "Deployment", "web", "web"), ref("v1", "Service", "web", "web")
+	cfg, f := pruneFixture(t, dep, svc)
+	var out bytes.Buffer
+	r, _ := startManifest(cfg, f, "web", &out)
+	f.deny = "delete Service"
+	keep, err := r.Prune(cfg, cfg.Deploys["web"], []ObjectRef{dep}, 0)
+	if err == nil || !strings.Contains(err.Error(), "1 object(s) couldn't be pruned") {
+		t.Errorf("err = %v", err)
+	}
+	if got := refNames(keep); got != "Deployment/web Service/web" {
+		t.Errorf("inventory to keep = %q", got)
+	}
+	if !strings.Contains(out.String(), "service/web in web not pruned: can't delete it: Error from server (Forbidden): forbidden") {
+		t.Errorf("output = %s", out.String())
+	}
+}
+
+func TestPrune_UnreadableManifestsElsewhereStopIt(t *testing.T) {
+	dep, svc := ref("apps/v1", "Deployment", "web", "web"), ref("v1", "Service", "web", "web")
+	cfg, f := pruneFixture(t, dep, svc)
+	var out bytes.Buffer
+	r, _ := startManifest(cfg, f, "web", &out)
+	// Another deploy on the target whose files can't say what it applies.
+	cfg.Deploys["broken"] = config.Deploy{Target: "dev", Manifests: "k8s/missing"}
+	keep, err := r.Prune(cfg, cfg.Deploys["web"], []ObjectRef{dep}, 0)
+	if err == nil || !strings.Contains(err.Error(), "nothing pruned: reading what deploy broken applies") {
+		t.Errorf("err = %v", err)
+	}
+	if len(f.deleted) != 0 || refNames(keep) != "Deployment/web Service/web" {
+		t.Errorf("deleted = %v, keep = %q", f.deleted, refNames(keep))
+	}
+}
+
+func TestClose(t *testing.T) {
+	dep, svc := ref("apps/v1", "Deployment", "web", "web"), ref("v1", "Service", "web", "web")
+	start := func(t *testing.T) (*config.Config, *fakeCluster, *Recorder) {
+		cfg, f := pruneFixture(t, dep, svc)
+		r, err := startManifest(cfg, f, "web", &bytes.Buffer{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg, f, r
+	}
+	applied := &ExecResult{Applied: []ObjectRef{dep}}
+
+	t.Run("prunes and records", func(t *testing.T) {
+		cfg, f, r := start(t)
+		if err := r.Close(cfg, cfg.Deploys["web"], applied, nil, 0); err != nil {
+			t.Fatal(err)
+		}
+		if rec := f.record("web", "web"); len(f.deleted) != 1 || rec.Result != ResultOK || refNames(f.inventory("web", "web")) != "Deployment/web" {
+			t.Errorf("deleted = %v, record = %+v, inventory = %q", f.deleted, rec, refNames(f.inventory("web", "web")))
+		}
+	})
+	t.Run("a failed deploy prunes nothing", func(t *testing.T) {
+		cfg, f, r := start(t)
+		failed := errors.New("apply failed")
+		// No result: the deploy ended before the apply.
+		if err := r.Close(cfg, cfg.Deploys["web"], nil, failed, 0); !errors.Is(err, failed) {
+			t.Errorf("err = %v", err)
+		}
+		if rec := f.record("web", "web"); len(f.deleted) != 0 || rec.Result != ResultFailed || refNames(f.inventory("web", "web")) != "Deployment/web Service/web" {
+			t.Errorf("deleted = %v, record = %+v, inventory = %q", f.deleted, rec, refNames(f.inventory("web", "web")))
+		}
+	})
+	t.Run("an unfinished rollout prunes nothing", func(t *testing.T) {
+		cfg, f, r := start(t)
+		if err := r.Close(cfg, cfg.Deploys["web"], &ExecResult{Applied: []ObjectRef{dep}, Unready: []string{"deployment.apps/web"}}, nil, 0); err != nil {
+			t.Errorf("err = %v", err)
+		}
+		if len(f.deleted) != 0 || refNames(f.inventory("web", "web")) != "Deployment/web Service/web" {
+			t.Errorf("deleted = %v, inventory = %q", f.deleted, refNames(f.inventory("web", "web")))
+		}
+	})
+	t.Run("a prune that fails is a failed deploy", func(t *testing.T) {
+		cfg, f, r := start(t)
+		f.deny = "delete Service"
+		if err := r.Close(cfg, cfg.Deploys["web"], applied, nil, 0); err == nil {
+			t.Error("no error from a prune that failed")
+		}
+		// Recorded as failed, with the list that still names the service, so the next deploy tries again.
+		if rec := f.record("web", "web"); rec.Result != ResultFailed || refNames(f.inventory("web", "web")) != "Deployment/web Service/web" {
+			t.Errorf("record = %+v, inventory = %q", rec, refNames(f.inventory("web", "web")))
+		}
+	})
+	t.Run("an inventory that can't be written is an error with prune on", func(t *testing.T) {
+		cfg, f, r := start(t)
+		f.deny = "apply"
+		if err := r.Close(cfg, cfg.Deploys["web"], &ExecResult{Applied: []ObjectRef{dep, svc}}, nil, 0); err == nil || !strings.Contains(err.Error(), "inventory wasn't written") {
+			t.Errorf("err = %v", err)
+		}
+	})
+	t.Run("no recorder", func(t *testing.T) {
+		var none *Recorder
+		failed := errors.New("apply failed")
+		if err := none.Close(nil, config.Deploy{}, nil, failed, 0); !errors.Is(err, failed) {
+			t.Errorf("err = %v", err)
+		}
+		if err := none.Close(nil, config.Deploy{}, applied, nil, 0); err != nil {
+			t.Errorf("err = %v", err)
+		}
+	})
+}
+
+func TestPrunePlan(t *testing.T) {
+	dep, svc, oldNS := ref("apps/v1", "Deployment", "web", "web"), ref("v1", "Service", "web", "web"), ref("v1", "Namespace", "", "old")
+	cfg, f := pruneFixture(t, dep, svc, oldNS)
+	preview := func() ([]PruneItem, error) {
+		r := &Recorder{kubectl: f.kubectl, cluster: []string{"--context", "eks-dev"}, rec: Record{Deploy: "web", Project: cfg.Project}}
+		return prunePlan(cfg, "web", cfg.Deploys["web"], r)
+	}
+	items, err := preview()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The Deployment is still in the files, so it isn't mentioned.
+	if got := actions(items); got != "Service/web=pruned Namespace/old=protected" {
+		t.Errorf("plan = %q", got)
+	}
+	if len(f.deleted) != 0 || Deletions(items) != 1 {
+		t.Errorf("a preview deleted %v; deletions = %d", f.deleted, Deletions(items))
+	}
+	var out bytes.Buffer
+	PrintPrunePlan(&out, items)
+	if want := "\nno longer in the manifests:\nservice/web in web would be pruned\nnamespace/old protected: a Namespace is deleted only with prune_protected: [Namespace]\n"; out.String() != want {
+		t.Errorf("printed %q, want %q", out.String(), want)
+	}
+	out.Reset()
+	PrintPrunePlan(&out, []PruneItem{{Object: svc, Action: PruneGone}})
+	if out.Len() != 0 {
+		t.Errorf("a plan with nothing to do printed %q", out.String())
+	}
+
+	// Another project's record at the same name is not this deploy's inventory.
+	other := *cfg
+	other.Project = "github.com/example/other"
+	r := &Recorder{kubectl: f.kubectl, rec: Record{Deploy: "web", Project: other.Project}}
+	if _, err := prunePlan(&other, "web", cfg.Deploys["web"], r); err == nil || !strings.Contains(err.Error(), "isn't this deploy's") {
+		t.Errorf("another project's record: %v", err)
+	}
+
+	// No record yet: the first deploy only records.
+	delete(f.maps, "web/kest-record-web")
+	if items, err := preview(); err != nil || len(items) != 0 {
+		t.Errorf("no record: items = %v, err = %v", items, err)
+	}
+
+	// An unplaced deploy has no inventory to go by.
+	d := cfg.Deploys["two"]
+	d.Prune = true
+	cfg.Deploys["two"] = d
+	if _, err := prunePlan(cfg, "two", d, &Recorder{kubectl: f.kubectl}); err == nil || !strings.Contains(err.Error(), "nowhere to keep its inventory") {
+		t.Errorf("unplaced: %v", err)
+	}
+	if slices.Contains(f.deleted, "Service/web/web") {
+		t.Error("a preview deleted the service")
+	}
+}

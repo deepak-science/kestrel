@@ -210,13 +210,45 @@ kubectl get configmap -n gitea kest-record-gitea -o jsonpath='{.data.objects}'
 ```
 
 ```json
-[{"apiVersion":"apps/v1","kind":"Deployment","namespace":"gitea","name":"gitea"},{"apiVersion":"v1","kind":"Namespace","name":"gitea"}]
+[{"apiVersion":"apps/v1","kind":"Deployment","namespace":"gitea","name":"gitea","uid":"…"},{"apiVersion":"v1","kind":"Namespace","name":"gitea","uid":"…"}]
 ```
 
 - The list is replaced only by a whole, successful deploy: one that failed, didn't finish rolling out, or ran with passthrough arguments (which can apply part of the manifests) leaves the last good list in place.
-- An object dropped from the manifests drops out of the list at the next successful deploy. Nothing is deleted from the cluster; the list is what pruning ([pruning.md](pruning.md)) will go by.
+- An object dropped from the manifests drops out of the list at the next successful deploy. On its own the inventory deletes nothing; `prune: true` is what acts on it.
 - Turning `inventory` off removes the list at the next deploy.
 - It is off by default, needs records on, and doesn't apply to helm deploys, whose release already lists its objects. An `unplaced` deploy has nowhere to keep one and warns.
+
+#### Pruning
+
+Removing a file from a manifest dir leaves its object running. With `prune: true` a deploy deletes the objects it applied before and no longer does, going by its inventory (which `prune` turns on). The design is in [pruning.md](pruning.md).
+
+```yaml
+deploys:
+  gitea:
+    manifests: k8s-manifests/gitea
+    target: dev
+    prune: true
+    prune_protected: [PersistentVolumeClaim]   # optional, see below
+```
+
+`--diff` and `--confirm` list what the deploy would prune under the diff, and an apply prints what it did:
+
+```
+no longer in the manifests:
+configmap/old-settings in gitea would be pruned
+persistentvolumeclaim/cache in gitea protected: a PersistentVolumeClaim is deleted only with prune_protected: [PersistentVolumeClaim]
+configmap/shared in gitea left: deploy "gitea-extras" applies it
+```
+
+- **Only after a whole, successful deploy.** A failed apply, an unfinished rollout, and a deploy with passthrough arguments prune nothing. The first deploy with `prune: true` only records: what was orphaned before it still needs a manual delete.
+- **Protected kinds.** A Namespace, PersistentVolumeClaim, PersistentVolume or CustomResourceDefinition is reported and left, unless the deploy lists the kind in `prune_protected:`. It stays in the inventory, so it is reported on every deploy until it is deleted or opted in.
+- **Keep annotation.** An object annotated `kest/resource-policy: keep` or `helm.sh/resource-policy: keep` is left and forgotten. The annotation is read from the live object, so `kubectl annotate` can protect something whose file is already gone.
+- **Claimed objects.** An object that any manifest deploy on the same target still has in its files is left, so renaming a deploy or moving a file between deploys deletes nothing. The match is by kind, name and namespace.
+- **Not the same object.** An object deleted and made again by something else has another UID than the one the deploy applied, and is left.
+- **Deletion isn't waited on.** `pruned` means the delete was accepted; a finalizer can keep the object around after the deploy ends.
+- **A prune that fails fails the deploy.** The apply stands, the record says `failed`, and the objects stay in the inventory, so the next deploy, or `--changed=applied`, tries again.
+- **`kestci` prunes at most 10 objects per deploy.** A plan over that deletes nothing and fails the run; `kest deploy <app>` from a terminal has no limit.
+- A helm deploy doesn't take `prune:`: helm already deletes what a chart stops rendering. `prune: true` needs records on and a placed record.
 
 ### Versions across deploys
 
@@ -382,8 +414,9 @@ usually shouldn't).
 - **Not an image-tag pipeline.** `kest deploy` applies what's in your chart and
   values as-is — no image-tag resolution and no automatic values layering beyond
   the `values:` list you give it. Bake your own tags into values or pass `--set`.
-- **Not GitOps.** No `--prune`, no drift reconcile — `--diff` is the only read
-  path. Argo/Flux own continuous reconciliation if you want it.
+- **Not GitOps.** No reconcile loop: nothing changes on the cluster outside a
+  deploy you ran, and pruning is opt-in per deploy. Argo/Flux own continuous
+  reconciliation if you want it.
 - **Not the platform.** Cluster-tier helm (traefik, cert-manager, longhorn, …)
   belongs in terraform `helm_release` where its state lives. `deploys:` is for
   apps running *on* the platform.

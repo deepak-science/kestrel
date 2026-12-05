@@ -830,6 +830,44 @@ func TestInventoryOn(t *testing.T) {
 	}
 }
 
+func TestPruneOn(t *testing.T) {
+	on, off := true, false
+	cfg := &Config{
+		Targets: map[string]TargetConfig{"dev": {Cluster: "eks-dev"}, "quiet": {Cluster: "eks-dev", Records: &off}},
+		Deploys: map[string]Deploy{
+			"web":    {Target: "dev", Manifests: "k8s/web", Prune: true, PruneProtected: []string{"Namespace"}},
+			"silent": {Target: "quiet", Manifests: "k8s/web", Prune: true},
+		},
+	}
+	// prune goes by the inventory, so it turns it on.
+	if web := cfg.Deploys["web"]; !cfg.PruneOn(web) || !cfg.InventoryOn(web) || web.Validate("web") != nil {
+		t.Errorf("prune: true: prune %v, inventory %v, %v", cfg.PruneOn(web), cfg.InventoryOn(web), web.Validate("web"))
+	}
+	if err := cfg.validateRecords(); err == nil || !strings.Contains(err.Error(), `deploy "silent": prune: true needs records on`) {
+		t.Errorf("prune with records off: %v", err)
+	}
+	for want, d := range map[string]Deploy{
+		"manifests: deploys only":                 {Target: "dev", Chart: "grafana", Prune: true},
+		"inventory: false turns it off":           {Target: "dev", Manifests: "k8s/web", Prune: true, Inventory: &off},
+		"prune_protected does nothing without":    {Target: "dev", Manifests: "k8s/web", PruneProtected: []string{"Namespace"}},
+		`"Deployment" is not a protected kind`:    {Target: "dev", Manifests: "k8s/web", Prune: true, PruneProtected: []string{"Deployment"}},
+		`"namespace" is not a protected kind (Na`: {Target: "dev", Manifests: "k8s/web", Prune: true, PruneProtected: []string{"namespace"}},
+	} {
+		if err := d.Validate("web"); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("want %q, got %v", want, err)
+		}
+	}
+	if err := (Deploy{Target: "dev", Manifests: "k8s/web", Prune: true, Inventory: &on, PruneProtected: ProtectedKinds}).Validate("web"); err != nil {
+		t.Errorf("every protected kind opted in: %v", err)
+	}
+
+	// A machine's global config can't turn it on.
+	user := &Config{Deploys: map[string]Deploy{"web": {Target: "dev", Manifests: "k8s/web", Prune: true, PruneProtected: []string{"Namespace"}}}}
+	if d := compose(user, &Config{}).Deploys["web"]; d.Prune || d.PruneProtected != nil {
+		t.Errorf("prune came from global config: %+v", d)
+	}
+}
+
 func TestCompose_ProjectOverridesCommand(t *testing.T) {
 	user := &Config{Terraform: TerraformConfig{Command: "terraform"}}
 	project := &Config{Terraform: TerraformConfig{Command: "tofu"}}

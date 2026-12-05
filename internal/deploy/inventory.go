@@ -16,6 +16,8 @@ type ObjectRef struct {
 	Kind       string `json:"kind"`
 	Namespace  string `json:"namespace,omitempty"`
 	Name       string `json:"name"`
+	// UID is the object as applied: one of the same name made later by something else has another.
+	UID string `json:"uid,omitempty"`
 }
 
 // id identifies the object by API group and kind, not version: an object served at v1beta1 and v1 is one object.
@@ -30,7 +32,7 @@ func (o ObjectRef) id() string {
 func objectRefs(objects []kubeObject) []ObjectRef {
 	var out []ObjectRef
 	for _, o := range objects {
-		out = append(out, ObjectRef{APIVersion: o.APIVersion, Kind: o.Kind, Namespace: o.Metadata.Namespace, Name: o.Metadata.Name})
+		out = append(out, ObjectRef{APIVersion: o.APIVersion, Kind: o.Kind, Namespace: o.Metadata.Namespace, Name: o.Metadata.Name, UID: o.Metadata.UID})
 	}
 	return out
 }
