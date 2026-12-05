@@ -200,7 +200,8 @@ deploys:
 	if got := strings.Join(sel.Removed, ","); got != "gone" {
 		t.Errorf("removed = %q, want gone", got)
 	}
-	if notes := strings.Join(sel.Notes(), "\n"); !strings.Contains(notes, `deploy "gone" was removed`) {
+	// Its manifests were never committed, so git can't say where its record went.
+	if notes := strings.Join(sel.Notes(), "\n"); !strings.Contains(notes, `deploy "gone" was removed`) || !strings.Contains(notes, "where its record was can't be told (k8s/gone isn't in git at ") {
 		t.Errorf("notes = %q", notes)
 	}
 
@@ -249,6 +250,9 @@ deploys:
 	sel, err = Select(load(empty), Selection{Changed: "HEAD"})
 	if err != nil || len(sel.Names) != 0 || strings.Join(sel.Removed, ",") != "db,grafana,web" {
 		t.Errorf("last deploys removed = %+v, %v; want no names, removed db,grafana,web", sel, err)
+	}
+	if got, want := sel.RemovedRecords["grafana"], "its record is helm release grafana in the kube context's namespace, on target dev"; got != want {
+		t.Errorf("grafana's record = %q, want %q", got, want)
 	}
 	if _, err := Select(load(empty), Selection{}); err == nil {
 		t.Error("no deploys at all wasn't an error without --changed")
