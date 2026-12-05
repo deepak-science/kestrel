@@ -89,7 +89,7 @@ deploys:
 - The release description is `kest <short commit> <project>`, which is free text and carries the project in full.
 - `extra_args` is a boolean, carried on helm releases as `kest/extra-args`. The arguments themselves can hold secrets (`--set password=…`) and are never stored.
 - A record with `extra_args: true` describes a deploy the fingerprint doesn't cover (`-- --set image.tag=…` changes what is applied and no input), so `--changed=applied` reads it as unknown and selects the deploy.
-- The object list pruning needs ([pruning.md](pruning.md)) becomes a second key, `objects`, in the same ConfigMap, written only when `inventory: true`. The record is on by default; the inventory stays opt-in. pruning.md had one dedicated namespace that kest created; what the move costs orphan reporting is under open decisions.
+- The object list pruning needs ([pruning.md](pruning.md)) becomes a second key, `objects`, in the same ConfigMap, written only when `inventory: true`. The record is on by default; the inventory stays opt-in. pruning.md had one dedicated namespace that kest created; how an orphaned deploy is found without it is under Deleted deploys.
 
 ### Fingerprint
 
@@ -106,6 +106,16 @@ A hash of what the deploy applies, so "changed since last deploy" is a compariso
 - `deploy list --records` adds last deploy, commit, by, and changed-since columns. It makes one `kubectl get` per namespace that holds records, so it needs cluster credentials; without the flag the command stays offline.
 - `deploy --changed=applied` selects deploys whose fingerprint differs from their record, plus those with no record, an unreadable one, a failed one, or an unpinned chart. `--list` prints the reason per deploy.
 - No record, an unreadable record and an unreachable target all render as unknown, never as unchanged.
+
+### Deleted deploys
+
+Once a `deploys:` entry and its manifests are gone, config no longer says which namespace its record was in. A record with no deploy behind it is how `kest drift` finds an orphaned deploy ([pruning.md](pruning.md)), so it is looked for three ways, none of which needs a permission the deploy didn't.
+
+- **Across namespaces, when allowed.** `kest drift` runs `kubectl get configmaps -A -l kest/record=true` and reports each record of this project that no current deploy accounts for. Nothing asks for this grant: cluster-wide `list` on ConfigMaps reads every ConfigMap, and it is used only where the identity already has it.
+- **Otherwise the namespaces config knows.** When that list is forbidden, drift lists in each namespace a current deploy records in, and says the report covers only those. A deleted app that had a namespace to itself is not seen this way.
+- **From git, as the entry goes.** A run given a ref (`deploy --changed=<ref>`, on either binary) compares the config at that ref with the tree's. An entry present then and absent now is reported with where its record was, placed by the rules above from the old config and the old manifests. This is the one that catches an app in its own namespace, at the moment the deletion merges.
+- Helm records are release Secrets, and kest never lists Secrets across namespaces. A deleted helm deploy is found in the namespaces current helm deploys use, or from git.
+- All three only report. Removing what a deleted deploy left is pruning.md's verb, run by an operator.
 
 ### Failures
 
@@ -148,6 +158,7 @@ What kest runs, and what each needs on `configmaps` in the record's namespace:
 | later writes | same | `patch` |
 | keep `last_ok`, check project | `kubectl get configmap kest-record-<deploy>` | `get` |
 | `deploy list --records`, `--changed=applied` | `kubectl get configmaps -l kest/record=true` | `list` |
+| records of deleted deploys | `kubectl get configmaps -A -l kest/record=true` | `list` in every namespace; optional, see Deleted deploys |
 
 Helm deploys read their record with `kubectl get secrets -l owner=helm,name=<release>`, which is access helm itself already requires. That returns every revision; the record is the one with the highest `version` label. If its `status` is `deployed` its labels are the record, subject to the description rule under Failures. Any other status (`failed`, `pending-upgrade`) reads as a failed or interrupted attempt, which is unknown.
 
@@ -250,6 +261,7 @@ Out of scope here beyond the cheap half: the local state file gains the commit, 
 3. `deploy list --records`.
 4. `deploy --changed=applied`, on both binaries.
 5. Local root records.
+6. Deleted deploys: the report from git, then the lists in `kest drift` once pruning lands.
 
 ## Open decisions
 
@@ -259,7 +271,7 @@ Out of scope here beyond the cheap half: the local state file gains the commit, 
 - **Line endings.** A checkout with `core.autocrlf` hashes differently from one without. Normalise, or document it.
 - **Foreign helm upgrades.** The description rule above costs one `helm status` per helm deploy on a read. A cheaper signal would be better.
 - **`--changed=applied` with opted-out deploys.** Refuse, as above, or select them every time as it does for a missing record.
-- **Finding the records of deleted deploys.** Once a `deploys:` entry and its manifests are gone, config no longer says which namespace its record is in. Orphan reporting ([pruning.md](pruning.md)) then needs `list` on ConfigMaps across namespaces, or it covers only the namespaces current deploys use and says so. The alternative is keeping every inventory in one `record_namespace`, which brings the Role back for everyone who prunes.
+- **Removing a deploy explicitly.** Deleted deploys are reported, and a report can be ignored. If that proves too easy, an entry could be marked for removal (`state: absent`) and kept until kest has removed it, so nothing has to be discovered. Keeping every inventory in one `record_namespace` would also do it, and brings the Role back for everyone who prunes.
 - **Records off, and a lookup that fails.** A stale record the deploy can't see survives, and would be believed if records were turned back on. Stopping the deploy there is safe and would fail pipelines that opted out for want of access; the other way is a rule that a re-enabled deploy starts as unknown, which needs somewhere to remember that.
 - **Strict mode.** Whether a pipeline can ask for a failed final record write to fail the deploy.
 - **The record under drift and pruning.** A ConfigMap in the app's namespace that git doesn't contain has to be exempt, by label, from orphan reporting.
