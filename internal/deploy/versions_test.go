@@ -157,6 +157,15 @@ func TestVersionsErrors(t *testing.T) {
 		"blank":   {Chart: "charts/blank", Target: "dev"},
 		"nochart": {Chart: "charts/nochart", Target: "dev"},
 	})
+	cfg.Deploys["empty"] = config.Deploy{Target: "dev"}
+	cfg.Deploys["both"] = config.Deploy{Chart: "charts/blank", Manifests: "k8s/bad", Target: "dev"}
+	for name, want := range map[string]string{"empty": "set either chart:", "both": "only one of chart: or manifests:"} {
+		if _, err := Versions(cfg, []string{name}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err = %v, want %q", name, err, want)
+		}
+	}
+	delete(cfg.Deploys, "empty")
+	delete(cfg.Deploys, "both")
 	for name, want := range map[string]string{"bad": "broken.yaml", "gone": "k8s/gone", "blank": "sets no version", "nochart": "Chart.yaml"} {
 		_, err := Versions(cfg, []string{name})
 		if err == nil || !strings.Contains(err.Error(), want) || !strings.HasPrefix(err.Error(), name+": ") {

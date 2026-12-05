@@ -16,7 +16,12 @@ func unmatchedRootKeys(c *config.Config, roots []swoop.Root) []string {
 	var unmatched []string
 	for key := range c.Roots {
 		norm := strings.Trim(filepath.ToSlash(key), "/")
-		if !slices.ContainsFunc(roots, func(r swoop.Root) bool { return within(norm, filepath.ToSlash(r.Path)) }) {
+		// The rule Config.RootTarget binds by: "." is a root at the base dir itself, not every root.
+		matches := func(r swoop.Root) bool {
+			path := strings.Trim(filepath.ToSlash(r.Path), "/")
+			return path == norm || strings.HasPrefix(path, norm+"/")
+		}
+		if !slices.ContainsFunc(roots, matches) {
 			unmatched = append(unmatched, key)
 		}
 	}

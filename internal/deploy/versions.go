@@ -66,6 +66,10 @@ func Versions(cfg *config.Config, names []string) (VersionReport, error) {
 
 	for _, name := range names {
 		d := cfg.Deploys[name]
+		// An entry with no source, or both, has no kind and would drop out of a report that still counts it.
+		if err := d.Validate(name); err != nil {
+			return report, err
+		}
 		switch d.Kind() {
 		case config.DeployHelm:
 			report.Unrendered = append(report.Unrendered, name)

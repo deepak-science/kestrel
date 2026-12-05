@@ -20,6 +20,13 @@ func TestUnmatchedRootKeys(t *testing.T) {
 	if got, want := unmatchedRootKeys(c, roots), []string{"live/pro", "live/stage"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("unmatchedRootKeys = %v, want %v", got, want)
 	}
+	dot := &config.Config{Roots: map[string]config.RootConfig{".": {Target: "dev"}}}
+	if got := unmatchedRootKeys(dot, roots); len(got) != 1 {
+		t.Errorf(`"." with only descendant roots: got %v, want it unmatched`, got)
+	}
+	if got := unmatchedRootKeys(dot, []swoop.Root{{Path: "."}}); got != nil {
+		t.Errorf(`"." with a root at the base dir: got %v`, got)
+	}
 	if got := unmatchedRootKeys(&config.Config{}, nil); got != nil {
 		t.Errorf("no roots: keys: got %v", got)
 	}
