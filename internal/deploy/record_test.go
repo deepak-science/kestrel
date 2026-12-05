@@ -245,6 +245,10 @@ func (f *fakeCluster) kubectl(args []string, stdin []byte) (string, string, erro
 		return f.live[liveKey(args)], "", nil
 	case args[0] == "api-resources":
 		return fakeAPIResources, "", nil
+	case args[0] == "delete" && args[1] == "configmap":
+		f.deleted = append(f.deleted, "record "+args[4]+"/"+args[2])
+		delete(f.maps, args[4]+"/"+args[2])
+		return "", "", nil
 	case args[0] == "delete":
 		if f.beforeDelete != nil {
 			f.beforeDelete()

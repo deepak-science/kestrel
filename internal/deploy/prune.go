@@ -157,6 +157,8 @@ type pruner struct {
 	// protected are the protected kinds the deploy lets pruning delete.
 	protected []string
 	claims    []claim
+	// optIn says how a protected kind is opted in, with KIND for the kind. Empty is a deploy's prune_protected:.
+	optIn string
 }
 
 func (p pruner) objectArgs(verb string, o ObjectRef) []string {
@@ -225,7 +227,7 @@ func (p pruner) judge(o ObjectRef) PruneItem {
 	case live.Metadata.UID != o.UID:
 		item.Action, item.Why = PruneForeign, "it isn't the object this deploy applied: that one was deleted, and something made another of the same name"
 	case slices.Contains(config.ProtectedKinds, o.Kind) && !slices.Contains(p.protected, o.Kind):
-		item.Action, item.Why = PruneProtected, fmt.Sprintf("a %s is deleted only with prune_protected: [%s]", o.Kind, o.Kind)
+		item.Action, item.Why = PruneProtected, fmt.Sprintf("a %s is deleted only with %s", o.Kind, strings.ReplaceAll(cmp.Or(p.optIn, "prune_protected: [KIND]"), "KIND", o.Kind))
 	default:
 		item.Action = PruneDelete
 	}

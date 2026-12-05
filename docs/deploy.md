@@ -125,7 +125,7 @@ Nothing changed is not an error: kest says so and exits 0. A `deploys:` entry re
 note: deploy "gitea" was removed from .kestconfig since 3f2a9c1e4b5d; nothing deploys it now, and its objects are still on the cluster; its record is ConfigMap kest-record-gitea in namespace gitea, on target dev
 ```
 
-For a helm deploy that is the release and its namespace. A deploy that had records off, or nowhere to keep one, is reported as such, with a reminder that a record from before may remain. The record is the last thing left that says what the deploy was; delete it with the rest.
+For a helm deploy that is the release and its namespace. A deploy that had records off, or nowhere to keep one, is reported as such, with a reminder that a record from before may remain. The record is the last thing left that says what the deploy was; delete it with the rest, or let [`deploy --remove`](#removing-a-deploy) do both.
 
 `--list` prints the selection, one name per line, and deploys nothing. It works with `--target` and `--changed`, or alone for every deploy. `--list --json` prints a JSON array.
 
@@ -251,6 +251,33 @@ configmap/shared in gitea left: deploy "gitea-extras" applies it
 - **A prune that fails fails the deploy.** The apply stands, the record says `failed`, and the objects stay in the inventory, so the next deploy, or `--changed=applied`, tries again.
 - **`kestci` prunes at most 10 objects per deploy.** A plan over that deletes nothing and fails the run; `kest deploy <app>` from a terminal has no limit.
 - A helm deploy doesn't take `prune:`: helm already deletes what a chart stops rendering. `prune: true` needs records on and a placed record.
+
+#### Removing a deploy
+
+Deleting a `deploys:` entry, or pointing it at another target, leaves the app running where it was, with no entry left to deploy or prune. `kest drift` reports it as [orphaned](drift.md#objects-and-deploys-that-left-git); `--remove` deletes it:
+
+```sh
+kest deploy --remove docs --target dev
+```
+
+```
+docs on target dev:
+  orphaned: it is no longer in .kestconfig; its record is ConfigMap kest-record-docs in namespace docs, last deployed 2026-01-15T10:04:05Z at commit 3f2a9c1e5b7d by kestci
+  it applied 3 object(s): deployment.apps/docs in docs, service/docs in docs, namespace/docs
+
+deployment.apps/docs in docs would be pruned
+service/docs in docs would be pruned
+namespace/docs protected: a Namespace is deleted only with --prune-protected Namespace
+
+Delete 2 object(s) of docs from dev? [y/N]
+```
+
+- It goes by the inventory in the deploy's record, with the guardrails of a prune: protected kinds need `--prune-protected Kind,…`, the keep annotation and the UID are honoured, and what a deploy still in `.kestconfig` applies is left.
+- The record is deleted once nothing it lists is left. If something was held back, the record stays, listing only that, and the command exits non-zero.
+- A helm deploy's orphan is its release, which is uninstalled with `helm uninstall`.
+- A deploy that kept no inventory can't be removed this way: kest doesn't know which objects were its own. The error gives the command that deletes its record once you have deleted the rest.
+- It finds the record the way `kest drift` does, with the same limits on how far it can see.
+- It always asks, so it needs a terminal, and it is not in `kestci`: a deleted config line doesn't delete an app unattended. A deploy still in `.kestconfig` for that target is refused.
 
 ### Versions across deploys
 

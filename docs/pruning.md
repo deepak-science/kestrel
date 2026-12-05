@@ -1,6 +1,6 @@
 # Pruning manifest deploys — design
 
-Status: **partly implemented.** The inventory is written (`inventory: true`) and a deploy prunes by it (`prune: true`); see [deploy.md](deploy.md#pruning). `kest drift` reports orphaned objects and deploys ([drift.md](drift.md#objects-and-deploys-that-left-git)). `deploy --remove` is not built. Open decisions are listed at the end.
+Status: **implemented.** The inventory is written (`inventory: true`) and a deploy prunes by it (`prune: true`); see [deploy.md](deploy.md#pruning). `kest drift` reports orphaned objects and deploys ([drift.md](drift.md#objects-and-deploys-that-left-git)). `kest deploy --remove` deletes what an orphaned deploy left. Open decisions are listed at the end.
 
 ## Problem
 
@@ -99,6 +99,8 @@ kest deploy --remove hello --target homelab
 
 It lists the owned set, prompts, deletes with the same guardrails as a prune, then deletes the inventory (or uninstalls the release for a helm deploy).
 
+As built ([deploy.md](deploy.md#removing-a-deploy)): `kest` only, always prompting. Protected kinds are opted in with `--prune-protected`. A record with objects still held is kept, listing only those. A deploy that had records and no inventory is refused, since nothing says which objects were its own.
+
 ## What this is not
 
 The inventory is the same idea as a helm release record, and that is the only part of helm kest takes on. No revision history, no rollback, no hooks, no stored manifests. A deploy that needs those should be a chart.
@@ -117,6 +119,6 @@ It is also not a reconcile loop: nothing is deleted outside a deploy or remove t
 ## Open decisions
 
 - **Project identity.** Two repos deploying an app of the same name to one cluster would share an inventory name. Either an explicit `project:` key in `.kestconfig`, or a name derived from something stable.
-- **kestci and orphaned deploys.** Report only, or allowed to remove. Report only is the safer default: a deleted config line shouldn't delete an app unattended.
+- **kestci and orphaned deploys.** Built as report only: `kestci drift` lists them and only `kest deploy --remove` deletes. Whether `kestci` should ever be allowed to is still open.
 - **kestci and pruning.** Built as: `prune: true` applies unattended, capped at 10 deletions per deploy. Whether the cap is right, and whether it should be configurable, is still open.
 - **Protected kinds.** Built as the four kinds above with `prune_protected:` per deploy. Whether the list is right is still open.
