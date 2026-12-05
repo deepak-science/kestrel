@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"bytes"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -202,5 +203,86 @@ func TestInventory_UnplacedWarns(t *testing.T) {
 	}
 	if r.Inventory() || !strings.Contains(out.String(), "nowhere to keep it") {
 		t.Errorf("unplaced: asks = %v, output %q", r.Inventory(), out.String())
+	}
+}
+
+// A deploy that grows a second namespace and has no record_namespace loses its placement, not its list.
+func TestInventory_BecomingUnplacedKeepsTheList(t *testing.T) {
+	on := true
+	cfg, f := recordFixture(t)
+	cfg.Inventory = &on
+	cfg.Deploys["two"] = withRecordNamespace(cfg.Deploys["two"], "one")
+	var out bytes.Buffer
+	a := ObjectRef{APIVersion: "v1", Kind: "ConfigMap", Namespace: "one", Name: "a"}
+	r, _ := startManifest(cfg, f, "two", &out)
+	_ = r.Finish(true, []ObjectRef{a})
+
+	cfg.Deploys["two"] = withRecordNamespace(cfg.Deploys["two"], "")
+	r, err := startManifest(cfg, f, "two", &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = r.Finish(false, nil)
+	if got, rec := refNames(f.inventory("one", "two")), f.record("one", "two"); got != "ConfigMap/a" || rec.Result != ResultOff {
+		t.Errorf("the record left behind: inventory %q, result %s", got, rec.Result)
+	}
+
+	// Placed again, the list is picked up from where it was left.
+	cfg.RecordNamespace = "records"
+	r, _ = startManifest(cfg, f, "two", &out)
+	_ = r.Finish(false, nil)
+	if got := refNames(f.inventory("records", "two")); got != "ConfigMap/a" {
+		t.Errorf("inventory once placed again = %q", got)
+	}
+}
+
+// A move whose cleanup failed leaves an old list behind. Moving back must not let it replace the newer one.
+func TestInventory_MovingBackKeepsTheNewerList(t *testing.T) {
+	on := true
+	cfg, f := recordFixture(t)
+	cfg.Inventory = &on
+	// One object, as each list has it.
+	a := ObjectRef{APIVersion: "example.com/v1alpha1", Kind: "ConfigMap", Namespace: "one", Name: "a"}
+	fresh := ObjectRef{APIVersion: "example.com/v1", Kind: "ConfigMap", Namespace: "one", Name: "a"}
+	b := ObjectRef{APIVersion: "v1", Kind: "ConfigMap", Namespace: "two", Name: "b"}
+	stale, _ := encodeInventory([]ObjectRef{a})
+	newer, _ := encodeInventory([]ObjectRef{fresh, b})
+	retired := Record{Project: cfg.Project, Deploy: "two", Result: ResultOff}
+	f.put("one", retired)
+	f.maps["one/kest-record-two"].Data[inventoryKey] = stale
+	f.put("two", Record{Project: cfg.Project, Deploy: "two", Result: ResultOK})
+	f.maps["two/kest-record-two"].Data[inventoryKey] = newer
+
+	cfg.Deploys["two"] = withRecordNamespace(cfg.Deploys["two"], "one")
+	var out bytes.Buffer
+	r, err := startManifest(cfg, f, "two", &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = r.Finish(false, nil)
+	got := f.inventory("one", "two")
+	if refNames(got) != "ConfigMap/a ConfigMap/b" || got[0] != fresh {
+		t.Errorf("inventory after moving back = %+v", got)
+	}
+}
+
+func TestMergeInventories(t *testing.T) {
+	one, _ := encodeInventory([]ObjectRef{webDeployment})
+	two, _ := encodeInventory([]ObjectRef{webService, webDeployment})
+	if got := mergeInventories(nil); got != "" {
+		t.Errorf("no lists = %q", got)
+	}
+	if got := mergeInventories([]string{"", one, ""}); got != one {
+		t.Errorf("one list = %q", got)
+	}
+	if got := mergeInventories([]string{one, "not json", two}); got != two {
+		t.Errorf("merged = %q, want %q", got, two)
+	}
+}
+
+func TestApplied_LeavesOutInventory(t *testing.T) {
+	on := true
+	if !reflect.DeepEqual(applied(config.Deploy{Manifests: "k8s/web", Inventory: &on}), applied(config.Deploy{Manifests: "k8s/web"})) {
+		t.Error("inventory: true changes what counts as the deploy's inputs")
 	}
 }

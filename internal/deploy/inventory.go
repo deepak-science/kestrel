@@ -40,10 +40,32 @@ func objectRefs(objects []kubeObject) []ObjectRef {
 // encodeInventory renders the applied set for the record, sorted and without repeats so the same set always writes the same value.
 func encodeInventory(objects []ObjectRef) (string, error) {
 	sorted := slices.Clone(objects)
-	slices.SortFunc(sorted, func(a, b ObjectRef) int { return cmp.Compare(a.id(), b.id()) })
+	slices.SortStableFunc(sorted, func(a, b ObjectRef) int { return cmp.Compare(a.id(), b.id()) })
 	sorted = slices.CompactFunc(sorted, func(a, b ObjectRef) bool { return a.id() == b.id() })
 	body, err := json.Marshal(sorted)
 	return string(body), err
+}
+
+// mergeInventories joins lists into one. An object in more than one keeps its first entry, so the newest list goes first.
+func mergeInventories(lists []string) string {
+	lists = slices.DeleteFunc(lists, func(l string) bool { return l == "" })
+	switch len(lists) {
+	case 0:
+		return ""
+	case 1:
+		return lists[0]
+	}
+	var all []ObjectRef
+	for _, l := range lists {
+		// A list that can't be read adds nothing.
+		objects, _ := decodeInventory(l)
+		all = append(all, objects...)
+	}
+	merged, err := encodeInventory(all)
+	if err != nil {
+		return lists[0]
+	}
+	return merged
 }
 
 func decodeInventory(value string) ([]ObjectRef, error) {

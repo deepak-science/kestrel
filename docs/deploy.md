@@ -215,7 +215,7 @@ kubectl get configmap -n gitea kest-record-gitea -o jsonpath='{.data.objects}'
 
 - The list is replaced only by a whole, successful deploy: one that failed, didn't finish rolling out, or ran with passthrough arguments (which can apply part of the manifests) leaves the last good list in place.
 - An object dropped from the manifests drops out of the list at the next successful deploy. On its own the inventory deletes nothing; `prune: true` is what acts on it.
-- Turning `inventory` off removes the list at the next deploy.
+- Turning `inventory` off removes the list at the next deploy. Like the other record settings it isn't one of the deploy's inputs, so changing it doesn't select the deploy under `--changed`; the list appears, or goes, the next time the deploy runs.
 - It is off by default, needs records on, and doesn't apply to helm deploys, whose release already lists its objects. An `unplaced` deploy has nowhere to keep one and warns.
 
 #### Pruning
