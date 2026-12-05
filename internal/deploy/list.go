@@ -4,12 +4,13 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/deepak-science/kestrel/internal/config"
 )
 
-// Row is one deploy as `kest deploy list` shows it. Everything comes from config and git; no cluster is asked.
+// Row is one deploy as `kest deploy list` shows it. Everything but Status comes from config and git, with no cluster asked.
 type Row struct {
 	Name      string
 	Kind      string
@@ -25,10 +26,17 @@ type Row struct {
 	DirtyUnknown bool
 	// Record is where the deploy's record is expected: a namespace, "release" for helm, "off", "unplaced", or "?" when the manifests can't be read.
 	Record string
+	// Status is the record read back from the cluster, for --records. Nil keeps the table offline.
+	Status *RecordStatus
 }
 
 // Rows describes the named deploys. Outside a git repo, or before the first commit, nothing is dirty.
-func Rows(cfg *config.Config, names []string) []Row {
+// records, when given, are those deploys' records as read from their clusters.
+func Rows(cfg *config.Config, names []string, records []RecordStatus) []Row {
+	status := map[string]*RecordStatus{}
+	for i := range records {
+		status[records[i].Name] = &records[i]
+	}
 	// Dirty is --changed against HEAD, so an uncommitted edit to a deploy's .kestconfig entry counts like one to its files.
 	dirty, _ := changedSince(cfg, names, "HEAD")
 	linked := symlinkedInputs(cfg, names)
@@ -37,6 +45,7 @@ func Rows(cfg *config.Config, names []string) []Row {
 		d := cfg.Deploys[name]
 		r := Row{Name: name, Kind: d.Kind(), Target: d.Target, Namespace: d.Namespace, Source: d.Manifests, Version: d.Version, Dirty: slices.Contains(dirty.Names, name)}
 		r.DirtyUnknown = !r.Dirty && len(linked[name]) > 0
+		r.Status = status[name]
 		r.Record = "?"
 		if place, err := PlaceRecord(cfg, name); err == nil {
 			r.Record = place.String()
@@ -58,8 +67,13 @@ func PrintRows(w io.Writer, rows []Row) {
 		return s
 	}
 	unknown, unplaced := false, false
+	records := slices.ContainsFunc(rows, func(r Row) bool { return r.Status != nil })
 	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "NAME\tKIND\tTARGET\tNAMESPACE\tSOURCE\tVERSION\tRECORD\tDIRTY")
+	header := "NAME\tKIND\tTARGET\tNAMESPACE\tSOURCE\tVERSION\tRECORD\tDIRTY"
+	if records {
+		header += "\tLAST DEPLOY\tCOMMIT\tBY\tCHANGED"
+	}
+	_, _ = fmt.Fprintln(tw, header)
 	for _, r := range rows {
 		unplaced = unplaced || r.Record == "unplaced"
 		dirty := ""
@@ -70,7 +84,26 @@ func PrintRows(w io.Writer, rows []Row) {
 			unknown = true
 			dirty = "?"
 		}
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Name, dash(r.Kind), r.Target, dash(r.Namespace), r.Source, dash(r.Version), r.Record, dirty)
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s", r.Name, dash(r.Kind), r.Target, dash(r.Namespace), r.Source, dash(r.Version), r.Record, dirty)
+		if records {
+			at, commit, by, changed := "", "", "", ""
+			if st := r.Status; st != nil {
+				if rec := st.Record; rec != nil {
+					at, commit, by = rec.At, rec.Commit, strings.TrimSpace(rec.By+" "+rec.Version)
+					if len(commit) > 12 {
+						commit = commit[:12]
+					}
+					if rec.Dirty {
+						commit += "*"
+					}
+				}
+				if changed = st.Reason; changed == "" {
+					changed = "no"
+				}
+			}
+			_, _ = fmt.Fprintf(tw, "\t%s\t%s\t%s\t%s", dash(at), dash(commit), dash(by), dash(changed))
+		}
+		_, _ = fmt.Fprintln(tw)
 	}
 	_ = tw.Flush()
 	_, _ = fmt.Fprintf(w, "\n%d deploy(s)\n", len(rows))

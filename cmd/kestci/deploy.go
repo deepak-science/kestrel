@@ -143,7 +143,7 @@ func ciDeploySingleApp(name string, extra []string) error {
 }
 
 func ciDeployAllApps(extra []string) error {
-	sel, err := deploy.Select(cfg, deploy.Selection{Target: deployTargetFltr, Changed: deployChanged})
+	sel, err := deploy.Select(cfg, deploy.Selection{Target: deployTargetFltr, Changed: deployChanged, Ambient: true})
 	if err != nil {
 		return err
 	}
@@ -170,7 +170,7 @@ func ciDeployAllApps(extra []string) error {
 func init() {
 	deployCmd.Flags().BoolVar(&deployAllApps, "all", false, "deploy all configured apps")
 	deployCmd.Flags().StringVar(&deployTargetFltr, "target", "", "filter apps by target (used with --all, --changed or --list)")
-	deployCmd.Flags().StringVar(&deployChanged, "changed", "", "deploy only apps whose manifests, chart, values, deploy scripts or .kestconfig entry changed vs the merge-base with main/master, or vs a ref (--changed=<sha>); needs git history")
+	deployCmd.Flags().StringVar(&deployChanged, "changed", "", "deploy only apps whose manifests, chart, values, deploy scripts or .kestconfig entry changed vs the merge-base with main/master, or vs a ref (--changed=<sha>), which needs git history; or vs what its deploy record says was last applied (--changed=applied), which needs the cluster and no history")
 	deployCmd.Flags().Lookup("changed").NoOptDefVal = "true"
 	deployCmd.Flags().BoolVar(&deployList, "list", false, "print the apps that would be deployed (all, or narrowed by --target / --changed) and deploy nothing")
 	deployCmd.Flags().BoolVar(&deployJSON, "json", false, "with --list, print a JSON array, e.g. for a job matrix")

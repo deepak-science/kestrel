@@ -44,7 +44,8 @@ the executor automatically. The deploy's target determines the cluster — no
 kubeconfig, or EKS.
 
 Use --all to deploy every app (optionally filtered by --target), --changed for
-only the apps whose inputs changed in git, --list to print that selection
+only the apps whose inputs changed in git (--changed=applied: since each was
+last deployed, going by its deploy record), --list to print that selection
 without deploying, --diff for a read-only preview (kubectl diff / helm
 --dry-run), and --force to bypass guards.
 Args after -- are passed through to helm/kubectl.`,
@@ -177,7 +178,33 @@ func diffAndConfirm(name string, d config.Deploy, res deploy.Resolution, extra [
 	return true, nil
 }
 
+// ensureSSOForTargets signs in to the AWS accounts behind the deploys' targets, ahead of a read that spans them.
+// A target that doesn't resolve is left to the read to report.
+func ensureSSOForTargets(target string) error {
+	names := cfg.DeployNames()
+	if target != "" {
+		names = cfg.DeploysForTarget(target)
+	}
+	seen := map[string]bool{}
+	for _, name := range names {
+		res, err := deploy.Resolve(cfg, cfg.Deploys[name].Target)
+		if err != nil || res.AwsProfile == "" || seen[res.AwsProfile] {
+			continue
+		}
+		seen[res.AwsProfile] = true
+		if err := ensureSSOSession(res.AwsProfile); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func deployAllAppsRun(extra []string) error {
+	if deployChanged == deploy.ChangedApplied {
+		if err := ensureSSOForTargets(deployTargetFltr); err != nil {
+			return err
+		}
+	}
 	sel, err := deploy.Select(cfg, deploy.Selection{Target: deployTargetFltr, Changed: deployChanged})
 	if err != nil {
 		return err
@@ -218,7 +245,7 @@ func runDeployScripts(name string, scripts []string) error {
 func init() {
 	deployCmd.Flags().BoolVar(&deployAllApps, "all", false, "deploy all configured apps")
 	deployCmd.Flags().StringVar(&deployTargetFltr, "target", "", "filter apps by target (used with --all, --changed or --list)")
-	deployCmd.Flags().StringVar(&deployChanged, "changed", "", "deploy only apps whose manifests, chart, values, deploy scripts or .kestconfig entry changed vs the merge-base with main/master, or vs a ref (--changed=HEAD~1)")
+	deployCmd.Flags().StringVar(&deployChanged, "changed", "", "deploy only apps whose manifests, chart, values, deploy scripts or .kestconfig entry changed vs the merge-base with main/master, vs a ref (--changed=HEAD~1), or vs what its deploy record says was last applied (--changed=applied, reads the cluster)")
 	deployCmd.Flags().Lookup("changed").NoOptDefVal = "true"
 	deployCmd.Flags().BoolVar(&deployList, "list", false, "print the apps that would be deployed (all, or narrowed by --target / --changed) and deploy nothing")
 	deployCmd.Flags().BoolVar(&deployJSON, "json", false, "with --list, print a JSON array")

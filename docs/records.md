@@ -1,6 +1,6 @@
 # Deploy records — design
 
-Status: **partly implemented.** Records are written (steps 1 and 2 under "Order of work"); nothing reads them yet, so `deploy list --records` and `--changed=applied` don't exist. The claims under "Spike results" were run against a disposable local cluster (Kubernetes 1.35, kubectl 1.37, helm 3.17.3 and 4.3.1). Open decisions are listed at the end.
+Status: **partly implemented.** Records are written and read back: `deploy list --records` and `deploy --changed=applied` exist (steps 1 to 4 under "Order of work"). Root records and deleted deploys don't. The claims under "Spike results" were run against a disposable local cluster (Kubernetes 1.35, kubectl 1.37, helm 3.17.3 and 4.3.1). Open decisions are listed at the end.
 
 ## Problem
 
@@ -109,7 +109,8 @@ A hash of what the deploy applies, so "changed since last deploy" is a compariso
 
 - `deploy list --records` adds last deploy, commit, by, and changed-since columns. It makes one `kubectl get` per namespace that holds records, so it needs cluster credentials; without the flag the command stays offline.
 - `deploy --changed=applied` selects deploys whose fingerprint differs from their record, plus those with no record, an unreadable one, a failed one, or an unpinned chart. `--list` prints the reason per deploy.
-- No record, an unreadable record and an unreachable target all render as unknown, never as unchanged.
+- No record, an unreadable record and an unreachable target all render as unknown, never as unchanged. A namespace that refuses the list is unknown for its deploys alone; any other failure is taken for the cluster, and the target's remaining deploys aren't asked.
+- `applied` is not a git ref here. A branch of that name is `--changed=refs/heads/applied`.
 
 ### Deleted deploys
 
@@ -168,7 +169,7 @@ What kest runs, and what each needs on `configmaps` in the record's namespace:
 | `deploy list --records`, `--changed=applied` | `kubectl get configmaps -l kest/record=true` | `list` |
 | records of deleted deploys | `kubectl get configmaps -A -l kest/record=true` | `list` in every namespace; optional, see Deleted deploys |
 
-Helm deploys read their record with `kubectl get secrets -l owner=helm,name=<release>`, which is access helm itself already requires. That returns every revision; the record is the one with the highest `version` label. If its `status` is `deployed` its labels are the record, subject to the description rule under Failures. Any other status (`failed`, `pending-upgrade`) reads as a failed or interrupted attempt, which is unknown.
+Helm deploys read their record with `kubectl get secrets -l owner=helm,name=<release>`, which is access helm itself already requires. That returns every revision; the record is the one with the highest `version` label. If its `status` is `deployed` its labels are the record, subject to the description rule under Failures. The description is in the release itself, so that rule costs one `kubectl get` of the newest revision's Secret, and one more for the revision a rollback names; a rollback to a revision helm's history no longer holds reads as unknown. Any other status (`failed`, `pending-upgrade`) reads as a failed or interrupted attempt, which is unknown.
 
 `kest doctor` checks each target with `kubectl auth can-i` and prints which records it couldn't write.
 

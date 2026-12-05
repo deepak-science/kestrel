@@ -96,7 +96,9 @@ kest deploy --all --target homelab   # every app on a target
 kest deploy --changed                # apps whose inputs changed since the merge-base with main
 kest deploy --changed=HEAD~1         # ...or since a ref
 kest deploy --list --changed=HEAD~1  # print that selection, deploy nothing
+kest deploy --changed=applied        # apps whose inputs differ from what was last deployed, by their records
 kest deploy list                     # table of every deploy: kind, target, source, version, dirty
+kest deploy list --records           # ...plus each one's last deploy, read from the cluster
 kest versions --only deploys         # chart versions and manifest images across deploys, skew flagged
 kest deploy gitea -- --validate=strict  # pass extra args straight to kubectl/helm
 kest deploy gitea --force            # bypass guards (CI-only, clean-worktree, branch)
@@ -123,6 +125,27 @@ Nothing changed is not an error: kest says so and exits 0. A `deploys:` entry re
 
 A `--changed` batch deploys in name order and stops at the first failure, like `--all`.
 
+#### Since the last deploy: `--changed=applied`
+
+`--changed=applied` asks the cluster and not git: it reads each deploy's [record](#deploy-records) and selects the deploys whose inputs no longer match it. The inputs are the same ones, compared by a fingerprint of their content, so it needs no git history and counts uncommitted edits. It needs cluster credentials, `--list` included.
+
+A deploy is left out only when its record says the last deploy succeeded with exactly these inputs. Everything short of that selects it, and kest prints why:
+
+| Reason | Meaning |
+|---|---|
+| `inputs changed` | the fingerprint differs from the record's |
+| `no record` | never deployed with records on, or the record is gone; `(unplaced)` when there is nowhere to keep one |
+| `last deploy failed`, `last deploy didn't finish` | the record is of a failure, or of a deploy that was killed or is still running |
+| `last deployed with passthrough arguments` | arguments after `--` changed what was applied, and the fingerprint doesn't cover them |
+| `release was upgraded outside kest` | a `helm upgrade` kest didn't run is the release's current revision |
+| `chart version isn't pinned` | a remote chart with no `version:` installs whatever is newest |
+| `can't read target …`, `not allowed to read it: …` | the cluster or the namespace couldn't be asked |
+
+- A failed deploy is retried on the next run, which `--changed=<ref>` can't do once the ref has moved past it.
+- A change made on the cluster by hand isn't seen: the record still matches git. `kest drift` finds those.
+- A deploy with `records: false` has nothing to compare. A selection that includes one is refused; narrow it with `--target`, or deploy that one by name.
+- A branch called `applied` is `--changed=refs/heads/applied`.
+
 ### Listing deploys
 
 `kest deploy list` prints what `.kestconfig` defines, from config and git alone:
@@ -139,6 +162,16 @@ grafana  helm      prod    monitoring grafana/grafana     8.0.0    release
 
 `DIRTY` marks a deploy with uncommitted changes to one of its [inputs](#deploying-what-changed), staged or not, untracked files included. A `?` there means an input is a symlink, so kest can't tell. `--target` and `--changed[=<ref>]` narrow the table. It says nothing about the cluster; `kest drift` does that. For bare names in a script, use `kest deploy --list`.
 
+`--records` reads each deploy's record from its cluster and adds four columns:
+
+```
+NAME     ...  RECORD   DIRTY  LAST DEPLOY           COMMIT         BY            CHANGED
+gitea    ...  gitea    *      2026-01-15T10:04:05Z  3f2a9c1e4b5d   kestci 2.0.0  inputs changed
+grafana  ...  release         2026-01-12T08:30:00Z  9b1d07c2aa41*  kest 2.0.0    no
+```
+
+`CHANGED` is `no`, or the reason [`--changed=applied`](#since-the-last-deploy---changedapplied) would select the deploy. A `*` after the commit means the deploy was made from a tree with uncommitted changes to its inputs. The read is one `kubectl get` per namespace that holds records, plus one or two per helm release. A cluster that can't be reached shows as a reason, not an error.
+
 `kest doctor` warns about a manifest or chart directory that no `deploys:` entry uses, going by the directories `kest config init` would propose. List the ones meant to have none under `coverage.ignore_dirs`.
 
 ### Deploy records
@@ -152,7 +185,7 @@ Every real apply leaves a record of itself on the cluster: the commit, a fingerp
   kubectl get configmap -n gitea kest-record-gitea -o jsonpath='{.data.record}'
   ```
 
-A manifest deploy whose objects span namespaces, or name none, needs to be told where: `record_namespace:` on the deploy, on its target, or at the top of `.kestconfig`. Without one it is `unplaced` and has no record. The identity deploying needs `get`, `create` and `patch` on ConfigMaps in that namespace; the built-in `edit` role has them. [records.md](records.md#permissions) has a Role for a namespace of its own.
+A manifest deploy whose objects span namespaces, or name none, needs to be told where: `record_namespace:` on the deploy, on its target, or at the top of `.kestconfig`. Without one it is `unplaced` and has no record. The identity deploying needs `get`, `create` and `patch` on ConfigMaps in that namespace, and `list` to read records back; the built-in `edit` role has them. [records.md](records.md#permissions) has a Role for a namespace of its own.
 
 ```yaml
 project: platform           # names the project in records; defaults to the origin remote
