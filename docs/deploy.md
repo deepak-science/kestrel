@@ -291,6 +291,37 @@ kubectl delete CustomResourceDefinition.apiextensions.k8s.io gadgets.example.com
 
 To keep either one, on purpose and for good, annotate it with the second command the deploy printed. It is reported once more as `kept` and then forgotten.
 
+#### Removing a deploy
+
+Taking an entry out of `deploys:` leaves everything it applied running, and no deploy is left to prune it. [`kest drift`](drift.md#objects-and-deploys-that-left-git) reports it as orphaned. To have kest delete what it left, say so in `.kestconfig`:
+
+```yaml
+removed:
+  - deploy: docs
+    target: dev
+    prune_protected: [PersistentVolumeClaim]   # optional
+    prune_limit: 25                            # optional, default 10
+```
+
+A removal runs wherever a deploy to that target would: `kest deploy docs` (the name now finds the `removed:` entry), and after the deploys of any `--all` or `--changed` run, under `kestci` too. `--diff` previews it and `--confirm` asks first.
+
+```
+info: removing docs from target dev (removed: in .kestconfig)
+configmap/settings in docs pruned
+service/docs in docs pruned
+namespace/docs left: a Namespace is never pruned, since deleting one deletes everything in it, whoever put it there
+    once nothing else needs it: kubectl delete Namespace docs --context my-cluster
+    to keep it: kubectl annotate Namespace docs kest/resource-policy=keep --context my-cluster
+docs: 1 object(s) of it are left on target dev, for the reasons above; its record stays until they are settled
+```
+
+- **Same rules as a prune.** It goes by the inventory in the deploy's record and deletes only the plain case. A Namespace or CRD is left, a protected kind needs `prune_protected:` on the entry, anything unclear or over `prune_limit` holds the run back with a warning, and a delete the cluster refuses fails the run. An object a current deploy has in its files is left to that deploy.
+- **The record goes last.** Once nothing the record lists is left to settle, its ConfigMap is deleted and the output says the entry can go. Until then the record stays and each run picks up where the last one stopped. An app with a namespace to itself usually ends with you deleting that namespace by hand, which takes the record with it.
+- **A helm deploy** is removed with `helm uninstall` of its release, unless an install or upgrade of it is under way.
+- **A deploy that kept no inventory** can't be removed this way: kest never knew what it applied. The output gives the command to delete its record once you have deleted its objects.
+- **Then delete the entry.** Left in place it costs one lookup per run and prints `nothing of it is left`. A name can't be under both `deploys:` and `removed:` for one target.
+- The record is found the way drift finds orphans, so an identity that can't list ConfigMaps across namespaces only sees records in the namespaces current deploys use. The run says so when it finds nothing.
+
 ### Versions across deploys
 
 `kest versions` prints, under its table for terraform roots, one row per chart version and per image tag the deploys name, with a deploy count. `--only deploys` leaves the roots out:

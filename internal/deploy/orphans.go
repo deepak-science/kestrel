@@ -18,6 +18,19 @@ type Orphan struct {
 	// Deploy is the deploy the record names. A helm release only carries the name in its label-safe form.
 	Deploy  string
 	Details []string
+	// Namespace holds the record: the ConfigMap's, or the helm release's.
+	Namespace string
+	// Release is the helm release, for a helm deploy's orphan.
+	Release string
+	// Objects is the inventory the record kept, if it kept one.
+	Objects []ObjectRef
+	// unlisted is that the record holds an inventory that can't be read.
+	unlisted bool
+	// record and resourceVersion are the manifest record as read, for deleting it.
+	record          Record
+	resourceVersion string
+	// status is the helm release's: a pending one has an operation under way.
+	status string
 }
 
 // OrphanReport is what one target's sweep found.
@@ -105,12 +118,15 @@ func orphans(cfg *config.Config, target string, c targetCluster) (OrphanReport, 
 		default:
 			continue
 		}
-		o := Orphan{Deploy: rec.Deploy, Details: []string{fmt.Sprintf("orphaned: %s; its record is ConfigMap %s in namespace %s, last deployed %s", why, cm.Metadata.Name, cm.Metadata.Namespace, lastDeployed(rec.At, rec.Commit, rec.By))}}
-		if objects, err := decodeInventory(cm.Data[inventoryKey]); err == nil && len(objects) > 0 {
+		o := Orphan{Deploy: rec.Deploy, Namespace: cm.Metadata.Namespace, record: rec, resourceVersion: cm.Metadata.ResourceVersion, Details: []string{fmt.Sprintf("orphaned: %s; its record is ConfigMap %s in namespace %s, last deployed %s", why, cm.Metadata.Name, cm.Metadata.Namespace, lastDeployed(rec.At, rec.Commit, rec.By))}}
+		objects, err := decodeInventory(cm.Data[inventoryKey])
+		o.unlisted = err != nil
+		if err == nil && len(objects) > 0 {
 			refs := make([]string, 0, len(objects))
 			for _, obj := range objects {
 				refs = append(refs, obj.ref())
 			}
+			o.Objects = objects
 			o.Details = append(o.Details, fmt.Sprintf("it applied %d object(s): %s", len(objects), capList(refs, 3)))
 		}
 		rep.Orphans = append(rep.Orphans, o)
@@ -236,7 +252,7 @@ func orphanedReleases(cfg *config.Config, target, project string, cluster []stri
 			if unix, err := strconv.ParseInt(labels["kest/at"], 10, 64); err == nil {
 				at = time.Unix(unix, 0).UTC().Format(time.RFC3339)
 			}
-			found = append(found, Orphan{Deploy: labels["kest/deploy"], Details: []string{fmt.Sprintf("orphaned: no deploy in .kestconfig makes helm release %s in %s on this target; release status %s, last deployed %s", labels["name"], where, labels["status"], lastDeployed(at, labels["kest/commit"], labels["kest/by"]))}})
+			found = append(found, Orphan{Deploy: labels["kest/deploy"], Namespace: ns, Release: labels["name"], status: labels["status"], Details: []string{fmt.Sprintf("orphaned: no deploy in .kestconfig makes helm release %s in %s on this target; release status %s, last deployed %s", labels["name"], where, labels["status"], lastDeployed(at, labels["kest/commit"], labels["kest/by"]))}})
 		}
 	}
 	if len(denied) > 0 {

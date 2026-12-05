@@ -830,6 +830,46 @@ func TestInventoryOn(t *testing.T) {
 	}
 }
 
+func TestRemoved(t *testing.T) {
+	zero := 0
+	base := func(removed ...Removed) *Config {
+		return &Config{
+			Deploys: map[string]Deploy{"web": {Target: "dev", Manifests: "k8s/web"}},
+			Removed: removed,
+		}
+	}
+	if err := base(Removed{Deploy: "docs", Target: "dev", PruneProtected: []string{"PersistentVolumeClaim"}}, Removed{Deploy: "docs", Target: "prd"}, Removed{Deploy: "web", Target: "prd"}).validateRecords(); err != nil {
+		t.Errorf("valid entries: %v", err)
+	}
+	for want, r := range map[string][]Removed{
+		"needs both a deploy: and a target: key":  {{Deploy: "docs"}},
+		`"docs" on target "dev" is listed twice`:  {{Deploy: "docs", Target: "dev"}, {Deploy: "docs", Target: "dev"}},
+		`"web" is still under deploys: on target`: {{Deploy: "web", Target: "dev"}},
+		"prune_limit must be at least 1":          {{Deploy: "docs", Target: "dev", PruneLimit: &zero}},
+		`"Namespace" is not a protected kind`:     {{Deploy: "docs", Target: "dev", PruneProtected: []string{"Namespace"}}},
+	} {
+		if err := base(r...).validateRecords(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("want %q, got %v", want, err)
+		}
+	}
+
+	cfg := base(Removed{Deploy: "docs", Target: "dev"}, Removed{Deploy: "docs", Target: "prd"}, Removed{Deploy: "old", Target: "dev"})
+	if got := cfg.RemovedFor("docs", ""); len(got) != 2 {
+		t.Errorf("by name: %+v", got)
+	}
+	if got := cfg.RemovedFor("", "dev"); len(got) != 2 || got[1].Deploy != "old" {
+		t.Errorf("by target: %+v", got)
+	}
+	if got := (Removed{}).MaxPrune(); got != DefaultPruneLimit {
+		t.Errorf("default limit = %d", got)
+	}
+
+	// Only the project says what gets deleted.
+	if out := compose(base(Removed{Deploy: "docs", Target: "dev"}), &Config{}); len(out.Removed) != 0 {
+		t.Errorf("removed came from global config: %+v", out.Removed)
+	}
+}
+
 func TestPruneOn(t *testing.T) {
 	on, off, zero := true, false, 0
 	cfg := &Config{

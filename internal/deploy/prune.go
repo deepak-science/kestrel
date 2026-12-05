@@ -98,7 +98,7 @@ func (p *Pruning) wait() {
 
 // hold turns the plan into one that deletes nothing when anything about it is out of the ordinary: an object that may not be the deploy's, or more deletes than the deploy allows.
 // Pruning is for the plain case. Anything else is left for someone to look at.
-func (p *Pruning) hold(name string, limit int) {
+func (p *Pruning) hold(name string, limit int, setOn string) {
 	n := p.count(PruneDelete)
 	unsure := slices.IndexFunc(p.Items, func(i PruneItem) bool { return i.Action == PruneUnsure })
 	switch {
@@ -107,7 +107,7 @@ func (p *Pruning) hold(name string, limit int) {
 	case unsure >= 0:
 		p.Held = fmt.Sprintf("%s: nothing pruned: %s %s (see above)", name, p.Items[unsure].Object.ref(), p.Items[unsure].Why)
 	case n > limit:
-		p.Held = fmt.Sprintf("%s: nothing pruned: %d objects would be deleted, and prune_limit is %d\n    if they should all go, set prune_limit: %d on the deploy and deploy again", name, n, limit, n)
+		p.Held = fmt.Sprintf("%s: nothing pruned: %d objects would be deleted, and prune_limit is %d\n    if they should all go, set prune_limit: %d on %s and deploy again", name, n, limit, n, setOn)
 	default:
 		return
 	}
@@ -203,7 +203,12 @@ type pruner struct {
 	// protected are the protected kinds the deploy lets pruning delete.
 	protected []string
 	claims    []claim
+	// setOn names where prune_protected and prune_limit are set, for the output.
+	setOn string
 }
+
+// onDeploy is where a deploy's pruning is configured.
+const onDeploy = "the deploy"
 
 func (p pruner) objectArgs(verb string, o ObjectRef) []string {
 	args := []string{verb, o.resource(), o.Name}
@@ -296,7 +301,7 @@ func (p pruner) judge(o ObjectRef) PruneItem {
 		item.Action, item.Why = PruneManual, fmt.Sprintf("a %s is never pruned, since deleting one deletes %s", o.Kind, takes)
 		item.Fix = "once nothing else needs it: " + p.byHand(o) + "\n    to keep it: " + p.handOver(o)
 	case slices.Contains(config.ProtectedKinds, o.Kind) && !slices.Contains(p.protected, o.Kind):
-		item.Action, item.Why = PruneProtected, fmt.Sprintf("a %s is pruned only with prune_protected: [%s] on the deploy", o.Kind, o.Kind)
+		item.Action, item.Why = PruneProtected, fmt.Sprintf("a %s is pruned only with prune_protected: [%s] on %s", o.Kind, o.Kind, p.setOn)
 		item.Fix = "to keep it: " + p.handOver(o)
 	// Without a UID the inventory can't say this is the object the deploy applied, and a name alone isn't ownership.
 	case o.UID == "":
@@ -466,9 +471,9 @@ func (r *Recorder) Prune(cfg *config.Config, d config.Deploy, applied []ObjectRe
 		_, _ = fmt.Fprintf(r.out, "warning: %s: nothing pruned: what the target's other deploys still apply couldn't be worked out: %v\n", name, err)
 		return all, nil
 	}
-	p := pruner{kubectl: r.kubectl, cluster: r.cluster, self: name, protected: d.PruneProtected, claims: claims}
+	p := pruner{kubectl: r.kubectl, cluster: r.cluster, self: name, protected: d.PruneProtected, claims: claims, setOn: onDeploy}
 	plan := p.plan(candidates)
-	plan.hold(name, d.MaxPrune())
+	plan.hold(name, d.MaxPrune(), onDeploy)
 	if plan.count(PruneDelete) > 0 {
 		if err := r.fence(); err != nil {
 			return all, err
@@ -624,9 +629,9 @@ func prunePlanFrom(cfg *config.Config, name string, d config.Deploy, r *Recorder
 	// What the deploy's own files still hold isn't a candidate, and isn't read: a preview of a deploy that dropped nothing asks the cluster nothing more.
 	mine := slices.DeleteFunc(slices.Clone(claims), func(c claim) bool { return c.deploy != name })
 	candidates := slices.DeleteFunc(slices.Clone(prior), func(o ObjectRef) bool { return claimedBy(o, mine) != "" })
-	p := pruner{kubectl: r.kubectl, cluster: r.cluster, self: name, protected: d.PruneProtected, claims: claims}
+	p := pruner{kubectl: r.kubectl, cluster: r.cluster, self: name, protected: d.PruneProtected, claims: claims, setOn: onDeploy}
 	plan := p.plan(candidates)
-	plan.hold(name, d.MaxPrune())
+	plan.hold(name, d.MaxPrune(), onDeploy)
 	plan.wait()
 	return plan, nil
 }

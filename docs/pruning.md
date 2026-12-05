@@ -1,6 +1,6 @@
 # Pruning manifest deploys — design
 
-Status: **partly implemented.** The inventory is written (`inventory: true`) and a deploy prunes by it (`prune: true`); see [deploy.md](deploy.md#pruning). `kest drift` reports orphaned objects and deploys ([drift.md](drift.md#objects-and-deploys-that-left-git)). The `removed:` list is not built. Open decisions are listed at the end.
+Status: **partly implemented.** The inventory is written (`inventory: true`) and a deploy prunes by it (`prune: true`); see [deploy.md](deploy.md#pruning). `kest drift` reports orphaned objects and deploys ([drift.md](drift.md#objects-and-deploys-that-left-git)). A `removed:` list deletes what a deleted deploy left ([deploy.md](deploy.md#removing-a-deploy)). Open decisions are listed at the end.
 
 ## Problem
 
@@ -105,7 +105,11 @@ removed:
     target: dev
 ```
 
-A deploy run that covers the target prunes the entry's owned set with the same guardrails as a prune, then deletes the inventory (or uninstalls the release for a helm deploy). The entry is taken out of config once that is done.
+A deploy run that covers the target (`--all`, `--changed`, or the entry's name) prunes the entry's owned set with the same guardrails as a prune, then deletes the record once nothing it lists is left to settle (or uninstalls the release for a helm deploy). The entry is taken out of config once that is done.
+
+- **An entry, not a flag or a marker on the deploy.** A flag decides at the command line what a cluster loses, which CI can't review. A `state: absent` on the deploy's own entry keeps its manifests and settings in the tree after they mean nothing. The list says only what is needed to find the record: a name and a target.
+- **`kestci` carries it out.** The entry went through the same review as any other change to config, so it needs no terminal.
+- **A removal that can't finish isn't an error.** A Namespace is never deleted, so most removals end with one object left and a command to run by hand. The run reports that and succeeds; the record stays, and drift goes on reporting the orphan.
 
 ## What this is not
 
@@ -125,5 +129,5 @@ It is also not a reconcile loop: nothing is deleted outside a deploy or remove t
 ## Open decisions
 
 - **Project identity.** Two repos deploying an app of the same name to one cluster would share an inventory name. Either an explicit `project:` key in `.kestconfig`, or a name derived from something stable.
-- **kestci and orphaned deploys.** Report only, or allowed to remove. Report only is the safer default: a deleted config line shouldn't delete an app unattended.
+- **A removal with restricted access.** The record is found by listing ConfigMaps across namespaces, with a fallback to the namespaces current deploys use. An identity held to its own namespaces can't find the record of an app that had a namespace to itself; a `namespace:` key on the entry would tell it where to look.
 - **A held-back run in CI.** It warns and passes, so it is seen only if someone reads the log or runs a drift sweep. Failing the job instead would make pruning something CI has to be nursed through.

@@ -84,7 +84,7 @@ deploy  docs  DRIFT   orphaned: it is no longer in .kestconfig; its record is Co
 ```
 
 - **A dropped object.** A manifest deploy with an [inventory](deploy.md#inventory) reports the objects it applied, no longer has in its files, and that are still on the cluster. With `prune: true` the next deploy deletes the plain ones and leaves the rest: a Namespace or CustomResourceDefinition, a protected kind that isn't opted in, an object that isn't the one the deploy applied. Those stay reported here until someone [settles them](deploy.md#pruning), which makes this row the place a prune that was held back shows up. Without `prune` they are all yours to delete. An object annotated to be kept, or one another deploy on the target applies, isn't reported.
-- **An orphaned deploy.** After the per-deploy checks, each target the checked deploys name is searched for this project's records that no deploy in `.kestconfig` accounts for: the entry was removed, moved to another target, or turned into a chart. It gets a row of its own, under the name the record carries.
+- **An orphaned deploy.** After the per-deploy checks, each target the checked deploys name is searched for this project's records that no deploy in `.kestconfig` accounts for: the entry was removed, moved to another target, or turned into a chart. It gets a row of its own, under the name the record carries. A [`removed:` entry](deploy.md#removing-a-deploy) in `.kestconfig` has the next deploy run delete what it left; the row stays until that is done.
 
 How far the orphan search reaches depends on what the identity may read:
 

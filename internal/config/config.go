@@ -36,6 +36,9 @@ type Config struct {
 	// inferred from which source is set. See internal/deploy.
 	Deploys map[string]Deploy `yaml:"deploys,omitempty"`
 
+	// Removed lists deploys taken out of deploys: whose objects are to be deleted from a target (project config).
+	Removed []Removed `yaml:"removed,omitempty"`
+
 	// Snapshot holds defaults for `kest snapshot` / `deploy --snapshot` (project config).
 	Snapshot SnapshotConfig `yaml:"snapshot,omitempty"`
 
@@ -150,6 +153,33 @@ type Deploy struct {
 	PruneProtected []string `yaml:"prune_protected,omitempty"`
 	// PruneLimit is the most objects one deploy may prune. nil is DefaultPruneLimit.
 	PruneLimit *int `yaml:"prune_limit,omitempty"`
+}
+
+// Removed asks for what a deploy that is gone from deploys: left on a target to be deleted.
+// It is the only way kest deletes for a deploy it no longer has, and it stays in config until that is done.
+type Removed struct {
+	// Deploy is the name the deploy had.
+	Deploy string `yaml:"deploy"`
+	Target string `yaml:"target"`
+	// PruneProtected and PruneLimit are what they are on a deploy with prune: true.
+	PruneProtected []string `yaml:"prune_protected,omitempty"`
+	PruneLimit     *int     `yaml:"prune_limit,omitempty"`
+}
+
+// RemovedFor lists the removed: entries for a deploy name on a target. Either left empty matches any.
+func (c *Config) RemovedFor(name, target string) []Removed {
+	var out []Removed
+	for _, r := range c.Removed {
+		if (name == "" || r.Deploy == name) && (target == "" || r.Target == target) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// MaxPrune is the most objects one run may delete for the entry.
+func (r Removed) MaxPrune() int {
+	return Deploy{PruneLimit: r.PruneLimit}.MaxPrune()
 }
 
 // ProtectedKinds are reported by pruning and not deleted unless the deploy lists them in prune_protected: deleting one takes data along.
@@ -596,6 +626,8 @@ func compose(user, project *Config) *Config {
 
 	// Roots name project targets, so they come from project config only.
 	out.Roots = project.Roots
+	// What gets deleted is the project's to say, never a machine's.
+	out.Removed = project.Removed
 
 	// Deploys come from project config.
 	if len(project.Deploys) > 0 {
@@ -746,6 +778,26 @@ func (c *Config) validateRecords() error {
 		if ns := c.Targets[name].RecordNamespace; ns != "" && !IsDNSLabel(ns) {
 			return fmt.Errorf("targets.%s: record_namespace %q is not a namespace name", name, ns)
 		}
+	}
+	seen := map[string]bool{}
+	for i, r := range c.Removed {
+		at := fmt.Sprintf("removed[%d]", i)
+		switch d, deployed := c.Deploys[r.Deploy]; {
+		case r.Deploy == "" || r.Target == "":
+			return fmt.Errorf("%s: needs both a deploy: and a target: key", at)
+		case seen[r.Deploy+"\x00"+r.Target]:
+			return fmt.Errorf("%s: deploy %q on target %q is listed twice", at, r.Deploy, r.Target)
+		case deployed && d.Target == r.Target:
+			return fmt.Errorf("%s: %q is still under deploys: on target %q; take it out of one of the two", at, r.Deploy, r.Target)
+		case r.PruneLimit != nil && *r.PruneLimit < 1:
+			return fmt.Errorf("%s: prune_limit must be at least 1", at)
+		}
+		for _, kind := range r.PruneProtected {
+			if !slices.Contains(ProtectedKinds, kind) {
+				return fmt.Errorf("%s: prune_protected: %q is not a protected kind (%s)", at, kind, strings.Join(ProtectedKinds, ", "))
+			}
+		}
+		seen[r.Deploy+"\x00"+r.Target] = true
 	}
 	for _, name := range sortedKeys(c.Deploys) {
 		// The inventory is kept in the record.
