@@ -21,9 +21,9 @@ func terraformCmd(action string) *cobra.Command {
 	return &cobra.Command{
 		Use:   action + " [target] [-- terraform flags]",
 		Short: "Run terraform " + action + " in matching root(s)",
-		Long: `Target is an exact path, a glob, or a substring matching one root; fuzzy
-matches are refused. --changed and --dir select roots instead of, or as well
-as, a target. Several roots run in sequence with a summary.
+		Long: `Target is a root's exact path or a glob; a substring or fuzzy match is
+refused. --changed and --dir select roots instead of, or as well as, a target.
+Several roots run in sequence with a summary.
 
 Flags after -- go to terraform, as -name=value. With plan -- -detailed-exitcode,
 kestci exits 2 when any root has changes and none failed.`,
@@ -82,16 +82,13 @@ func runTerraformAction(action, target string, extra []string) error {
 	}
 	swoop.EnrichWithAccountIDs(roots, baseDir)
 
-	matches, matchType, err := swoop.Select(roots, baseDir, swoop.Selection{Target: target, Changed: tfChanged, Dir: tfDir})
+	matches, err := swoop.SelectStrict(roots, baseDir, swoop.Selection{Target: target, Changed: tfChanged, Dir: tfDir})
 	if errors.Is(err, swoop.ErrNoMatches) && tfChanged != "" {
 		fmt.Fprintln(os.Stderr, "no roots changed; nothing to do")
 		return nil
 	}
 	if err != nil {
 		return err
-	}
-	if matchType == swoop.MatchFuzzy {
-		return fmt.Errorf("target %q only matched fuzzily; use an exact path, substring or glob in CI", target)
 	}
 
 	// Same resolution as `kest swoop`, under the ambient-credential policy: the resolved profile is echoed but never injected as AWS_PROFILE.

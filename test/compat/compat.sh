@@ -250,7 +250,10 @@ if [[ -n $KESTCI && -x $KESTCI ]]; then
   ci() { (cd "$proj" && CI=true "$KESTCI" "$@" 2>&1 || true); }
 
   out=$(ci plan dev)
-  assert_contains "kestci: substring matching two roots is ambiguous" 'target "dev" matches 2 roots' "$out"
+  assert_contains "kestci: a substring target is refused" 'target "dev" is not a root'"'"'s exact path or a glob' "$out"
+  assert_contains "kestci: a refused target names the roots it reached" "  live/dev2" "$out"
+  out=$(ci plan dev2)
+  assert_contains "kestci: a substring matching one root is refused too" 'target "dev2" is not a root'"'"'s exact path or a glob' "$out"
   out=$(ci plan)
   assert_contains "kestci: no target and no filter is refused" "target required" "$out"
 

@@ -59,10 +59,12 @@ legibly. Supply them per layer:
 
 ## Command surface (what CI can rely on)
 
-`kestci init|plan|apply [target]` selects roots the same way `kest swoop` does.
-The target is an exact path, a glob (`authentik/*`), or a substring that
-matches exactly one root. A substring matching several roots is an error, and
-fuzzy matches are refused. `--dir <top-level dir>` and `--changed[=<ref>]`
+`kestci init|plan|apply [target]` selects roots as `kest swoop` does, less the
+guessing. The target is a root's exact path as `kest swoop list` shows it, or a
+glob (`authentik/*`). `kest swoop` also takes a substring or a fuzzy match;
+kestci refuses both and names the paths the target reached, since a substring
+that matches one root today can match two once a root is added.
+`--dir <top-level dir>` and `--changed[=<ref>]`
 narrow or replace the target. A glob, `--dir` or `--changed` that matches
 several roots runs them in sequence and ends with a per-root summary. `apply`
 always enforces a clean worktree; there is no `--force` in CI.
