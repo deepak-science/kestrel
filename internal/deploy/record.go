@@ -209,6 +209,8 @@ type Recorder struct {
 	retired []retiredRecord
 	// prune is that the deploy deletes what it stopped applying, going by the inventory.
 	prune bool
+	// appliedOwners are the UIDs that own something this deploy applied: pruning one would take that along.
+	appliedOwners map[string]bool
 }
 
 type retiredRecord struct {
@@ -662,6 +664,10 @@ func (r *Recorder) write(namespace string, rec Record, resourceVersion, objects 
 // Only a whole, successful apply of everything in the manifests replaces it: after anything less, the earlier list still names objects that may be on the cluster.
 func (r *Recorder) finalObjects(ok bool, applied []ObjectRef) string {
 	if !r.inventory {
+		return r.priorObjects
+	}
+	// A list that can't be read is kept as it is, for someone to look at: written over, what it named would be lost for good.
+	if _, err := decodeInventory(r.priorObjects); err != nil {
 		return r.priorObjects
 	}
 	if !ok {
