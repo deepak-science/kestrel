@@ -201,6 +201,23 @@ type Recorder struct {
 	resourceVersion string
 	lastOK          *Record
 	helmArgs        []string
+	// inventory is that the record lists the objects this deploy applies.
+	inventory bool
+	// priorObjects is the inventory as the last good deploy left it, carried through every write that isn't a new one.
+	priorObjects string
+	// retired are records left where the placement used to be that still hold an inventory.
+	retired []retiredRecord
+}
+
+type retiredRecord struct {
+	namespace       string
+	rec             Record
+	resourceVersion string
+}
+
+// Inventory reports whether this deploy's applied objects are wanted for its record.
+func (r *Recorder) Inventory() bool {
+	return r != nil && r.inventory && r.namespace != "" && !r.rec.Flags.ExtraArgs
 }
 
 // StartRecord does the record's work that has to come before the deploy changes the cluster: before deploy scripts and the pre-deploy snapshot, not just before the apply.
@@ -226,6 +243,7 @@ func StartRecord(cfg *config.Config, name string, d config.Deploy, res Resolutio
 		return r, r.startHelm(name, d, extra)
 	}
 	r.rec = newRecord(cfg, name, d, pol, extra, who, r.out)
+	r.inventory = cfg.InventoryOn(d)
 	return r, r.startManifest(cfg, name, d, place)
 }
 
@@ -460,7 +478,12 @@ func (r *Recorder) startManifest(cfg *config.Config, name string, d config.Deplo
 		namespaces = append(namespaces, home)
 	}
 	sort.Strings(namespaces)
+	if r.inventory && home == "" {
+		_, _ = fmt.Fprintf(r.out, "warning: %s has inventory: true and nowhere to keep it: its record is unplaced (set record_namespace:)\n", name)
+	}
 
+	// The inventories found: live ones from records still in use when read, stale ones from records already retired.
+	var live, stale []string
 	for _, ns := range slices.Compact(namespaces) {
 		cm, err := r.get(ns)
 		if err != nil {
@@ -476,11 +499,28 @@ func (r *Recorder) startManifest(cfg *config.Config, name string, d config.Deplo
 		prior, mine := r.mine(cm)
 		if ns != home {
 			// A record left behind when the placement moved, or when records were turned off.
-			if mine && prior.Result != ResultOff {
+			if !mine {
+				continue
+			}
+			// The retired record keeps its list until the new placement holds one: until then it is the only copy.
+			// With nowhere to move it to, it stays there.
+			left, rv, inUse := "", cm.Metadata.ResourceVersion, prior.Result != ResultOff
+			if r.inventory {
+				left = cm.Data[inventoryKey]
+			}
+			if inUse || left != cm.Data[inventoryKey] {
 				prior.Result = ResultOff
-				if _, err := r.write(ns, prior, cm.Metadata.ResourceVersion); err != nil {
+				if rv, err = r.write(ns, prior, rv, left); err != nil {
 					return fmt.Errorf("%s: its old record in namespace %s can't be retired, so the deploy stops before changing anything\n%w", name, ns, err)
 				}
+			}
+			if left != "" {
+				if inUse {
+					live = append(live, left)
+				} else {
+					stale = append(stale, left)
+				}
+				r.retired = append(r.retired, retiredRecord{namespace: ns, rec: prior, resourceVersion: rv})
 			}
 			continue
 		}
@@ -497,15 +537,29 @@ func (r *Recorder) startManifest(cfg *config.Config, name string, d config.Deplo
 			prior.LastOK = nil
 			r.lastOK = &prior
 		}
+		if r.inventory {
+			r.priorObjects = cm.Data[inventoryKey]
+			// A record retired once and now home again holds a list from before the move away.
+			if prior.Result != ResultOff {
+				live = append([]string{r.priorObjects}, live...)
+			} else {
+				stale = append(stale, r.priorObjects)
+			}
+		}
 		attempt := r.rec
 		attempt.Result, attempt.LastOK = ResultAttempting, r.lastOK
-		rv, err := r.write(ns, attempt, cm.Metadata.ResourceVersion)
+		rv, err := r.write(ns, attempt, cm.Metadata.ResourceVersion, r.priorObjects)
 		if err != nil {
 			return fmt.Errorf("%s: its record in namespace %s can't be marked as in progress, so the deploy stops before changing anything: going on would leave a record that no longer matches the cluster (%s, or records: false)\n%w", name, ns, recordDocs, err)
 		}
 		r.resourceVersion = rv
 	}
 	r.namespace = home
+	// The list follows the record to its new place.
+	// A move that was never finished can leave more than one: together they are everything that may still be on the cluster.
+	if r.inventory && home != "" {
+		r.priorObjects = mergeInventories(append(live, stale...))
+	}
 	return nil
 }
 
@@ -555,10 +609,15 @@ func (r *Recorder) get(namespace string) (*recordConfigMap, error) {
 }
 
 // write applies the record and returns its new resourceVersion. A resourceVersion makes the write fail if the record changed since it was read.
-func (r *Recorder) write(namespace string, rec Record, resourceVersion string) (string, error) {
+// objects is the inventory to keep with it; a write without one drops the key, since the apply owns the whole ConfigMap.
+func (r *Recorder) write(namespace string, rec Record, resourceVersion, objects string) (string, error) {
 	body, err := json.Marshal(rec)
 	if err != nil {
 		return "", err
+	}
+	data := map[string]string{recordKey: string(body)}
+	if objects != "" {
+		data[inventoryKey] = objects
 	}
 	meta := map[string]any{
 		"name":      recordName(rec.Deploy),
@@ -572,7 +631,7 @@ func (r *Recorder) write(namespace string, rec Record, resourceVersion string) (
 		"apiVersion": "v1",
 		"kind":       "ConfigMap",
 		"metadata":   meta,
-		"data":       map[string]string{recordKey: string(body)},
+		"data":       data,
 	})
 	if err != nil {
 		return "", err
@@ -589,9 +648,33 @@ func (r *Recorder) write(namespace string, rec Record, resourceVersion string) (
 	return cm.Metadata.ResourceVersion, nil
 }
 
+// finalObjects is the inventory the finished deploy's record keeps.
+// Only a whole, successful apply of everything in the manifests replaces it: after anything less, the earlier list still names objects that may be on the cluster.
+func (r *Recorder) finalObjects(ok bool, applied []ObjectRef) string {
+	if !r.inventory || !ok {
+		return r.priorObjects
+	}
+	if r.rec.Flags.ExtraArgs {
+		// A passthrough selector or filename applies part of the deploy.
+		_, _ = fmt.Fprintf(r.out, "note: %s: its inventory is left as it was, since passthrough arguments can change what is applied\n", r.rec.Deploy)
+		return r.priorObjects
+	}
+	if len(applied) == 0 {
+		_, _ = fmt.Fprintf(r.out, "warning: %s: its inventory is left as it was: what the apply left on the cluster couldn't be read\n", r.rec.Deploy)
+		return r.priorObjects
+	}
+	objects, err := encodeInventory(applied)
+	if err != nil {
+		_, _ = fmt.Fprintf(r.out, "warning: %s: its inventory is left as it was: %v\n", r.rec.Deploy, err)
+		return r.priorObjects
+	}
+	return objects
+}
+
 // Finish writes how the deploy ended. ok is that the whole command succeeded, rollout included, not only the apply.
+// applied is what the apply left on the cluster, for a deploy that keeps an inventory; nil when that isn't known.
 // A failed write is a warning: the deploy itself is done, and a record still at "attempting", or missing, reads as unknown.
-func (r *Recorder) Finish(ok bool) {
+func (r *Recorder) Finish(ok bool, applied []ObjectRef) {
 	if r == nil || r.namespace == "" {
 		return
 	}
@@ -614,9 +697,23 @@ func (r *Recorder) Finish(ok bool) {
 				return
 			}
 			r.resourceVersion = cm.Metadata.ResourceVersion
+			if r.inventory {
+				r.priorObjects = cmp.Or(cm.Data[inventoryKey], r.priorObjects)
+			}
 		}
 	}
-	if _, err := r.write(r.namespace, rec, r.resourceVersion); err != nil {
+	objects := r.finalObjects(ok, applied)
+	if _, err := r.write(r.namespace, rec, r.resourceVersion, objects); err != nil {
 		_, _ = fmt.Fprintf(r.out, "warning: %s: its record in namespace %s wasn't written, so it will read as unknown and be selected by --changed=applied every time (permissions: %s)\n%v\n", rec.Deploy, r.namespace, recordDocs, err)
+		return
+	}
+	if objects == "" {
+		return
+	}
+	// The list is at the new placement now, so the copies left behind can go.
+	for _, old := range r.retired {
+		if _, err := r.write(old.namespace, old.rec, old.resourceVersion, ""); err != nil {
+			_, _ = fmt.Fprintf(r.out, "warning: %s: the inventory left with its old record in namespace %s wasn't cleared; the next deploy tries again\n%v\n", rec.Deploy, old.namespace, err)
+		}
 	}
 }

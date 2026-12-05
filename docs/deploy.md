@@ -201,6 +201,23 @@ records: false              # off for the project, a target, or one deploy; the 
 
 Before a manifest deploy changes anything it reads its record and marks it `attempting`. If the record can't be read, or exists and can't be marked, the deploy stops there: going on would leave a record that no longer matches the cluster. A record that can't be written the first time is only a warning. kest refuses to deploy over a record, or a helm release, that another project or another deploy wrote.
 
+#### Inventory
+
+With `inventory: true`, at the top of `.kestconfig` or on one deploy, a manifest deploy's record also lists the objects the deploy applied, under an `objects` key:
+
+```sh
+kubectl get configmap -n gitea kest-record-gitea -o jsonpath='{.data.objects}'
+```
+
+```json
+[{"apiVersion":"apps/v1","kind":"Deployment","namespace":"gitea","name":"gitea"},{"apiVersion":"v1","kind":"Namespace","name":"gitea"}]
+```
+
+- The list is replaced only by a whole, successful deploy: one that failed, didn't finish rolling out, or ran with passthrough arguments (which can apply part of the manifests) leaves the last good list in place.
+- An object dropped from the manifests drops out of the list at the next successful deploy. Nothing is deleted from the cluster; the list is what pruning ([pruning.md](pruning.md)) will go by.
+- Turning `inventory` off removes the list at the next deploy. Like the other record settings it isn't one of the deploy's inputs, so changing it doesn't select the deploy under `--changed`; the list appears, or goes, the next time the deploy runs.
+- It is off by default, needs records on, and doesn't apply to helm deploys, whose release already lists its objects. An `unplaced` deploy has nowhere to keep one and warns.
+
 ### Versions across deploys
 
 `kest versions` prints, under its table for terraform roots, one row per chart version and per image tag the deploys name, with a deploy count. `--only deploys` leaves the roots out:

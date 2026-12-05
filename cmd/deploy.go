@@ -117,7 +117,7 @@ func deploySingleApp(name string, extra []string) error {
 		if rec, err = deploy.StartRecord(cfg, name, d, res, pol, extra, deploy.RecordWriter{By: "kest", Version: buildVersion}); err != nil {
 			return err
 		}
-		pol.HelmRecord = rec.HelmArgs()
+		pol.HelmRecord, pol.Inventory = rec.HelmArgs(), rec.Inventory()
 	}
 
 	snapshotted := action == deploy.ActionApply && snapshotOnDeploy(d)
@@ -136,7 +136,7 @@ func deploySingleApp(name string, extra []string) error {
 		slog.Info("deploying app", "app", name, "kind", d.Kind(), "target", d.Target, "action", action)
 		return deploy.Execute(cfg, name, d, res, action, pol, extra)
 	}()
-	rec.Finish(err == nil && len(result.Unready) == 0)
+	rec.Finish(err == nil && len(result.Unready) == 0, result.Inventory())
 	if err != nil {
 		return err
 	}

@@ -1,6 +1,6 @@
 # Pruning manifest deploys — design
 
-Status: **proposed, not implemented.** Open decisions are listed at the end.
+Status: **partly implemented.** The inventory is written (`inventory: true`, see [deploy.md](deploy.md#inventory)); nothing reads it yet, so nothing is pruned, reported or removed. Open decisions are listed at the end.
 
 ## Problem
 
@@ -22,11 +22,11 @@ Sweeps report and deploys act. `kest drift` never deletes anything.
 
 One ConfigMap per deploy, written after a successful apply.
 
-[records.md](records.md) proposes a deploy record in a ConfigMap of its own design, and would change this section: the inventory becomes an `objects` key in the record's ConfigMap, placed by the record's namespace rules, and kest creates no namespace. How the inventory of a deleted deploy is then found is under "Deleted deploys" there.
+The inventory is an `objects` key in the deploy's record ConfigMap ([records.md](records.md)), placed by the record's namespace rules; kest creates no namespace. How the inventory of a deleted deploy is found is under "Deleted deploys" there.
 
-- **Namespace** (superseded if records.md is adopted): a dedicated one per cluster, `kest-system` by default and overridable per target. kest creates it if missing. A deploy's own namespace can be empty, span several, or be created by the manifests themselves, so it can't hold the record.
-- **Labels** (superseded likewise): `app.kubernetes.io/managed-by=kest` and `kest/deploy=<app>`, the convention snapshots use. One list call per target finds every inventory.
-- **Contents:** the applied object keys (apiVersion, kind, namespace, name), the git commit, and a timestamp. No manifests, no values, no revision history.
+- **Contents:** the applied object keys (apiVersion, kind, namespace, name), as the cluster reported them after the apply. The commit and time are the record's. No manifests, no values, no revision history.
+- **Replaced only by a whole deploy:** a failed deploy, one whose rollout didn't finish, and one run with passthrough arguments (`-- -l app=web` applies part of the manifests) leave the last good list. A shorter list would make everything it left out a prune candidate.
+- **Follows the record:** when the record's placement moves, the list moves with it, and the old record keeps its copy until the new one is written. A deploy left with nowhere to keep a record leaves the list with the old one. If a move was never finished and more than one list is found, they are joined, the one from the record still in use winning for an object in both. The old record is found only in a namespace the deploy's manifests name. Moving `record_namespace:` between two namespaces of their own leaves the old record, list included, where it was, and the new placement starts a list from the next successful deploy.
 - **A ConfigMap, not a Secret:** nothing in it is sensitive.
 
 ```yaml
@@ -39,9 +39,9 @@ deploys:
     prune: true
 ```
 
-`inventory:` is opt-in at first, per deploy or project-wide, and becomes the default once it has run across real deploys (the path `server_side` took). `inventory: false` then opts out. Orphan reporting only covers deploys that write one.
+`inventory:` is opt-in at first, per deploy or project-wide, and becomes the default once it has run across real deploys (the path `server_side` took). `inventory: false` then opts out, and removes the list at the next deploy. Orphan reporting only covers deploys that write one.
 
-A failed inventory write is a warning when `prune` is off and an error when it's on.
+A failed inventory write is a warning when `prune` is off and an error when it's on. `prune:` isn't built, so today it is always a warning.
 
 ## Owned set
 

@@ -60,7 +60,7 @@ deploys:
 - An opted-out deploy shows as `off` in `deploy list --records`, not as its last recorded state.
 - `deploy --changed=applied` refuses a selection that includes an opted-out deploy and names it, since it can't say whether that deploy changed. `--changed=<ref>` works as before.
 - There is no per-run flag: a single unrecorded deploy would leave the previous record describing a cluster it no longer matches.
-- `records: false` with `inventory: true` or `prune: true` on the same deploy is a config error, since the inventory lives in the record's ConfigMap.
+- `records: false` with `inventory: true` or `prune: true` on the same deploy is a config error, since the inventory lives in the record's ConfigMap. A project-wide `inventory: true` skips a deploy with records off.
 
 ### Contents
 
@@ -92,7 +92,7 @@ deploys:
 - The release description is `kest <short commit> <project>`, which is free text and carries the project in full. The repo and path follow when they differ from the project.
 - `extra_args` is a boolean, carried on helm releases as `kest/extra-args`. The arguments themselves can hold secrets (`--set password=…`) and are never stored.
 - A record with `extra_args: true` describes a deploy the fingerprint doesn't cover (`-- --set image.tag=…` changes what is applied and no input), so `--changed=applied` reads it as unknown and selects the deploy.
-- The object list pruning needs ([pruning.md](pruning.md)) becomes a second key, `objects`, in the same ConfigMap, written only when `inventory: true`. The record is on by default; the inventory stays opt-in. pruning.md had one dedicated namespace that kest created; how an orphaned deploy is found without it is under Deleted deploys.
+- The object list pruning needs ([pruning.md](pruning.md)) is a second key, `objects`, in the same ConfigMap, written only when `inventory: true`. The record is on by default; the inventory stays opt-in. pruning.md had one dedicated namespace that kest created; how an orphaned deploy is found without it is under Deleted deploys.
 
 ### Fingerprint
 

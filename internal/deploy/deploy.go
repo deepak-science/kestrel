@@ -58,6 +58,8 @@ type Policy struct {
 	Stdout io.Writer
 	// HelmRecord are the flags that write the deploy record onto a helm release (Recorder.HelmArgs). Applies only.
 	HelmRecord []string
+	// Inventory asks a manifest apply to report the objects it left on the cluster (Recorder.Inventory).
+	Inventory bool
 }
 
 func (p Policy) out() io.Writer {
@@ -79,6 +81,16 @@ type ExecResult struct {
 	ExitCode int
 	// Unready names the workloads a manifest apply's rollout wait found not ready, including ones it didn't wait on.
 	Unready []string
+	// Applied lists the objects a manifest apply left on the cluster, when Policy.Inventory asked. Nil when they couldn't be read.
+	Applied []ObjectRef
+}
+
+// Inventory is Applied, or nil for a deploy that ended before it produced a result.
+func (r *ExecResult) Inventory() []ObjectRef {
+	if r == nil {
+		return nil
+	}
+	return r.Applied
 }
 
 func Resolve(cfg *config.Config, targetName string) (Resolution, error) {
@@ -171,6 +183,21 @@ func Execute(cfg *config.Config, name string, d config.Deploy, res Resolution, a
 			err = fmt.Errorf("%w\n%s", err, csaConflictHint)
 		}
 		return out, err
+	}
+
+	if manifestApply && pol.Inventory {
+		// A server-side apply already returned what it applied.
+		var applied []kubeObject
+		if base != nil {
+			applied = base.applied
+		}
+		if len(applied) == 0 {
+			var getErr error
+			if applied, getErr = getObjects(d.Manifests, res, d.Namespace, opts); getErr != nil {
+				_, _ = fmt.Fprintf(pol.out(), "warning: couldn't read back what was applied (%v)\n", getErr)
+			}
+		}
+		out.Applied = objectRefs(applied)
 	}
 
 	if wait {
