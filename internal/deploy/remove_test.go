@@ -219,6 +219,30 @@ func TestRemove_KeptChildStillBlocksOnARetry(t *testing.T) {
 	}
 }
 
+// A deploy that rewrites the record while objects are being deleted keeps the record, and so the namespace it is in.
+func TestRemove_RecordNamespaceKeptWhenTheRecordChanges(t *testing.T) {
+	namespace, svc := ref("v1", "Namespace", "", "docs"), ref("v1", "Service", "docs", "docs")
+	cfg, _, f, cluster := removeFixture(t, namespace, svc)
+	rm, err := planRemove(cfg, "docs", "dev", []string{"Namespace"}, cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.beforeDelete = func() {
+		f.beforeDelete = nil
+		f.put("docs", Record{Project: cfg.Project, Deploy: "docs", Result: ResultOK})
+	}
+	var out bytes.Buffer
+	if err := rm.Run(&out); err == nil {
+		t.Error("no error")
+	}
+	if got := strings.Join(f.deleted, " "); got != "Service/docs/docs" {
+		t.Errorf("deleted = %q, want the service and not the namespace", got)
+	}
+	if !strings.Contains(out.String(), "namespace/docs not pruned: not deleted, since the record in it changed while this ran") {
+		t.Errorf("output:\n%s", out.String())
+	}
+}
+
 func TestRemove_RecordMidDeployIsRefused(t *testing.T) {
 	svc := ref("v1", "Service", "docs", "docs")
 	cfg, c, _, cluster := removeFixture(t)

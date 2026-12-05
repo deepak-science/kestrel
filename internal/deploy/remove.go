@@ -210,6 +210,12 @@ func (rm *Removal) Run(out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("nothing removed: the record of %s changed since this plan was made, so it has been deployed again or removed; run this again to see where it stands\n%w", o.Deploy, err)
 	}
+	// Checked once more just ahead of the namespace that holds it: a deploy that rewrote the record meanwhile keeps its namespace.
+	rm.p.beforeRecordNamespace = func() error {
+		var err error
+		rv, err = rm.rec.write(o.Namespace, o.record, rv, listed)
+		return err
+	}
 	rm.p.delete(rm.Items)
 	printPrune(out, rm.Items, false)
 	var held []ObjectRef

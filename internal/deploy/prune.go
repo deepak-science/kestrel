@@ -187,6 +187,8 @@ type pruner struct {
 	recordNamespace string
 	// removing is that the record itself is to be deleted with the objects, so its namespace may go once nothing is left to list.
 	removing bool
+	// beforeRecordNamespace runs just ahead of deleting the namespace of a removal's record; an error keeps the namespace.
+	beforeRecordNamespace func() error
 }
 
 func (p pruner) objectArgs(verb string, o ObjectRef) []string {
@@ -407,6 +409,13 @@ func (p pruner) delete(items []PruneItem) {
 			continue
 		}
 		o := item.Object
+		// The record goes with its namespace, so the namespace is deleted only while the record is still this removal's.
+		if p.removing && p.beforeRecordNamespace != nil && o.Kind == "Namespace" && o.Name == p.recordNamespace {
+			if err := p.beforeRecordNamespace(); err != nil {
+				items[i].Action, items[i].Why = PruneFailed, "not deleted, since the record in it changed while this ran: "+firstLine(err.Error())
+				continue
+			}
+		}
 		// Cluster-scoped objects come last, so what happened to the objects a Namespace or CustomResourceDefinition holds is known: one that couldn't be deleted, or turned out to be someone else's, keeps its container.
 		if left := slices.IndexFunc(items, func(other PruneItem) bool {
 			if item.contains(other.Object) && (other.Action == PruneFailed || other.Action == PruneForeign) {
