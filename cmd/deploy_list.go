@@ -30,11 +30,9 @@ deployed, from which commit, by what, and whether its inputs have changed
 since. --changed=applied narrows the list to the deploys that have.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		reads := deployListRecords || deployListChanged == deploy.ChangedApplied
-		if reads {
-			if err := ensureSSOForTargets(deployListTarget); err != nil {
-				return err
-			}
+		// This selection reads the cluster itself; any other is narrowed offline first, and only what is left is read.
+		if deployListChanged == deploy.ChangedApplied {
+			ensureSSOForRecords(recordCandidates(deployListTarget))
 		}
 		sel, err := deploy.Select(cfg, deploy.Selection{Target: deployListTarget, Changed: deployListChanged})
 		if err != nil {
@@ -53,7 +51,8 @@ since. --changed=applied narrows the list to the deploys that have.`,
 			return nil
 		}
 		records := sel.Records
-		if reads && !sel.Applied {
+		if deployListRecords && !sel.Applied {
+			ensureSSOForRecords(sel.Names)
 			records = deploy.ReadRecords(cfg, sel.Names, deploy.Policy{})
 		}
 		deploy.PrintRows(os.Stdout, deploy.Rows(cfg, sel.Names, records))

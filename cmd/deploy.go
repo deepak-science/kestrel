@@ -178,32 +178,36 @@ func diffAndConfirm(name string, d config.Deploy, res deploy.Resolution, extra [
 	return true, nil
 }
 
-// ensureSSOForTargets signs in to the AWS accounts behind the deploys' targets, ahead of a read that spans them.
-// A target that doesn't resolve is left to the read to report.
-func ensureSSOForTargets(target string) error {
-	names := cfg.DeployNames()
-	if target != "" {
-		names = cfg.DeploysForTarget(target)
-	}
+// ensureSSOForRecords signs in to the AWS accounts behind the named deploys' targets, ahead of a read of their records.
+// Only deploys with a record on a cluster count. A login that fails is a warning: the read reports that target, and the others are still read.
+func ensureSSOForRecords(names []string) {
 	seen := map[string]bool{}
 	for _, name := range names {
+		if place, err := deploy.PlaceRecord(cfg, name); err != nil || place.Off || place.Unplaced() {
+			continue
+		}
 		res, err := deploy.Resolve(cfg, cfg.Deploys[name].Target)
 		if err != nil || res.AwsProfile == "" || seen[res.AwsProfile] {
 			continue
 		}
 		seen[res.AwsProfile] = true
 		if err := ensureSSOSession(res.AwsProfile); err != nil {
-			return err
+			fmt.Fprintf(os.Stderr, "warning: no AWS session for profile %s, so its records may not be readable: %v\n", res.AwsProfile, err)
 		}
 	}
-	return nil
+}
+
+// recordCandidates are the deploys a --changed=applied selection will read: all of them, or one target's.
+func recordCandidates(target string) []string {
+	if target != "" {
+		return cfg.DeploysForTarget(target)
+	}
+	return cfg.DeployNames()
 }
 
 func deployAllAppsRun(extra []string) error {
 	if deployChanged == deploy.ChangedApplied {
-		if err := ensureSSOForTargets(deployTargetFltr); err != nil {
-			return err
-		}
+		ensureSSOForRecords(recordCandidates(deployTargetFltr))
 	}
 	sel, err := deploy.Select(cfg, deploy.Selection{Target: deployTargetFltr, Changed: deployChanged})
 	if err != nil {

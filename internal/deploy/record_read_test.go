@@ -265,6 +265,8 @@ func TestReadRecords_Helm(t *testing.T) {
 	}{
 		{"never deployed", nil, nil, "no record"},
 		{"matching", []map[string]string{revision("1", "superseded", "v1-old"), revision("2", "deployed", fp)}, map[string]string{"2": mine}, ""},
+		// Outside a repo and with no project: name, the description is the marker alone.
+		{"bare marker", []map[string]string{revision("1", "deployed", fp)}, map[string]string{"1": "kest"}, ""},
 		{"other inputs", []map[string]string{revision("1", "deployed", "v1-old")}, map[string]string{"1": mine}, "inputs changed"},
 		// The labels carry forward onto an upgrade kest didn't make; the description doesn't.
 		{"upgraded outside kest", []map[string]string{revision("1", "superseded", fp), revision("2", "deployed", fp)}, map[string]string{"1": mine, "2": "Upgrade complete"}, "release was upgraded outside kest"},
@@ -273,6 +275,7 @@ func TestReadRecords_Helm(t *testing.T) {
 		{"rolled back past history", []map[string]string{revision("9", "deployed", fp)}, map[string]string{"9": "Rollback to 1"}, "release revision 1 is gone, so who made it can't be told"},
 		{"failed", []map[string]string{revision("1", "deployed", fp), revision("2", "failed", fp)}, map[string]string{"1": mine, "2": mine}, "last deploy failed"},
 		{"interrupted", []map[string]string{revision("1", "pending-upgrade", fp)}, nil, "last deploy didn't finish"},
+		{"uninstalled", []map[string]string{revision("1", "uninstalled", fp)}, nil, "release was uninstalled"},
 		{"not kest's", []map[string]string{{"version": "1", "status": "deployed"}}, nil, "release wasn't deployed by kest"},
 		{"another deploy's", []map[string]string{{"version": "1", "status": "deployed", "kest/deploy": "other", "kest/deploy-id": shortHash("other", 16)}}, nil, `release belongs to deploy "other"`},
 	} {

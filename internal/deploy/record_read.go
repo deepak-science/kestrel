@@ -249,6 +249,9 @@ func (r *recordReader) helm(name string, d config.Deploy) (*Record, string) {
 	case "failed":
 		rec.Result = ResultFailed
 		return rec, ""
+	case "uninstalled":
+		// helm uninstall --keep-history leaves the revisions behind.
+		return rec, "release was uninstalled"
 	default:
 		// pending-upgrade and its kin: an upgrade that was interrupted, or is running now.
 		rec.Result = ResultAttempting
@@ -263,7 +266,8 @@ func (r *recordReader) helm(name string, d config.Deploy) (*Record, string) {
 		if why != "" {
 			return rec, why
 		}
-		if strings.HasPrefix(description, helmDescriptionPrefix) {
+		// With no commit and no project the description is the bare marker.
+		if strings.HasPrefix(description, helmDescriptionPrefix) || description == strings.TrimSpace(helmDescriptionPrefix) {
 			return rec, ""
 		}
 		to, ok := strings.CutPrefix(description, "Rollback to ")
