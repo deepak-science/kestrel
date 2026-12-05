@@ -301,6 +301,31 @@ func TestRemove_RecordNamespaceKeptWhenAnObjectElsewhereWasReplaced(t *testing.T
 	}
 }
 
+// A namespace a current helm deploy releases into holds that chart's workloads and release history.
+func TestRemove_NamespaceACurrentHelmDeployUsesIsLeft(t *testing.T) {
+	namespace := ref("v1", "Namespace", "", "monitoring")
+	cfg, _, f, cluster := removeFixture(t, namespace)
+	rm, err := planRemove(cfg, "docs", "dev", []string{"Namespace"}, cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := actions(rm.Items); got != "Namespace/monitoring=protected" || !strings.Contains(rm.Items[0].Why, `helm deploy "grafana" releases into it`) || len(f.deleted) != 0 {
+		t.Errorf("plan = %q, why %q, deleted %v", got, rm.Items[0].Why, f.deleted)
+	}
+}
+
+// A helm deploy renamed in config still uses the release it always did: there is nothing of the old name to remove.
+func TestRemove_ReleaseOfARenamedHelmDeployIsNotAnOrphan(t *testing.T) {
+	cfg, c, _, cluster := removeFixture(t)
+	c.releases["monitoring"] = []map[string]string{{
+		"owner": "helm", "name": "graf", "version": "7", "status": "deployed",
+		"kest/project": shortHash(cfg.Project, 16), "kest/deploy": "dashboards", "kest/deploy-id": shortHash("dashboards", 16),
+	}}
+	if _, err := planRemove(cfg, "dashboards", "dev", nil, cluster); err == nil || !strings.Contains(err.Error(), "nothing of a deploy named dashboards was found") {
+		t.Errorf("err = %v", err)
+	}
+}
+
 func TestRemove_RecordMidDeployIsRefused(t *testing.T) {
 	svc := ref("v1", "Service", "docs", "docs")
 	cfg, c, _, cluster := removeFixture(t)

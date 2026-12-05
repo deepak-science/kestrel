@@ -283,6 +283,7 @@ Delete 2 object(s) of docs from dev? [y/N]
 - The namespace holding the record goes only when the record has nothing left to list. A helm release is checked again after the prompt, and left alone if its revision changed.
 - A helm deploy's orphan is its release, which is uninstalled with `helm uninstall`.
 - A deploy that kept no inventory can't be removed this way: kest doesn't know which objects were its own. The error gives the command that deletes its record once you have deleted the rest.
+- Ownership is followed among the objects the removed deploy listed. An object some other deploy applies, which Kubernetes records as owned by one being removed, is deleted with its owner by the cluster: kest doesn't read every live object of every deploy to look for that.
 - It finds the record the way `kest drift` does, with the same limits on how far it can see.
 - It always asks, so it needs a terminal, and it is not in `kestci`: a deleted config line doesn't delete an app unattended. A deploy still in `.kestconfig` for that target is refused.
 

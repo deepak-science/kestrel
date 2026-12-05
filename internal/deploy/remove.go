@@ -124,7 +124,7 @@ func planRemove(cfg *config.Config, name, target string, protected []string, c t
 	if err != nil {
 		return nil, err
 	}
-	rm.p = pruner{kubectl: c.kubectl, cluster: c.args, protected: protected, claims: claims, optIn: "--prune-protected KIND", recordNamespace: rm.Orphan.Namespace, removing: true, records: targetRecords(cfg, target)}
+	rm.p = pruner{kubectl: c.kubectl, cluster: c.args, protected: protected, claims: claims, optIn: "--prune-protected KIND", recordNamespace: rm.Orphan.Namespace, removing: true, records: targetRecords(cfg, target), helm: targetHelmNamespaces(cfg, target)}
 	// Another removed deploy's record or release in a namespace is all that is left to say what that deploy applied.
 	for _, other := range rep.Orphans {
 		if other.Namespace != "" && (other.Deploy != rm.Orphan.Deploy || other.Namespace != rm.Orphan.Namespace) && rm.p.records[other.Namespace] == "" {
