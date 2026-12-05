@@ -271,6 +271,10 @@ type TerraformConfig struct {
 	// version (from .terraform-version) via the configured VersionManager
 	// when a mismatch is detected, without prompting. Skipped in CI.
 	AutoInstallPinned bool `yaml:"auto_install_pinned,omitempty"`
+
+	// VersionChecks names the findings `swoop versions --check` fails on: "skew", "pin", "lock".
+	// Empty means unset: skew alone, or the global list when this is the project's.
+	VersionChecks []string `yaml:"version_checks,omitempty"`
 }
 
 // SwoopConfig holds user preferences for the swoop subsystem.
@@ -488,6 +492,9 @@ func compose(user, project *Config) *Config {
 	}
 	if project.Terraform.DefaultVersion != "" {
 		out.Terraform.DefaultVersion = project.Terraform.DefaultVersion
+	}
+	if len(project.Terraform.VersionChecks) > 0 {
+		out.Terraform.VersionChecks = project.Terraform.VersionChecks
 	}
 
 	// Targets come from project config.
