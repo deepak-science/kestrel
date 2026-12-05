@@ -251,7 +251,7 @@ deploys:
 	if err != nil || len(sel.Names) != 0 || strings.Join(sel.Removed, ",") != "db,grafana,web" {
 		t.Errorf("last deploys removed = %+v, %v; want no names, removed db,grafana,web", sel, err)
 	}
-	if got, want := sel.RemovedRecords["grafana"], "its record is helm release grafana in the namespace HELM_NAMESPACE or the kube context gave it, on target dev"; got != want {
+	if got, want := sel.RemovedRecord("grafana"), "its record is helm release grafana in the namespace HELM_NAMESPACE or the kube context gave it, on target dev"; got != want {
 		t.Errorf("grafana's record = %q, want %q", got, want)
 	}
 	if _, err := Select(load(empty), Selection{}); err == nil {

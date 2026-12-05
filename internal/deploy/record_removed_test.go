@@ -87,11 +87,11 @@ deploys:
 		"silent": "records were off for it (records: false); one from before that may remain as ConfigMap kest-record-silent in namespace web, on target quiet", "grafana": "its record is helm release graf in namespace monitoring, on target dev",
 		"Odd_Name": "its record is ConfigMap " + recordName("Odd_Name") + " in namespace web, on target dev",
 	} {
-		if got := sel.RemovedRecords[name]; got != want {
+		if got := sel.RemovedRecord(name); got != want {
 			t.Errorf("%s: %q, want %q", name, got, want)
 		}
 	}
-	if _, ok := sel.RemovedRecords["kept"]; ok || len(sel.Removed) != 8 {
+	if sel.RemovedRecord("kept") != "" || len(sel.Removed) != 8 {
 		t.Errorf("removed = %v", sel.Removed)
 	}
 	if notes := strings.Join(sel.Notes(), "\n"); !strings.Contains(notes, `deploy "web" was removed from .kestconfig since `) || !strings.Contains(notes, "still on the cluster; its record is ConfigMap kest-record-web in namespace web, on target dev") {
