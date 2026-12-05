@@ -192,13 +192,13 @@ func TestCompareVersions(t *testing.T) {
 	order := []string{"latest", "~> 1.9", "1.9.9", "1.10.0-alpha", "1.10.0-rc.2", "1.10.0-rc.10", "1.10.0-rc1", "1.10.0", "1.10.1", "2", "2.0.1", "2026.8.2"}
 	for i, a := range order {
 		for j, b := range order {
-			got := compareVersions(a, b)
+			got := CompareVersions(a, b)
 			if (i < j && got >= 0) || (i > j && got <= 0) || (i == j && got != 0) {
-				t.Errorf("compareVersions(%q, %q) = %d", a, b, got)
+				t.Errorf("CompareVersions(%q, %q) = %d", a, b, got)
 			}
 		}
 	}
-	if compareVersions("v1.2.0", "1.2.0+build5") == 0 {
+	if CompareVersions("v1.2.0", "1.2.0+build5") == 0 {
 		t.Error("distinct spellings of one version must still order")
 	}
 }
@@ -229,10 +229,10 @@ func TestVersionReport_Failed(t *testing.T) {
 }
 
 func TestNameRoots(t *testing.T) {
-	if got := nameRoots([]string{"a", "b"}); got != "a, b" {
+	if got := NameList([]string{"a", "b"}); got != "a, b" {
 		t.Errorf("got %q", got)
 	}
-	if got := nameRoots([]string{"a", "b", "c", "d", "e", "f", "g"}); got != "a, b, c, d, e, +2 more" {
+	if got := NameList([]string{"a", "b", "c", "d", "e", "f", "g"}); got != "a, b, c, d, e, +2 more" {
 		t.Errorf("got %q", got)
 	}
 }
