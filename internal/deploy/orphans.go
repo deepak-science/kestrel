@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -166,6 +167,7 @@ func orphanedReleases(cfg *config.Config, target, project string, cluster []stri
 	// A release carries no target, so a deploy on another target of the same cluster accounts for its release too.
 	var made []helmRelease
 	scopes := map[string]bool{}
+	contextNamespace := ""
 	for _, name := range cfg.DeployNames() {
 		d := cfg.Deploys[name]
 		if d.Kind() != config.DeployHelm || !sameCluster(cfg, target, d.Target) {
@@ -175,15 +177,26 @@ func orphanedReleases(cfg *config.Config, target, project string, cluster []stri
 		if release == "" {
 			release = name
 		}
-		made = append(made, helmRelease{id: shortHash(name, 16), name: release, namespace: helmNamespace(d)})
+		ns := helmNamespace(d)
+		if ns == "" {
+			// No namespace is the kube context's. It is looked up once, so that scope is matched and searched under its real name.
+			if contextNamespace == "" {
+				stdout, _, err := read("config", "view", "--minify", "-o", "jsonpath={..namespace}")
+				if err != nil {
+					return nil, "", err
+				}
+				contextNamespace = cmp.Or(strings.TrimSpace(stdout), "default")
+			}
+			ns = contextNamespace
+		}
+		made = append(made, helmRelease{id: shortHash(name, 16), name: release, namespace: ns})
 		if d.Target == target {
-			scopes[helmNamespace(d)] = true
+			scopes[ns] = true
 		}
 	}
 	accounted := func(labels map[string]string, ns string) bool {
 		for _, m := range made {
-			// A deploy with no namespace goes where the kube context points, which could be this one.
-			if m.id == labels["kest/deploy-id"] && m.name == labels["name"] && (m.namespace == ns || m.namespace == "" || ns == "") {
+			if m.id == labels["kest/deploy-id"] && m.name == labels["name"] && m.namespace == ns {
 				return true
 			}
 		}
@@ -197,13 +210,8 @@ func orphanedReleases(cfg *config.Config, target, project string, cluster []stri
 	sort.Strings(namespaces)
 	var denied []string
 	for _, ns := range namespaces {
-		args := []string{"get", kind, "-l", "owner=helm", "-o", `jsonpath={range .items[*]}{.metadata.labels}{"\n"}{end}`}
-		where := "the kube context's namespace"
-		// No namespace asks kubectl for the kube context's, which is where helm put the release.
-		if ns != "" {
-			args, where = append(args, "--namespace", ns), "namespace "+ns
-		}
-		stdout, forbidden, err := read(args...)
+		where := "namespace " + ns
+		stdout, forbidden, err := read("get", kind, "-l", "owner=helm", "--namespace", ns, "-o", `jsonpath={range .items[*]}{.metadata.labels}{"\n"}{end}`)
 		if err != nil {
 			return nil, "", err
 		}
@@ -281,10 +289,13 @@ func droppedObjects(cfg *config.Config, name string, d config.Deploy, res Resolu
 	if !cfg.InventoryOn(d) {
 		return nil, nil
 	}
+	return droppedFrom(cfg, name, d, &Recorder{kubectl: runnerKubectl(opts), cluster: clusterArgs(res), rec: Record{Deploy: name, Project: recordProject(cfg)}})
+}
+
+func droppedFrom(cfg *config.Config, name string, d config.Deploy, r *Recorder) ([]string, error) {
 	if place, err := PlaceRecord(cfg, name); err != nil || place.Namespace == "" {
 		return nil, err
 	}
-	r := &Recorder{kubectl: runnerKubectl(opts), cluster: clusterArgs(res), rec: Record{Deploy: name, Project: recordProject(cfg)}}
 	items, err := prunePlan(cfg, name, d, r)
 	if err != nil {
 		return nil, err

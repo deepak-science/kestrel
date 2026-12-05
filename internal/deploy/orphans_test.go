@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/deepak-science/kestrel/internal/config"
+	"github.com/deepak-science/kestrel/internal/runner"
 )
 
 // orphanCluster answers the reads an orphan sweep makes: record ConfigMaps by namespace, and helm release labels by namespace.
@@ -42,6 +43,9 @@ func (c *orphanCluster) kubectl(args []string, _ []byte) (string, string, error)
 		}
 		out, _ := json.Marshal(map[string]any{"items": items})
 		return string(out), "", nil
+	case "view":
+		// kubectl config view: a context that names no namespace.
+		return "", "", nil
 	case "secrets":
 		var lines []string
 		for _, labels := range c.releases[namespace] {
@@ -218,17 +222,19 @@ func TestOrphans_HelmReleaseEdges(t *testing.T) {
 		release("loki", "failed", "loki"),
 		release("removed", "uninstalled", "removed"),
 	}
-	c.releases[""] = []map[string]string{release("bare", "deployed", "bare"), release("adrift", "pending-upgrade", "adrift")}
+	// The context names no namespace, so this is default. grafana used to go here, before it was given a namespace.
+	c.releases["default"] = []map[string]string{release("bare", "deployed", "bare"), release("adrift", "pending-upgrade", "adrift"), release("graf", "deployed", "grafana")}
 
 	rep, err := orphans(cfg, "dev", targetCluster{kubectl: c.kubectl})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := orphanNames(rep); got != "adrift grafana loki" {
+	if got := orphanNames(rep); got != "adrift grafana grafana loki" {
 		t.Fatalf("orphans = %q", got)
 	}
 	for i, want := range []string{
-		"helm release adrift in the kube context's namespace on this target; release status pending-upgrade",
+		"helm release adrift in namespace default on this target; release status pending-upgrade",
+		"helm release graf in namespace default on this target; release status deployed",
 		"helm release graf-old in namespace monitoring on this target; release status deployed",
 		"helm release loki in namespace monitoring on this target; release status failed",
 	} {
@@ -240,8 +246,59 @@ func TestOrphans_HelmReleaseEdges(t *testing.T) {
 	// A namespace whose releases can't be listed is said to be unsearched.
 	c.fail = map[string]string{"--namespace monitoring": "Error from server (Forbidden): secrets is forbidden"}
 	rep, err = orphans(cfg, "dev", targetCluster{kubectl: c.kubectl})
-	if err != nil || orphanNames(rep) != "adrift" || rep.Partial != "helm releases couldn't be listed in namespace monitoring" {
+	if err != nil || orphanNames(rep) != "adrift grafana" || rep.Partial != "helm releases couldn't be listed in namespace monitoring" {
 		t.Errorf("forbidden: orphans = %q, partial = %q, err = %v", orphanNames(rep), rep.Partial, err)
+	}
+}
+
+// What drift reports for a deploy with an inventory: objects gone from its files and still live, with prune on or off.
+func TestDroppedFrom(t *testing.T) {
+	dep := ref("apps/v1", "Deployment", "web", "web")
+	dropped := ref("v1", "Service", "web", "web")
+	protected := ref("v1", "PersistentVolumeClaim", "web", "data")
+	kept := ref("v1", "ConfigMap", "web", "kept")
+	claimed := ref("v1", "ConfigMap", "one", "a")
+	gone := ref("v1", "ConfigMap", "web", "gone")
+	for _, prune := range []bool{false, true} {
+		cfg, f := pruneFixture(t, dep, dropped, protected, kept, claimed, gone)
+		f.live["ConfigMap/web/kept"] = liveJSON(kept.UID, keepAnnotation, "keep")
+		delete(f.live, "ConfigMap/web/gone")
+		d := cfg.Deploys["web"]
+		on := true
+		d.Prune, d.Inventory = prune, &on
+		cfg.Deploys["web"] = d
+		r := &Recorder{kubectl: f.kubectl, rec: Record{Deploy: "web", Project: cfg.Project}}
+
+		got, err := droppedFrom(cfg, "web", d, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{"persistentvolumeclaim/data in web", "service/web in web"}; !slices.Equal(got, want) {
+			t.Errorf("prune %v: dropped = %q, want %q", prune, got, want)
+		}
+		if len(f.deleted) != 0 {
+			t.Errorf("prune %v: a drift check deleted %v", prune, f.deleted)
+		}
+
+		// An object that can't be read may still be there.
+		f.deny = "get Service"
+		if _, err := droppedFrom(cfg, "web", d, r); err == nil || !strings.Contains(err.Error(), "service/web in web: can't read it") {
+			t.Errorf("prune %v: unreadable object: %v", prune, err)
+		}
+	}
+
+	// No inventory, or nowhere to keep one: nothing to go by, and nothing asked of the cluster.
+	cfg, f := pruneFixture(t, dep, dropped)
+	d := cfg.Deploys["web"]
+	d.Prune = false
+	calls := len(f.calls)
+	if got, err := droppedObjects(cfg, "web", d, Resolution{}, runner.Options{}); err != nil || got != nil || len(f.calls) != calls {
+		t.Errorf("inventory off: %q, %v", got, err)
+	}
+	on := true
+	cfg.Inventory = &on
+	if got, err := droppedFrom(cfg, "two", cfg.Deploys["two"], &Recorder{kubectl: f.kubectl}); err != nil || got != nil || len(f.calls) != calls {
+		t.Errorf("unplaced: %q, %v", got, err)
 	}
 }
 
