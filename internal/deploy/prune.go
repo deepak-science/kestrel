@@ -194,16 +194,22 @@ func (p pruner) plan(candidates []ObjectRef) []PruneItem {
 	for _, o := range candidates {
 		out = append(out, p.judge(o))
 	}
-	// Namespaced objects go before the cluster-scoped ones that may hold them.
-	slices.SortStableFunc(out, func(a, b PruneItem) int {
-		switch {
-		case a.Object.Namespace != "" && b.Object.Namespace == "":
-			return -1
-		case a.Object.Namespace == "" && b.Object.Namespace != "":
+	// Whatever can hold other objects goes after them, so each one's own delete has reported before its container's could take it along.
+	// The namespace of the record goes last of all: the record has to outlast every other outcome.
+	rank := func(i PruneItem) int {
+		switch o := i.Object; {
+		case o.Kind == "Namespace" && o.Name == p.recordNamespace:
+			return 4
+		case o.Kind == "Namespace":
+			return 3
+		case o.Kind == "CustomResourceDefinition":
+			return 2
+		case o.Namespace == "":
 			return 1
 		}
 		return 0
-	})
+	}
+	slices.SortStableFunc(out, func(a, b PruneItem) int { return cmp.Compare(rank(a), rank(b)) })
 	p.guardContainers(out)
 	return out
 }
@@ -213,13 +219,15 @@ func (p pruner) plan(candidates []ObjectRef) []PruneItem {
 func (p pruner) guardContainers(items []PruneItem) {
 	for i, item := range items {
 		kind := item.Object.Kind
-		if item.Action != PruneDelete || (kind != "Namespace" && kind != "CustomResourceDefinition") {
+		// One protected already, for want of an opt-in, has its blockers marked all the same: they must still be listed when it is opted in.
+		if (item.Action != PruneDelete && item.Action != PruneProtected) || (kind != "Namespace" && kind != "CustomResourceDefinition") {
 			continue
 		}
 		why := ""
 		for j, other := range items {
 			if j != i && item.contains(other.Object) && other.Action != PruneDelete && other.Action != PruneGone {
-				items[j].blocks = true
+				// A claimed object needs no listing: the claim is read from the files each time.
+				items[j].blocks = other.Action != PruneClaimed
 				why = cmp.Or(why, other.Object.ref()+" is being left")
 			}
 		}
@@ -242,7 +250,7 @@ func (p pruner) guardContainers(items []PruneItem) {
 		case kind == "Namespace" && item.Object.Name == p.recordNamespace:
 			why = "it holds this deploy's record; move the record with record_namespace: first"
 		}
-		if why != "" {
+		if why != "" && item.Action == PruneDelete {
 			what := "what is in it"
 			if kind == "CustomResourceDefinition" {
 				what = "every object of its kind"
