@@ -18,19 +18,6 @@ type Orphan struct {
 	// Deploy is the deploy the record names. A helm release only carries the name in its label-safe form.
 	Deploy  string
 	Details []string
-	// Namespace holds the record: the ConfigMap's, or the helm release's.
-	Namespace string
-	// Release is the helm release, for a helm deploy's orphan.
-	Release string
-	// Objects is the inventory the record kept, if it kept one.
-	Objects []ObjectRef
-	// record and resourceVersion are the manifest record as read, for rewriting or deleting it.
-	record          Record
-	resourceVersion string
-	// revision is the helm release's, so a removal can tell the release it planned for from one made since.
-	revision string
-	// status is the helm release's: a pending one has an operation under way.
-	status string
 }
 
 // OrphanReport is what one target's sweep found.
@@ -118,13 +105,12 @@ func orphans(cfg *config.Config, target string, c targetCluster) (OrphanReport, 
 		default:
 			continue
 		}
-		o := Orphan{Deploy: rec.Deploy, Namespace: cm.Metadata.Namespace, record: rec, resourceVersion: cm.Metadata.ResourceVersion, Details: []string{fmt.Sprintf("orphaned: %s; its record is ConfigMap %s in namespace %s, last deployed %s", why, cm.Metadata.Name, cm.Metadata.Namespace, lastDeployed(rec.At, rec.Commit, rec.By))}}
+		o := Orphan{Deploy: rec.Deploy, Details: []string{fmt.Sprintf("orphaned: %s; its record is ConfigMap %s in namespace %s, last deployed %s", why, cm.Metadata.Name, cm.Metadata.Namespace, lastDeployed(rec.At, rec.Commit, rec.By))}}
 		if objects, err := decodeInventory(cm.Data[inventoryKey]); err == nil && len(objects) > 0 {
 			refs := make([]string, 0, len(objects))
 			for _, obj := range objects {
 				refs = append(refs, obj.ref())
 			}
-			o.Objects = objects
 			o.Details = append(o.Details, fmt.Sprintf("it applied %d object(s): %s", len(objects), capList(refs, 3)))
 		}
 		rep.Orphans = append(rep.Orphans, o)
@@ -250,7 +236,7 @@ func orphanedReleases(cfg *config.Config, target, project string, cluster []stri
 			if unix, err := strconv.ParseInt(labels["kest/at"], 10, 64); err == nil {
 				at = time.Unix(unix, 0).UTC().Format(time.RFC3339)
 			}
-			found = append(found, Orphan{Deploy: labels["kest/deploy"], Namespace: ns, Release: labels["name"], revision: labels["version"], status: labels["status"], Details: []string{fmt.Sprintf("orphaned: no deploy in .kestconfig makes helm release %s in %s on this target; release status %s, last deployed %s", labels["name"], where, labels["status"], lastDeployed(at, labels["kest/commit"], labels["kest/by"]))}})
+			found = append(found, Orphan{Deploy: labels["kest/deploy"], Details: []string{fmt.Sprintf("orphaned: no deploy in .kestconfig makes helm release %s in %s on this target; release status %s, last deployed %s", labels["name"], where, labels["status"], lastDeployed(at, labels["kest/commit"], labels["kest/by"]))}})
 		}
 	}
 	if len(denied) > 0 {
@@ -303,7 +289,7 @@ func lastDeployed(at, commit, by string) string {
 	return strings.Join(parts, " ")
 }
 
-// droppedObjects lists the objects a deploy's inventory holds that its manifests no longer do and that are still on the cluster: what a deploy with prune on would delete, or hold back as a protected kind.
+// droppedObjects lists the objects a deploy's inventory holds that its manifests no longer do and that are still on the cluster: what a deploy with prune on would delete, or leave for someone to settle.
 func droppedObjects(cfg *config.Config, name string, d config.Deploy, res Resolution, opts runner.Options) ([]string, error) {
 	if !cfg.InventoryOn(d) {
 		return nil, nil
@@ -317,18 +303,18 @@ func droppedFrom(cfg *config.Config, name string, d config.Deploy, r *Recorder) 
 		return nil, err
 	}
 	// A deploy with nowhere to keep a record now may have left a list where it used to: what that names is still on the cluster.
-	items, err := prunePlanFrom(cfg, name, d, r, place.Namespace)
+	plan, err := prunePlanFrom(cfg, name, d, r, place.Namespace)
 	if err != nil {
 		return nil, err
 	}
 	var out []string
-	for _, item := range items {
-		switch item.Action {
-		case PruneDelete, PruneProtected:
+	for _, item := range plan.Items {
+		switch {
+		// An object that couldn't be read may still be there: the check is incomplete, not clean.
+		case item.unread:
+			return nil, fmt.Errorf("%s %s", item.Object.ref(), item.Why)
+		case item.held():
 			out = append(out, item.Object.ref())
-		case PruneFailed:
-			// An object that couldn't be read may still be there: the check is incomplete, not clean.
-			return nil, fmt.Errorf("%s: %s", item.Object.ref(), item.Why)
 		}
 	}
 	return out, nil

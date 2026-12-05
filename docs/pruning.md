@@ -1,6 +1,6 @@
 # Pruning manifest deploys — design
 
-Status: **implemented.** The inventory is written (`inventory: true`) and a deploy prunes by it (`prune: true`); see [deploy.md](deploy.md#pruning). `kest drift` reports orphaned objects and deploys ([drift.md](drift.md#objects-and-deploys-that-left-git)). `kest deploy --remove` deletes what an orphaned deploy left. Open decisions are listed at the end.
+Status: **partly implemented.** The inventory is written (`inventory: true`) and a deploy prunes by it (`prune: true`); see [deploy.md](deploy.md#pruning). `kest drift` reports orphaned objects and deploys ([drift.md](drift.md#objects-and-deploys-that-left-git)). The `removed:` list is not built. Open decisions are listed at the end.
 
 ## Problem
 
@@ -57,7 +57,12 @@ The prune set is the previous inventory minus the objects the deploy renders now
 1. `--diff` and `--confirm` list each candidate as `pruned`, alongside the normal diff.
 2. The apply runs. If it fails, or applies partially, nothing is pruned and the inventory is left as it was.
 3. Each candidate is read from the cluster, then deleted unless a guardrail below holds it back.
-4. The inventory is rewritten to the applied set.
+4. The inventory is rewritten to the applied set, plus whatever was held back.
+
+Two rules shape the guardrails:
+
+- **Config decides.** What a deploy may delete follows from `.kestconfig` (`prune`, `prune_protected`, `prune_limit`). No flag widens it, and `kest` and `kestci` behave the same.
+- **Only the plain case is deleted.** Pruning doesn't reason its way to a delete. When anything is unclear the object is left, the output says how to settle it by hand, and the deploy goes on.
 
 The first deploy that writes an inventory only records; objects orphaned before that still need a manual delete. A deploy that already has one, from `inventory: true`, prunes by it on its first run with `prune: true`.
 
@@ -66,14 +71,15 @@ The first deploy that writes an inventory only records; objects orphaned before 
 - **Empty render:** if the deploy renders no objects, kest refuses to prune, so a bad path can't delete everything. An apply whose objects couldn't be read back prunes nothing either.
 - **Whole deploys only:** a deploy with passthrough arguments prunes nothing, since `-- -l app=web` applies part of the manifests and the rest would look dropped.
 - **Claimed objects:** an object in the manifest files of any manifest deploy on that target is never pruned, whichever inventory lists it. This covers a renamed deploy and two deploys that share a Namespace. The match is by kind, name and namespace, with no API group and with a namespace the files don't settle matching any: a wrong match leaves an object running, a missed one deletes something still applied. Helm deploys' charts aren't rendered for this, and two targets that resolve to one cluster don't see each other's files.
-- **Protected kinds:** Namespaces, PersistentVolumeClaims, PersistentVolumes, and CustomResourceDefinitions are reported but not deleted unless the deploy opts in per kind with `prune_protected: [Kind, …]`. A protected object stays in the inventory.
-- **Keep annotation:** an object annotated `kest/resource-policy: keep` or `helm.sh/resource-policy: keep` is not deleted. The annotation is read from the live object, since its file is already gone from git, so `kubectl annotate` can protect something after the fact. A kept object is printed as `kept` and, as built, stays in the inventory: dropped from it, the object could no longer stop a later deploy from deleting the Namespace it is in.
-- **Same object:** the inventory keeps each object's UID. A live object with another UID was made by something else after the applied one was deleted; it is left, and so is an entry with no UID. Like a kept object it stays in the inventory while it exists. The delete is sent with the UID as a precondition (`kubectl delete --raw` with `DeleteOptions`), so the API server refuses it if the object was replaced after the plan read it.
+- **Never pruned:** Namespaces and CustomResourceDefinitions. Deleting one deletes what others put in it or made of it, and working out when that is safe took more code, and more ways to be wrong, than the deletes were worth. They are reported with the command to delete them by hand, and stay in the inventory until they are gone or annotated to be kept.
+- **Protected kinds:** PersistentVolumeClaims and PersistentVolumes are reported but not deleted unless the deploy opts in per kind with `prune_protected: [Kind, …]`. A protected object stays in the inventory.
+- **Keep annotation:** an object annotated `kest/resource-policy: keep` or `helm.sh/resource-policy: keep` is not deleted. The annotation is read from the live object, since its file is already gone from git, so `kubectl annotate` can protect something after the fact. A kept object is printed as `kept` once and dropped from the inventory: the annotation hands it over. That makes it the way to settle any object pruning keeps reporting.
+- **Same object:** the inventory keeps each object's UID. A live object with another UID was made by something else after the applied one was deleted, and an entry with no UID can't be matched at all. Either one holds the whole run back, as does an object that can't be read: nothing is deleted, the deploy warns and succeeds, and everything stays in the inventory. The delete itself is sent with the UID as a precondition (`kubectl delete --raw` with `DeleteOptions`), so the API server refuses it if the object was replaced after the plan read it.
+- **Limit:** a deploy deletes at most `prune_limit` objects (default 10). A plan over that deletes nothing and warns.
 - **Overtaken deploys:** before the first delete the deploy rewrites its record against the resourceVersion it holds. If another deploy of the same app has written the record since, the write fails and nothing is pruned. A deploy that starts while the deletes run isn't caught; kest takes no lock.
 - **Preview and deploy start from one list:** `--diff` reads the inventory the way a deploy does, a list left with a retired record included, so a move of the record can't hide a deletion from the preview.
-- **Unattended limit:** `kestci` deletes at most 10 objects in one deploy. A plan over that deletes nothing and fails the run, for someone to prune with `kest`.
 
-A delete that fails, or a plan over the limit, fails the deploy after its apply: the record says `failed` and the inventory keeps the objects, so the next deploy plans them again.
+A run that is held back is a warning, not a failure: the apply was good, and what wasn't deleted shows in `kest drift`. A delete the cluster refuses does fail the deploy after its apply: the record says `failed`, the inventory keeps the object, and the output says what to grant or run. `ownerReferences` aren't read; what a pruned object owns goes with it.
 
 ## Fleet reporting
 
@@ -91,15 +97,15 @@ As built, the last two are found through the deploy's record, not a second list 
 
 ## Removing a deploy
 
-An orphaned deploy has no entry to run, so it needs its own verb:
+An orphaned deploy has no entry to run. Deleting what it left is asked for in config, like every other delete, and not with a flag:
 
+```yaml
+removed:
+  - deploy: hello
+    target: dev
 ```
-kest deploy --remove hello --target homelab
-```
 
-It lists the owned set, prompts, deletes with the same guardrails as a prune, then deletes the inventory (or uninstalls the release for a helm deploy).
-
-As built ([deploy.md](deploy.md#removing-a-deploy)): `kest` only, always prompting. Protected kinds are opted in with `--prune-protected`. A record with objects still held is kept, listing only those. A deploy that had records and no inventory is refused, since nothing says which objects were its own.
+A deploy run that covers the target prunes the entry's owned set with the same guardrails as a prune, then deletes the inventory (or uninstalls the release for a helm deploy). The entry is taken out of config once that is done.
 
 ## What this is not
 
@@ -119,6 +125,5 @@ It is also not a reconcile loop: nothing is deleted outside a deploy or remove t
 ## Open decisions
 
 - **Project identity.** Two repos deploying an app of the same name to one cluster would share an inventory name. Either an explicit `project:` key in `.kestconfig`, or a name derived from something stable.
-- **kestci and orphaned deploys.** Built as report only: `kestci drift` lists them and only `kest deploy --remove` deletes. Whether `kestci` should ever be allowed to is still open.
-- **kestci and pruning.** Built as: `prune: true` applies unattended, capped at 10 deletions per deploy. Whether the cap is right, and whether it should be configurable, is still open.
-- **Protected kinds.** Built as the four kinds above with `prune_protected:` per deploy. Whether the list is right is still open.
+- **kestci and orphaned deploys.** Report only, or allowed to remove. Report only is the safer default: a deleted config line shouldn't delete an app unattended.
+- **A held-back run in CI.** It warns and passes, so it is seen only if someone reads the log or runs a drift sweep. Failing the job instead would make pruning something CI has to be nursed through.

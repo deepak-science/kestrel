@@ -83,7 +83,7 @@ deploy  docs  DRIFT   orphaned: it is no longer in .kestconfig; its record is Co
                       it applied 3 object(s): deployment.apps/docs in docs, service/docs in docs, namespace/docs
 ```
 
-- **A dropped object.** A manifest deploy with an [inventory](deploy.md#inventory) reports the objects it applied, no longer has in its files, and that are still on the cluster. With `prune: true` the next deploy deletes the ones its [safeguards](deploy.md#pruning) allow: a protected kind stays, and stays reported, until it is opted in with `prune_protected:` or deleted by hand. Without `prune` they are all yours to delete. An object annotated to be kept, or one another deploy on the target applies, isn't reported.
+- **A dropped object.** A manifest deploy with an [inventory](deploy.md#inventory) reports the objects it applied, no longer has in its files, and that are still on the cluster. With `prune: true` the next deploy deletes the plain ones and leaves the rest: a Namespace or CustomResourceDefinition, a protected kind that isn't opted in, an object that isn't the one the deploy applied. Those stay reported here until someone [settles them](deploy.md#pruning), which makes this row the place a prune that was held back shows up. Without `prune` they are all yours to delete. An object annotated to be kept, or one another deploy on the target applies, isn't reported.
 - **An orphaned deploy.** After the per-deploy checks, each target the checked deploys name is searched for this project's records that no deploy in `.kestconfig` accounts for: the entry was removed, moved to another target, or turned into a chart. It gets a row of its own, under the name the record carries.
 
 How far the orphan search reaches depends on what the identity may read:
@@ -93,7 +93,7 @@ How far the orphan search reaches depends on what the identity may read:
 - A dropped object that can't be read fails the deploy's check; it isn't taken for gone.
 - A target that no deploy names any more isn't searched.
 
-Both checks only report. Nothing in a sweep deletes anything; [`kest deploy --remove`](deploy.md#removing-a-deploy) deletes what an orphaned deploy left.
+Both checks only report. Nothing in a sweep deletes anything.
 
 ## Narrowing a sweep
 

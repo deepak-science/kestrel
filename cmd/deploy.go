@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -12,7 +11,6 @@ import (
 	"github.com/deepak-science/kestrel/internal/deploy"
 	"github.com/deepak-science/kestrel/internal/runner"
 	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
 	"golang.org/x/term"
 )
 
@@ -34,8 +32,6 @@ var (
 	deploySnapKeep    int
 	// deploySnapKeepSet is whether --snapshot-keep was passed, since 0 is a meaningful value.
 	deploySnapKeepSet bool
-	deployRemove      bool
-	deployPruneProt   []string
 )
 
 var deployCmd = &cobra.Command{
@@ -56,26 +52,6 @@ Args after -- are passed through to helm/kubectl.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		deploySnapKeepSet = cmd.Flags().Changed("snapshot-keep")
 		deploySnapshotSet = cmd.Flags().Changed("snapshot")
-		if deployRemove {
-			// A flag removal would ignore is refused: --snapshot beside a delete reads as a promise of one.
-			var stray []string
-			cmd.Flags().Visit(func(f *pflag.Flag) {
-				if f.Name != "remove" && f.Name != "target" && f.Name != "prune-protected" && cmd.InheritedFlags().Lookup(f.Name) == nil {
-					stray = append(stray, "--"+f.Name)
-				}
-			})
-			if len(args) != 1 || deployTargetFltr == "" || len(stray) > 0 {
-				msg := "--remove takes one deploy name, --target, and optionally --prune-protected: kest deploy --remove <app> --target <target>"
-				if len(stray) > 0 {
-					msg += "\nit doesn't take " + strings.Join(stray, ", ")
-				}
-				return errors.New(msg)
-			}
-			return removeDeploy(args[0], deployTargetFltr)
-		}
-		if len(deployPruneProt) > 0 {
-			return fmt.Errorf("--prune-protected goes with --remove; a deploy opts kinds in with prune_protected: in .kestconfig")
-		}
 		if err := deploy.CheckBatchFlags(deployChanged, deployList, deployJSON, len(args), cmd.ArgsLenAtDash()); err != nil {
 			return err
 		}
@@ -89,48 +65,6 @@ Args after -- are passed through to helm/kubectl.`,
 	},
 	ValidArgsFunction: completeDeployNames,
 	GroupID:           "deploy",
-}
-
-// removeDeploy deletes what a deploy that is gone from .kestconfig left on a target: it shows the plan, asks, then acts.
-func removeDeploy(name, target string) error {
-	res, err := deploy.Resolve(cfg, target)
-	if err != nil {
-		return err
-	}
-	if err := ensureSSOSession(res.AwsProfile); err != nil {
-		return err
-	}
-	if err := applyGuards(target); err != nil {
-		return err
-	}
-	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		return fmt.Errorf("--remove needs a terminal to ask before it deletes anything")
-	}
-	rm, err := deploy.PlanRemove(cfg, name, target, deployPruneProt, deploy.Policy{})
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(os.Stderr, "%s on target %s:\n", name, target)
-	for _, line := range rm.Orphan.Details {
-		fmt.Fprintf(os.Stderr, "  %s\n", line)
-	}
-	fmt.Fprintln(os.Stderr)
-	rm.Print(os.Stderr)
-
-	what := fmt.Sprintf("Delete %d object(s) of %s", deploy.Deletions(rm.Items), name)
-	if rm.Orphan.Release != "" {
-		what = "Uninstall helm release " + rm.Orphan.Release
-	}
-	fmt.Fprintf(os.Stderr, "\n%s from %s? [y/N] ", what, target)
-	var answer string
-	_, _ = fmt.Scanln(&answer)
-	if answer = strings.TrimSpace(strings.ToLower(answer)); answer != "y" && answer != "yes" {
-		fmt.Fprintf(os.Stderr, "%s: nothing removed\n", name)
-		return nil
-	}
-	fmt.Fprintln(os.Stderr)
-	slog.Info("removing deploy", "app", name, "target", target)
-	return rm.Run(os.Stderr)
 }
 
 func deploySingleApp(name string, extra []string) error {
@@ -202,7 +136,7 @@ func deploySingleApp(name string, extra []string) error {
 		slog.Info("deploying app", "app", name, "kind", d.Kind(), "target", d.Target, "action", action)
 		return deploy.Execute(cfg, name, d, res, action, pol, extra)
 	}()
-	if err = rec.Close(cfg, d, result, err, 0); err != nil {
+	if err = rec.Close(cfg, d, result, err); err != nil {
 		return err
 	}
 	// Only after a successful apply, so retries of a failing deploy can't rotate out the last good snapshots.
@@ -226,7 +160,7 @@ func diffAndConfirm(name string, d config.Deploy, res deploy.Resolution, extra [
 	if err != nil {
 		return false, err
 	}
-	if d.Kind() == config.DeployManifest && out.ExitCode == 0 && deploy.Deletions(out.Prune) == 0 {
+	if d.Kind() == config.DeployManifest && out.ExitCode == 0 && out.Prune.Pending() == 0 {
 		fmt.Fprintf(os.Stderr, "%s: no changes, nothing to apply\n", name)
 		return false, nil
 	}
@@ -327,8 +261,6 @@ func init() {
 	deployCmd.Flags().BoolVar(&deploySnapshot, "snapshot", false, "before applying, snapshot every PVC in the app's namespace (see kest snapshot); abort if it fails (default: snapshot_on_deploy / snapshot.on_deploy; --snapshot=false skips)")
 	deployCmd.Flags().DurationVar(&snapshotTimeout, "snapshot-timeout", 10*time.Minute, "how long --snapshot waits for snapshots to become readyToUse")
 	deployCmd.Flags().IntVar(&deploySnapKeep, "snapshot-keep", 0, "with --snapshot, after a successful apply keep the newest N ready kest snapshots per PVC and delete older ones (overrides snapshot_keep; 0 keeps all)")
-	deployCmd.Flags().BoolVar(&deployRemove, "remove", false, "delete what a deploy that is gone from .kestconfig left on --target, going by its record's inventory (or uninstall its helm release); shows the plan and asks first")
-	deployCmd.Flags().StringSliceVar(&deployPruneProt, "prune-protected", nil, "with --remove, protected kinds it may delete (Namespace, PersistentVolumeClaim, PersistentVolume, CustomResourceDefinition)")
 	rootCmd.AddCommand(deployCmd)
 }
 
