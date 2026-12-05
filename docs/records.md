@@ -27,15 +27,15 @@ The record is written after the apply, so a namespace the manifests create exist
 For a manifest deploy, the first of these that is set:
 
 1. `record_namespace:` on the deploy.
-2. `namespace:` on the deploy.
-3. The namespace of the deploy's objects, read from the manifest files, when every namespaced object names the same one.
-4. `record_namespace:` on the deploy's target.
-5. `record_namespace:` at the top of `.kestconfig`.
-6. `kest-system`.
+2. The namespace the deploy's objects land in, read from the manifest files, when that is a single one.
+3. `record_namespace:` on the deploy's target.
+4. `record_namespace:` at the top of `.kestconfig`.
+5. `kest-system`.
 
-- Rule 3 keeps the common case free of configuration and of new permissions: an app whose manifests all say `namespace: web` records itself in `web`. It is read from files, so `deploy list` knows where to look without a cluster.
-- Rule 3 doesn't apply when any namespaced object leaves `metadata.namespace` out, since that object lands wherever the kube context points.
-- A deploy that grows a second namespace moves its record to rule 4 onwards and leaves the old one behind. Reads look only where the rules point, so the old record is ignored; `record_namespace:` on the deploy pins it.
+- Rule 2 keeps the common case free of configuration and of new permissions: an app whose manifests all say `namespace: web` records itself in `web`. It is read from files, so `deploy list` knows where to look without a cluster.
+- `record_namespace:` is the only setting about records. The deploy's `namespace:` counts under rule 2 only as it does for kubectl: it is where an object that names no namespace lands. Snapshots find a deploy's namespaces the same way.
+- Rule 2 doesn't apply when an object names no namespace and the deploy sets none, since that object lands wherever the kube context points.
+- A deploy that grows a second namespace moves its record to rule 3 onwards and leaves the old one behind. Reads look only where the rules point, so the old record is ignored; `record_namespace:` on the deploy pins it.
 - `deploy list` prints the namespace each record is expected in.
 
 ### Opting out
@@ -228,7 +228,7 @@ Out of scope here beyond the cheap half: the local state file gains the commit, 
 ## Open decisions
 
 - **Last resort for a manifest deploy no rule places.** `kest-system` as above, or no record until a `record_namespace` is set. The first warns on every deploy until an admin acts; the second is silent and leaves holes.
-- **Inferring the namespace from the manifests** (rule 3). It makes the usual app need nothing, at the cost of a record that moves when the manifests grow a second namespace. The alternative is asking for `record_namespace:` or `namespace:` on every deploy.
+- **Inferring the namespace from the manifests** (rule 2). It makes the usual app need nothing, at the cost of a record that moves when the manifests grow a second namespace. The alternative is asking for `record_namespace:` on every deploy.
 - **Global deploy scripts.** A project that inherits `helm.deploy_scripts` from a machine's global config would fingerprint differently on a laptop and in CI. Either only project-declared scripts count, or the inherited ones are hashed by content alone.
 - **Line endings.** A checkout with `core.autocrlf` hashes differently from one without. Normalise, or document it.
 - **Foreign helm upgrades.** The description rule above costs one `helm status` per helm deploy on a read. A cheaper signal would be better.
