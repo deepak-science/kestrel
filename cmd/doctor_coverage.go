@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -62,7 +64,10 @@ func undeclaredDeployDirs(c *config.Config, projectRoot string) []string {
 		switch {
 		case slices.Contains(undeclared, dir):
 		// A deploy of one file in the directory counts: someone has looked at it.
-		case slices.ContainsFunc(declared, func(p string) bool { return within(dir, p) }):
+		// A deploy of a subdirectory doesn't: kubectl apply -f isn't recursive, so nothing applies the directory's own files.
+		case slices.ContainsFunc(declared, func(p string) bool {
+			return p == dir || (path.Dir(p) == dir && !isDir(filepath.Join(projectRoot, p)))
+		}):
 		case slices.ContainsFunc(c.Coverage.IgnoreDirs, func(p string) bool { return within(rel(p), dir) }):
 		default:
 			undeclared = append(undeclared, dir)
@@ -70,6 +75,11 @@ func undeclaredDeployDirs(c *config.Config, projectRoot string) []string {
 	}
 	sort.Strings(undeclared)
 	return undeclared
+}
+
+func isDir(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.IsDir()
 }
 
 // within reports whether path is dir or sits under it. Both are slash-separated and relative; "." is above everything.

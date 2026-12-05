@@ -68,6 +68,17 @@ func TestUndeclaredDeployDirs(t *testing.T) {
 		t.Errorf("with ignore_dirs: undeclaredDeployDirs = %v, want %v", got, want)
 	}
 
+	// A deploy of a subdirectory leaves the directory's own files unapplied.
+	writeFile(t, filepath.Join(root, "k8s/new/sub/deploy.yaml"))
+	c.Coverage.IgnoreDirs = nil
+	c.Deploys["sub"] = config.Deploy{Manifests: "k8s/new/sub", Target: "dev"}
+	c.Deploys["subchart"] = config.Deploy{Chart: "charts/app/charts/dep", Target: "dev"}
+	if got, want := undeclaredDeployDirs(c, root), []string{"charts/app", "k8s/new", "k8s/template"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("with deploys of subdirectories: undeclaredDeployDirs = %v, want %v", got, want)
+	}
+	delete(c.Deploys, "sub")
+	delete(c.Deploys, "subchart")
+
 	for _, all := range []string{".", root} {
 		c.Coverage.IgnoreDirs = []string{all}
 		if got := undeclaredDeployDirs(c, root); len(got) != 0 {

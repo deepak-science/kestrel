@@ -1,11 +1,14 @@
 package deploy
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -152,8 +155,15 @@ func chartRef(cfg *config.Config, d config.Deploy) string {
 	return filepath.ToSlash(filepath.Clean(d.Chart))
 }
 
+// localChartVersion reads version: from a chart directory's Chart.yaml, or from the one inside a packaged chart (.tgz).
 func localChartVersion(dir string) (string, error) {
-	data, err := os.ReadFile(filepath.Join(dir, "Chart.yaml"))
+	var data []byte
+	info, err := os.Stat(dir)
+	if err == nil && !info.IsDir() {
+		data, err = packagedChartYAML(dir)
+	} else {
+		data, err = os.ReadFile(filepath.Join(dir, "Chart.yaml"))
+	}
 	if err != nil {
 		return "", fmt.Errorf("reading chart version: %w", err)
 	}
@@ -167,6 +177,36 @@ func localChartVersion(dir string) (string, error) {
 		return "", fmt.Errorf("%s sets no version", filepath.Join(dir, "Chart.yaml"))
 	}
 	return chart.Version, nil
+}
+
+// maxChartYAML bounds what is read from an archive for one Chart.yaml.
+const maxChartYAML = 1 << 20
+
+// packagedChartYAML returns the chart's own Chart.yaml from a `helm package` archive, where it sits at <name>/Chart.yaml.
+// A dependency's is deeper, under <name>/charts/.
+func packagedChartYAML(archive string) ([]byte, error) {
+	f, err := os.Open(archive)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return nil, fmt.Errorf("%s: not a packaged chart: %w", archive, err)
+	}
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return nil, fmt.Errorf("%s: no Chart.yaml in the archive", archive)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", archive, err)
+		}
+		if parts := strings.Split(path.Clean(hdr.Name), "/"); len(parts) == 2 && parts[1] == "Chart.yaml" {
+			return io.ReadAll(io.LimitReader(tr, maxChartYAML))
+		}
+	}
 }
 
 // manifestImages returns every container image named in the files `kubectl apply -f path` would read: one file, or the .yaml, .yml and .json files directly in a directory.

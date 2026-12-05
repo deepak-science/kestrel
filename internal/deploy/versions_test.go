@@ -1,7 +1,9 @@
 package deploy
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -143,6 +145,46 @@ func TestVersionsLocalChartSpelledTwoWays(t *testing.T) {
 	want := []VersionEntry{{Kind: "chart", Name: "charts/app", Versions: []VersionUse{{"0.3.1", []string{"a", "b"}}}}}
 	if !reflect.DeepEqual(report.Entries, want) {
 		t.Errorf("entries = %+v, want %+v", report.Entries, want)
+	}
+}
+
+func TestVersionsPackagedChart(t *testing.T) {
+	cfg := versionsConfig(t, map[string]string{"charts/notes.txt": "not an archive"}, map[string]config.Deploy{
+		"app":  {Chart: "charts/app-0.4.0.tgz", Target: "dev"},
+		"junk": {Chart: "charts/notes.txt", Target: "dev"},
+	})
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	// The dependency's Chart.yaml comes first, so taking the first one found would report 9.9.9.
+	for _, file := range []struct{ name, body string }{{"app/charts/dep/Chart.yaml", "version: 9.9.9\n"}, {"app/Chart.yaml", "name: app\nversion: 0.4.0\n"}} {
+		if err := tw.WriteHeader(&tar.Header{Name: file.name, Mode: 0644, Size: int64(len(file.body))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(file.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg.ProjectDir(), "charts", "app-0.4.0.tgz"), buf.Bytes(), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := Versions(cfg, []string{"app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []VersionEntry{{Kind: "chart", Name: "charts/app-0.4.0.tgz", Versions: []VersionUse{{"0.4.0", []string{"app"}}}}}
+	if !reflect.DeepEqual(report.Entries, want) {
+		t.Errorf("entries = %+v, want %+v", report.Entries, want)
+	}
+	if _, err := Versions(cfg, []string{"junk"}); err == nil || !strings.Contains(err.Error(), "not a packaged chart") {
+		t.Errorf("junk: err = %v", err)
 	}
 }
 
