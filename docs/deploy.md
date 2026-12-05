@@ -119,7 +119,13 @@ What a deploy script reads isn't tracked, only the script itself.
 
 Without a ref, the base is the merge-base with `main`/`master`, the same default as `kest swoop --changed`. On the default branch that is `HEAD`, so only uncommitted changes show: pass a ref there. Give the ref with `=`; `--changed HEAD~1` is refused, since the ref would be read as an argument.
 
-Nothing changed is not an error: kest says so and exits 0. A `deploys:` entry removed since the ref is reported and left alone; its objects stay on the cluster until you delete them.
+Nothing changed is not an error: kest says so and exits 0. A `deploys:` entry removed since the ref is reported and left alone; its objects stay on the cluster until you delete them. The report says where the deploy's [record](#deploy-records) was left, worked out from `.kestconfig` and the manifests as they were at the ref, with no cluster asked:
+
+```
+note: deploy "gitea" was removed from .kestconfig since 3f2a9c1e4b5d; nothing deploys it now, and its objects are still on the cluster; its record is ConfigMap kest-record-gitea in namespace gitea, on target dev
+```
+
+For a helm deploy that is the release and its namespace. A deploy that had records off, or nowhere to keep one, is reported as such, with a reminder that a record from before may remain. The record is the last thing left that says what the deploy was; delete it with the rest.
 
 `--list` prints the selection, one name per line, and deploys nothing. It works with `--target` and `--changed`, or alone for every deploy. `--list --json` prints a JSON array.
 

@@ -45,6 +45,15 @@ func PlaceRecord(cfg *config.Config, name string) (RecordPlace, error) {
 	if !ok {
 		return RecordPlace{}, fmt.Errorf("unknown deploy %q", name)
 	}
+	place, err := placeRecord(cfg, d, func() ([]manifestObject, error) { return deployObjects(cfg, d) })
+	if err != nil {
+		return RecordPlace{}, fmt.Errorf("%s: %w", name, err)
+	}
+	return place, nil
+}
+
+// placeRecord is PlaceRecord over any source of the deploy's objects, so a deploy that is gone from the tree can be placed from git.
+func placeRecord(cfg *config.Config, d config.Deploy, objects func() ([]manifestObject, error)) (RecordPlace, error) {
 	if !cfg.RecordsOn(d) {
 		return RecordPlace{Off: true}, nil
 	}
@@ -54,10 +63,11 @@ func PlaceRecord(cfg *config.Config, name string) (RecordPlace, error) {
 	if d.RecordNamespace != "" {
 		return RecordPlace{Namespace: d.RecordNamespace}, nil
 	}
-	namespaces, settled, err := manifestNamespaces(cfg, d)
+	found, err := objects()
 	if err != nil {
-		return RecordPlace{}, fmt.Errorf("%s: %w", name, err)
+		return RecordPlace{}, err
 	}
+	namespaces, settled := objectNamespaces(found, d)
 	if settled && len(namespaces) == 1 {
 		return RecordPlace{Namespace: namespaces[0]}, nil
 	}
@@ -87,6 +97,11 @@ func manifestNamespaces(cfg *config.Config, d config.Deploy) (namespaces []strin
 	if err != nil {
 		return nil, false, err
 	}
+	namespaces, settled = objectNamespaces(objects, d)
+	return namespaces, settled, nil
+}
+
+func objectNamespaces(objects []manifestObject, d config.Deploy) (namespaces []string, settled bool) {
 	seen := map[string]bool{}
 	settled = true
 	for _, o := range objects {
@@ -110,7 +125,7 @@ func manifestNamespaces(cfg *config.Config, d config.Deploy) (namespaces []strin
 		namespaces = append(namespaces, ns)
 	}
 	sort.Strings(namespaces)
-	return namespaces, settled, nil
+	return namespaces, settled
 }
 
 // manifestObject is one object in a deploy's manifest files.
@@ -144,35 +159,45 @@ func deployObjects(cfg *config.Config, d config.Deploy) ([]manifestObject, error
 		if err != nil {
 			return nil, err
 		}
-		// A decoder, not a split on `---`: a separator can carry a comment or a document-start tag.
-		dec := yaml.NewDecoder(bytes.NewReader(data))
-		for {
-			var doc struct {
-				objectHeader `yaml:",inline"`
-				Items        []objectHeader `yaml:"items"`
-			}
-			if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
-				break
-			} else if err != nil {
-				return nil, fmt.Errorf("%s: %w", f.path, err)
-			}
-			add := func(h objectHeader, inList bool) {
-				if h.Kind != "" {
-					out = append(out, manifestObject{file: f.path, kind: h.Kind, name: h.Metadata.Name, namespace: h.Metadata.Namespace, inList: inList})
-				}
-			}
-			if strings.HasSuffix(doc.Kind, "List") && len(doc.Items) > 0 {
-				for _, item := range doc.Items {
-					// A typed list's items may leave their kind to the list's.
-					if item.Kind == "" {
-						item.Kind = strings.TrimSuffix(doc.Kind, "List")
-					}
-					add(item, true)
-				}
-				continue
-			}
-			add(doc.objectHeader, false)
+		objects, err := parseManifestObjects(f.path, data)
+		if err != nil {
+			return nil, err
 		}
+		out = append(out, objects...)
 	}
 	return out, nil
+}
+
+// parseManifestObjects reads the objects one manifest file holds.
+func parseManifestObjects(file string, data []byte) ([]manifestObject, error) {
+	var out []manifestObject
+	// A decoder, not a split on `---`: a separator can carry a comment or a document-start tag.
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	for {
+		var doc struct {
+			objectHeader `yaml:",inline"`
+			Items        []objectHeader `yaml:"items"`
+		}
+		if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
+			return out, nil
+		} else if err != nil {
+			return nil, fmt.Errorf("%s: %w", file, err)
+		}
+		add := func(h objectHeader, inList bool) {
+			if h.Kind != "" {
+				out = append(out, manifestObject{file: file, kind: h.Kind, name: h.Metadata.Name, namespace: h.Metadata.Namespace, inList: inList})
+			}
+		}
+		if strings.HasSuffix(doc.Kind, "List") && len(doc.Items) > 0 {
+			for _, item := range doc.Items {
+				// A typed list's items may leave their kind to the list's.
+				if item.Kind == "" {
+					item.Kind = strings.TrimSuffix(doc.Kind, "List")
+				}
+				add(item, true)
+			}
+			continue
+		}
+		add(doc.objectHeader, false)
+	}
 }

@@ -38,6 +38,8 @@ type Selected struct {
 	Ref string
 	// Removed are deploys .kestconfig had at Ref and no longer has. Nothing deploys them; their objects are still on the cluster.
 	Removed []string
+	// removedRecord says where one of Removed left its record. It reads git, so it runs only when asked.
+	removedRecord func(name string) string
 	// Applied is set for a ChangedApplied selection, with the record of every deploy considered, selected or not.
 	Applied bool
 	Records []RecordStatus
@@ -104,6 +106,7 @@ func changedSince(cfg *config.Config, names []string, ref string) (Selected, err
 				}
 			}
 			slices.Sort(out.Removed)
+			out.removedRecord = func(name string) string { return removedRecord(old, cfg.ProjectDir(), ch.Ref, name) }
 		}
 	}
 	out.Names = changedDeploys(cfg, now, old, configChanged, names, files)
@@ -289,11 +292,23 @@ func PrintSelection(w io.Writer, names []string, asJSON bool) error {
 	return nil
 }
 
+// RemovedRecord says where a deploy in Removed left its record, or "" for any other name.
+func (s Selected) RemovedRecord(name string) string {
+	if s.removedRecord == nil || !slices.Contains(s.Removed, name) {
+		return ""
+	}
+	return s.removedRecord(name)
+}
+
 // Notes are the lines a Changed selection reports before acting: removed deploys, why each deploy was selected against its record, and nothing having changed.
 func (s Selected) Notes() []string {
 	var notes []string
 	for _, name := range s.Removed {
-		notes = append(notes, fmt.Sprintf("note: deploy %q was removed from .kestconfig since %s; nothing deploys it now, and its objects are still on the cluster", name, shortRef(s.Ref)))
+		note := fmt.Sprintf("note: deploy %q was removed from .kestconfig since %s; nothing deploys it now, and its objects are still on the cluster", name, shortRef(s.Ref))
+		if where := s.RemovedRecord(name); where != "" {
+			note += "; " + where
+		}
+		notes = append(notes, note)
 	}
 	if s.Applied {
 		for _, st := range s.Records {
