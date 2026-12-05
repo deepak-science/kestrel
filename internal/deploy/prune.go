@@ -533,7 +533,9 @@ func (r *Recorder) storedInventory(cfg *config.Config, d config.Deploy, home str
 	if err != nil {
 		return "", err
 	}
-	namespaces = append(namespaces, home)
+	if home != "" {
+		namespaces = append(namespaces, home)
+	}
 	sort.Strings(namespaces)
 	var live, stale []string
 	for _, ns := range slices.Compact(namespaces) {
@@ -593,6 +595,11 @@ func prunePlan(cfg *config.Config, name string, d config.Deploy, r *Recorder) ([
 	if place.Namespace == "" {
 		return nil, fmt.Errorf("%s has prune: true and nowhere to keep its inventory (set record_namespace:)", name)
 	}
+	return prunePlanFrom(cfg, name, d, r, place.Namespace)
+}
+
+// prunePlanFrom plans from the inventory found with the record at home and with any record left in a namespace the manifests name. home may be empty, for a deploy with nowhere to keep a record now.
+func prunePlanFrom(cfg *config.Config, name string, d config.Deploy, r *Recorder, home string) ([]PruneItem, error) {
 	own, err := deployObjects(cfg, d)
 	if err != nil {
 		return nil, err
@@ -600,7 +607,7 @@ func prunePlan(cfg *config.Config, name string, d config.Deploy, r *Recorder) ([
 	if len(own) == 0 {
 		return nil, fmt.Errorf("%s holds no objects, so nothing is pruned: an empty path would delete everything", d.Manifests)
 	}
-	stored, err := r.storedInventory(cfg, d, place.Namespace)
+	stored, err := r.storedInventory(cfg, d, home)
 	if err != nil {
 		return nil, err
 	}
@@ -612,7 +619,7 @@ func prunePlan(cfg *config.Config, name string, d config.Deploy, r *Recorder) ([
 	if err != nil {
 		return nil, err
 	}
-	p := pruner{kubectl: r.kubectl, cluster: r.cluster, self: name, protected: d.PruneProtected, claims: claims, recordNamespace: place.Namespace}
+	p := pruner{kubectl: r.kubectl, cluster: r.cluster, self: name, protected: d.PruneProtected, claims: claims, recordNamespace: home}
 	return slices.DeleteFunc(p.plan(prior), func(i PruneItem) bool { return i.self }), nil
 }
 

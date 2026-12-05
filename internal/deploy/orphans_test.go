@@ -297,8 +297,19 @@ func TestDroppedFrom(t *testing.T) {
 	}
 	on := true
 	cfg.Inventory = &on
-	if got, err := droppedFrom(cfg, "two", cfg.Deploys["two"], &Recorder{kubectl: f.kubectl}); err != nil || got != nil || len(f.calls) != calls {
+	// Unplaced now, with no record anywhere its manifests name: nothing to report.
+	unplaced := &Recorder{kubectl: f.kubectl, rec: Record{Deploy: "two", Project: cfg.Project}}
+	if got, err := droppedFrom(cfg, "two", cfg.Deploys["two"], unplaced); err != nil || got != nil {
 		t.Errorf("unplaced: %q, %v", got, err)
+	}
+	// It used to record in one of its namespaces, and the list is still there.
+	old := ref("v1", "ConfigMap", "one", "old")
+	stored, _ := encodeInventory([]ObjectRef{old})
+	f.put("one", Record{Project: cfg.Project, Deploy: "two", Result: ResultOK})
+	f.maps["one/kest-record-two"].Data[inventoryKey] = stored
+	f.live["ConfigMap/one/old"] = liveJSON(old.UID)
+	if got, err := droppedFrom(cfg, "two", cfg.Deploys["two"], unplaced); err != nil || !slices.Equal(got, []string{"configmap/old in one"}) {
+		t.Errorf("unplaced with a list left behind: %q, %v", got, err)
 	}
 }
 

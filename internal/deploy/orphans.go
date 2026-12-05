@@ -293,10 +293,12 @@ func droppedObjects(cfg *config.Config, name string, d config.Deploy, res Resolu
 }
 
 func droppedFrom(cfg *config.Config, name string, d config.Deploy, r *Recorder) ([]string, error) {
-	if place, err := PlaceRecord(cfg, name); err != nil || place.Namespace == "" {
+	place, err := PlaceRecord(cfg, name)
+	if err != nil {
 		return nil, err
 	}
-	items, err := prunePlan(cfg, name, d, r)
+	// A deploy with nowhere to keep a record now may have left a list where it used to: what that names is still on the cluster.
+	items, err := prunePlanFrom(cfg, name, d, r, place.Namespace)
 	if err != nil {
 		return nil, err
 	}
