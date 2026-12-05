@@ -457,6 +457,7 @@ func labelValue(s string) string {
 type recordConfigMap struct {
 	Metadata struct {
 		Name            string            `json:"name,omitempty"`
+		Namespace       string            `json:"namespace,omitempty"`
 		ResourceVersion string            `json:"resourceVersion"`
 		Labels          map[string]string `json:"labels"`
 	} `json:"metadata"`

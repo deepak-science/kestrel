@@ -678,7 +678,9 @@ func (r *Recorder) storedInventory(cfg *config.Config, d config.Deploy, home str
 	if err != nil {
 		return "", err
 	}
-	namespaces = append(namespaces, home)
+	if home != "" {
+		namespaces = append(namespaces, home)
+	}
 	sort.Strings(namespaces)
 	var live, stale []string
 	for _, ns := range slices.Compact(namespaces) {
@@ -748,6 +750,11 @@ func prunePlan(cfg *config.Config, name string, d config.Deploy, r *Recorder) ([
 	if place.Namespace == "" {
 		return nil, fmt.Errorf("%s has prune: true and nowhere to keep its inventory (set record_namespace:)", name)
 	}
+	return prunePlanFrom(cfg, name, d, r, place.Namespace)
+}
+
+// prunePlanFrom plans from the inventory found with the record at home and with any record left in a namespace the manifests name. home may be empty, for a deploy with nowhere to keep a record now.
+func prunePlanFrom(cfg *config.Config, name string, d config.Deploy, r *Recorder, home string) ([]PruneItem, error) {
 	own, err := deployObjects(cfg, d)
 	if err != nil {
 		return nil, err
@@ -755,7 +762,7 @@ func prunePlan(cfg *config.Config, name string, d config.Deploy, r *Recorder) ([
 	if len(own) == 0 {
 		return nil, fmt.Errorf("%s holds no objects, so nothing is pruned: an empty path would delete everything", d.Manifests)
 	}
-	stored, err := r.storedInventory(cfg, d, place.Namespace)
+	stored, err := r.storedInventory(cfg, d, home)
 	if err != nil {
 		return nil, err
 	}
@@ -774,7 +781,7 @@ func prunePlan(cfg *config.Config, name string, d config.Deploy, r *Recorder) ([
 	// What the deploy's own files still hold isn't a candidate, and isn't read: a preview of a deploy that dropped nothing asks the cluster nothing more.
 	mine := slices.DeleteFunc(slices.Clone(claims), func(c claim) bool { return c.deploy != name })
 	candidates := slices.DeleteFunc(slices.Clone(prior), func(o ObjectRef) bool { return claimedBy(o, mine) != "" })
-	p := pruner{kubectl: r.kubectl, cluster: r.cluster, self: name, protected: d.PruneProtected, claims: claims, recordNamespace: place.Namespace, records: targetRecords(cfg, d.Target), helm: targetHelmNamespaces(cfg, d.Target)}
+	p := pruner{kubectl: r.kubectl, cluster: r.cluster, self: name, protected: d.PruneProtected, claims: claims, recordNamespace: home, records: targetRecords(cfg, d.Target), helm: targetHelmNamespaces(cfg, d.Target)}
 	return slices.DeleteFunc(p.plan(candidates), func(i PruneItem) bool { return i.self }), nil
 }
 

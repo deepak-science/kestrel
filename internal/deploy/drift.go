@@ -44,7 +44,20 @@ func Drift(cfg *config.Config, name string, d config.Deploy, res Resolution, pol
 		}
 		return helmDrift(release, d, res, opts)
 	}
-	return manifestDrift(d, res, opts)
+	rep, err := manifestDrift(d, res, opts)
+	if err != nil {
+		return rep, err
+	}
+	// kubectl diff only sees what is still in git.
+	dropped, err := droppedObjects(cfg, name, d, res, opts)
+	if err != nil {
+		return rep, fmt.Errorf("reading the inventory: %w", err)
+	}
+	if len(dropped) > 0 {
+		rep.Drift = true
+		rep.Details = append(rep.Details, "no longer in git, still on the cluster: "+capList(dropped, 3))
+	}
+	return rep, nil
 }
 
 // manifestSource is what the kubectl checks read: a path, or rendered manifests on stdin.
