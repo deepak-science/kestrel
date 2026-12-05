@@ -63,6 +63,24 @@ func Select(roots []Root, baseDir string, sel Selection) ([]Root, MatchType, err
 	return matches, matchType, nil
 }
 
+// RequireExactOrGlob refuses a target that reaches roots only by substring or fuzzy matching, and names the paths it reached.
+// A pipeline's target must keep meaning the same roots when another root is added.
+func RequireExactOrGlob(roots []Root, target string) error {
+	if target == "" {
+		return nil
+	}
+	matches, matchType := ResolveWithType(roots, target)
+	if len(matches) == 0 || matchType == MatchExact || matchType == MatchGlob {
+		return nil
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "target %q is not a root's exact path or a glob; use one of:\n", target)
+	for _, m := range matches {
+		fmt.Fprintf(&b, "  %s\n", m.Path)
+	}
+	return errors.New(b.String())
+}
+
 // AmbiguousError lists the roots a target matched.
 func AmbiguousError(matches []Root, target string) error {
 	var b strings.Builder

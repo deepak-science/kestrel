@@ -65,3 +65,24 @@ func TestSelect_NoMatchIsSentinel(t *testing.T) {
 		t.Errorf("err = %v, want ErrNoMatches", err)
 	}
 }
+
+func TestRequireExactOrGlob(t *testing.T) {
+	roots := []Root{{Path: "live/dev"}, {Path: "live/dev2"}, {Path: "live/prod"}}
+	for _, target := range []string{"", "live/dev", "live/dev/", "live/*", "dev?", "nothing-like-it"} {
+		if err := RequireExactOrGlob(roots, target); err != nil {
+			t.Errorf("RequireExactOrGlob(%q) = %v, want nil", target, err)
+		}
+	}
+	for target, reached := range map[string]string{"prod": "  live/prod\n", "dev": "  live/dev\n  live/dev2\n", "li/pr": "  live/prod\n", "x*": ""} {
+		err := RequireExactOrGlob(roots, target)
+		if reached == "" {
+			if err != nil {
+				t.Errorf("RequireExactOrGlob(%q) = %v, want nil for no match", target, err)
+			}
+			continue
+		}
+		if err == nil || !strings.HasSuffix(err.Error(), reached) {
+			t.Errorf("RequireExactOrGlob(%q) = %v, want it to list %q", target, err, reached)
+		}
+	}
+}
