@@ -208,8 +208,14 @@ type pruner struct {
 	// protected are the protected kinds the deploy lets pruning delete.
 	protected []string
 	claims    []claim
+	// optIn says how a protected kind is opted in, with KIND for the kind. Empty is a deploy's prune_protected:.
+	optIn string
 	// recordNamespace holds the deploy's own record, which a deleted namespace would take along.
 	recordNamespace string
+	// removing is that the record itself is to be deleted with the objects, so its namespace may go once nothing is left to list.
+	removing bool
+	// beforeRecordNamespace runs just ahead of deleting the namespace of a removal's record; an error keeps the namespace.
+	beforeRecordNamespace func() error
 	// records maps a namespace to a deploy on the target that keeps its record there.
 	records map[string]string
 	// helm maps a namespace to a helm deploy on the target that releases into it. The empty key is one that sets no namespace, and could release into any.
@@ -321,7 +327,7 @@ func (p pruner) guardContainers(items []PruneItem) {
 		switch {
 		case kind == "CustomResourceDefinition" && item.crdKind == "":
 			why = "the kind it defines couldn't be read"
-		case kind == "Namespace" && item.Object.Name == p.recordNamespace:
+		case kind == "Namespace" && item.Object.Name == p.recordNamespace && !p.removing:
 			why = "it holds this deploy's record; move the record with record_namespace: first"
 		case kind == "Namespace" && p.records[item.Object.Name] != "":
 			why = fmt.Sprintf("it holds the record of deploy %q", p.records[item.Object.Name])
@@ -336,6 +342,18 @@ func (p pruner) guardContainers(items []PruneItem) {
 				what = "every object of its kind"
 			}
 			items[i].Action, items[i].Why = PruneProtected, "deleting it would delete "+what+", and "+why
+		}
+	}
+	if !p.removing {
+		return
+	}
+	// A removal's record goes too, but only once nothing is left for it to list, wherever that is.
+	for i, item := range items {
+		if item.Action != PruneDelete || item.Object.Kind != "Namespace" || item.Object.Name != p.recordNamespace {
+			continue
+		}
+		if left := slices.IndexFunc(items, func(other PruneItem) bool { return other.held() }); left >= 0 {
+			items[i].Action, items[i].Why = PruneProtected, "deleting it would delete what is in it, and it holds the record, which still lists "+items[left].Object.ref()
 		}
 	}
 }
@@ -408,7 +426,7 @@ func (p pruner) judge(o ObjectRef) PruneItem {
 	case live.Metadata.UID != o.UID:
 		item.Action, item.Why = PruneForeign, "it isn't the object this deploy applied: that one was deleted, and something made another of the same name"
 	case slices.Contains(config.ProtectedKinds, o.Kind) && !slices.Contains(p.protected, o.Kind):
-		item.Action, item.Why = PruneProtected, fmt.Sprintf("a %s is deleted only with prune_protected: [%s]", o.Kind, o.Kind)
+		item.Action, item.Why = PruneProtected, fmt.Sprintf("a %s is deleted only with %s", o.Kind, strings.ReplaceAll(cmp.Or(p.optIn, "prune_protected: [KIND]"), "KIND", o.Kind))
 	default:
 		item.Action = PruneDelete
 	}
@@ -513,11 +531,22 @@ func (p pruner) deleteOne(items []PruneItem, i int, resources map[string]apiReso
 	}
 	// Cluster-scoped objects come last, so what happened to the objects a Namespace or CustomResourceDefinition holds is known: one that couldn't be deleted, or turned out to be someone else's, keeps its container.
 	if left := slices.IndexFunc(items, func(other PruneItem) bool {
-		return item.contains(other.Object) && (other.Action == PruneFailed || other.Action == PruneForeign)
+		if item.contains(other.Object) && (other.Action == PruneFailed || other.Action == PruneForeign) {
+			return true
+		}
+		// The namespace of a removal's record stays while a delete anywhere failed or met a replaced object: the record has to go on listing it.
+		return p.removing && o.Kind == "Namespace" && o.Name == p.recordNamespace && (other.Action == PruneFailed || other.Action == PruneForeign)
 	}); left >= 0 {
 		items[left].blocks = true
 		items[i].Action, items[i].Why = PruneFailed, "not deleted, since "+items[left].Object.ref()+" is still there"
 		return
+	}
+	// The record goes with its namespace, so the namespace is deleted only while the record is still this removal's.
+	if p.removing && p.beforeRecordNamespace != nil && o.Kind == "Namespace" && o.Name == p.recordNamespace {
+		if err := p.beforeRecordNamespace(); err != nil {
+			items[i].Action, items[i].Why = PruneFailed, "not deleted, since the record in it changed while this ran: "+firstLine(err.Error())
+			return
+		}
 	}
 	group, _, _ := strings.Cut(o.id(), "|")
 	res, ok := resources[group+"|"+o.Kind]

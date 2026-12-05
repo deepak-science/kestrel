@@ -93,7 +93,7 @@ How far the orphan search reaches depends on what the identity may read:
 - A dropped object that can't be read fails the deploy's check; it isn't taken for gone.
 - A target that no deploy names any more isn't searched.
 
-Both checks only report. Nothing in a sweep deletes anything.
+Both checks only report. Nothing in a sweep deletes anything; [`kest deploy --remove`](deploy.md#removing-a-deploy) deletes what an orphaned deploy left.
 
 ## Narrowing a sweep
 
