@@ -510,8 +510,8 @@ func (p pruner) deleteOne(items []PruneItem, i int, resources map[string]apiReso
 		if item.contains(other.Object) && (other.Action == PruneFailed || other.Action == PruneForeign) {
 			return true
 		}
-		// The namespace of a removal's record stays while a delete anywhere failed: the record has to go on listing it.
-		return p.removing && o.Kind == "Namespace" && o.Name == p.recordNamespace && other.Action == PruneFailed
+		// The namespace of a removal's record stays while a delete anywhere failed or met a replaced object: the record has to go on listing it.
+		return p.removing && o.Kind == "Namespace" && o.Name == p.recordNamespace && (other.Action == PruneFailed || other.Action == PruneForeign)
 	}); left >= 0 {
 		items[left].blocks = true
 		items[i].Action, items[i].Why = PruneFailed, "not deleted, since "+items[left].Object.ref()+" is still there"

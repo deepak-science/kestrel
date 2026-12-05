@@ -264,6 +264,43 @@ func TestRemove_NamespaceHoldingACurrentDeploysRecordIsLeft(t *testing.T) {
 	}
 }
 
+// Two removed deploys kept their records in one namespace: removing the first must not take the second's record.
+func TestRemove_NamespaceHoldingAnotherOrphansRecordIsLeft(t *testing.T) {
+	namespace := ref("v1", "Namespace", "", "docs")
+	cfg, c, f, cluster := removeFixture(t, namespace)
+	c.put("docs", Record{Project: cfg.Project, Deploy: "wiki", Target: "dev", Result: ResultOK}, ref("v1", "Service", "wiki", "wiki"))
+	rm, err := planRemove(cfg, "docs", "dev", []string{"Namespace"}, cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := actions(rm.Items); got != "Namespace/docs=protected" || !strings.Contains(rm.Items[0].Why, `it holds the record of deploy "wiki"`) {
+		t.Errorf("plan = %q, why %q", got, rm.Items[0].Why)
+	}
+	if len(f.deleted) != 0 {
+		t.Errorf("deleted = %v", f.deleted)
+	}
+}
+
+// An object elsewhere that was replaced after the plan stays listed, so the record, and its namespace, stay.
+func TestRemove_RecordNamespaceKeptWhenAnObjectElsewhereWasReplaced(t *testing.T) {
+	namespace, svc := ref("v1", "Namespace", "", "docs"), ref("v1", "Service", "web", "docs")
+	cfg, _, f, cluster := removeFixture(t, namespace, svc)
+	rm, err := planRemove(cfg, "docs", "dev", []string{"Namespace"}, cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.beforeDelete = func() {
+		f.beforeDelete = nil
+		f.live["Service/web/docs"] = liveJSON("someone-elses")
+	}
+	if err := rm.Run(&bytes.Buffer{}); err == nil || len(f.deleted) != 0 {
+		t.Errorf("err = %v, deleted = %v", err, f.deleted)
+	}
+	if got := refNames(f.inventory("docs", "docs")); got != "Namespace/docs Service/docs" {
+		t.Errorf("the record lists %q", got)
+	}
+}
+
 func TestRemove_RecordMidDeployIsRefused(t *testing.T) {
 	svc := ref("v1", "Service", "docs", "docs")
 	cfg, c, _, cluster := removeFixture(t)
