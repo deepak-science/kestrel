@@ -132,6 +132,7 @@ func Execute(cfg *config.Config, root Root, baseDir, action string, res Resoluti
 	args := []string{action}
 	savePlan := action == "plan" && (pol.SavePlan || pol.Summary)
 	applyPlan := action == "apply" && pol.ApplyPlan
+	var applying ApplyRecord
 	switch {
 	case savePlan:
 		clearPlan(root)
@@ -144,6 +145,8 @@ func Execute(cfg *config.Config, root Root, baseDir, action string, res Resoluti
 		if err != nil {
 			return nil, err
 		}
+		// What the plan was made from is what gets applied, whatever the checkout says by then.
+		applying = ApplyRecord{Commit: meta.GitHead, Fingerprint: meta.Fingerprint}
 		p := func(format string, a ...any) { _, _ = fmt.Fprintf(pol.out(), format, a...) }
 		p("applying saved plan from %s (%s ago)\n", meta.CreatedAt.Local().Format("2006-01-02 15:04:05"), time.Since(meta.CreatedAt).Round(time.Second))
 		if summary, err := ShowPlanSummary(command, root, env); err == nil {
@@ -154,6 +157,12 @@ func Execute(cfg *config.Config, root Root, baseDir, action string, res Resoluti
 	if applyPlan {
 		// Terraform wants options before the planfile.
 		args = append(args, PlanPath(root))
+	}
+
+	if action == "apply" && !applyPlan {
+		// Before terraform runs: this is the config it is given.
+		applying.Commit = GitHead(root.AbsPath)
+		applying.Fingerprint, _ = rootFingerprint(root.AbsPath)
 	}
 
 	result, err := runTerraform(command, root, env, pol.Summary && savePlan, args...)
@@ -168,7 +177,11 @@ func Execute(cfg *config.Config, root Root, baseDir, action string, res Resoluti
 		// Terraform won't reapply a used plan; removing it keeps `--plan` from pointing at one.
 		clearPlan(root)
 	}
-	RecordAction(baseDir, root.Path, action, result)
+	if action == "apply" {
+		recordApply(baseDir, root.Path, applying, err == nil)
+	} else {
+		RecordAction(baseDir, root.Path, action, result)
+	}
 	return result, err
 }
 
@@ -238,7 +251,7 @@ func printContext(out io.Writer, root Root, res Resolution, pol Policy) {
 	p("\n")
 }
 
-// RecordAction records a completed terraform action to local swoop state.
+// RecordAction records a completed init or plan to local swoop state.
 // Failures to load or save state are non-fatal and silently ignored — state
 // is a convenience (staleness tracking), not a source of truth, and on an
 // ephemeral CI runner it may not persist at all.
@@ -257,9 +270,17 @@ func RecordAction(baseDir, rootPath, action string, result *ExecResult) {
 			summary = result.PlanSummary
 		}
 		state.RecordPlan(rootPath, summary)
-	case "apply":
-		state.RecordApply(rootPath)
 	}
 
+	_ = state.Save()
+}
+
+// recordApply records an apply to local swoop state, as quietly as RecordAction.
+func recordApply(baseDir, rootPath string, rec ApplyRecord, ok bool) {
+	state, err := LoadState(baseDir)
+	if err != nil {
+		return
+	}
+	state.RecordApply(rootPath, rec, ok)
 	_ = state.Save()
 }

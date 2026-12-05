@@ -62,7 +62,7 @@ Guardrail: the fleet layer reads and reports by default. Any fleet-wide apply st
 | | roots | deploys |
 |---|---|---|
 | list with pins, dirty, last activity | `swoop list` | nothing |
-| recorded last plan / apply | local state file, times only | nothing |
+| recorded last plan / apply | local state file, one machine | a record on the cluster |
 | selection (`--changed`, globs, one no-match rule) | `swoop.Select` | `--all` / `--target` only |
 | drift | `kest drift` | `kest drift` |
 
@@ -113,7 +113,7 @@ Deploys can write to the cluster, and [pruning.md](pruning.md) already proposes 
 Roots have no shared place to write.
 
 - **Local state is per checkout.** The file is keyed by a hash of the absolute project path, so a second worktree or a CI checkout is a different project. It is also unlocked: two kest processes race.
-- **It records times only.** No commit, no fingerprint, no result for apply. Adding the saved-plan fingerprint at apply gives "config changed since last apply" locally for free.
+- **It is this machine's alone.** An apply records its commit, the saved-plan fingerprint and whether it succeeded, which gives `swoop list` a `SINCE APPLY` column. That says nothing of applies made from CI or another checkout.
 - **Reading the backend is tempting and wrong.** State has a serial and a modified time, but refresh, import and `state mv` all write it, it holds no commit, and `state pull` across every root needs init, credentials and seconds per root.
 - **Writing beside the state is backend-specific.** A sibling object works for S3 and means nothing for other backends.
 - **A CI artifact couples kest to a CI vendor** if kest fetches it. If kest only reads a file (`kest status --from sweep.json`), the consumer owns transport and kest stays ignorant. This is the cheap first step.

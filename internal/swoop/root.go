@@ -34,10 +34,45 @@ type Root struct {
 	TFModified time.Time
 }
 
-// StateEntry records when terraform actions were last run against a root.
+// StateEntry records when terraform actions were last run against a root, on this machine.
 type StateEntry struct {
 	LastInit   *time.Time `yaml:"last_init,omitempty"`
 	LastPlan   *time.Time `yaml:"last_plan,omitempty"`
 	LastApply  *time.Time `yaml:"last_apply,omitempty"`
 	PlanResult string     `yaml:"plan_result,omitempty"`
+	// ApplyCommit and ApplyFingerprint describe the last apply that succeeded: HEAD, and the hash a saved plan is checked against.
+	ApplyCommit      string `yaml:"apply_commit,omitempty"`
+	ApplyFingerprint string `yaml:"apply_fingerprint,omitempty"`
+	// LastApplyFailed is the last apply that didn't succeed: it failed, or was declined at terraform's prompt.
+	// It leaves the fields above alone, so they still describe the last good apply.
+	LastApplyFailed *time.Time `yaml:"last_apply_failed,omitempty"`
+}
+
+// Readings of SinceApply.
+const (
+	SinceApplyUnknown = ""
+	SinceApplySame    = "no"
+	SinceApplyChanged = "changed"
+	SinceApplyFailed  = "apply failed"
+)
+
+// SinceApply says whether the root's config differs from what this machine last applied.
+// It knows nothing of applies made anywhere else, CI included, and is unknown without an apply recorded here.
+func (e *StateEntry) SinceApply(root Root) string {
+	switch {
+	case e == nil:
+		return SinceApplyUnknown
+	case e.LastApplyFailed != nil && (e.LastApply == nil || e.LastApplyFailed.After(*e.LastApply)):
+		return SinceApplyFailed
+	case e.LastApply == nil || e.ApplyFingerprint == "":
+		return SinceApplyUnknown
+	}
+	now, err := rootFingerprint(root.AbsPath)
+	switch {
+	case err != nil:
+		return SinceApplyUnknown
+	case now != e.ApplyFingerprint:
+		return SinceApplyChanged
+	}
+	return SinceApplySame
 }

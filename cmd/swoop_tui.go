@@ -42,12 +42,18 @@ type swoopTUIModel struct {
 	// profiles maps root.Path to its effective AWS profile, precomputed once
 	// (EffectiveProfiles reads backend .tf files) rather than per render.
 	profiles map[string]string
+	// sinceApply maps root.Path to its SinceApply reading, precomputed for the same reason: it hashes the root's config.
+	sinceApply map[string]string
 }
 
 func newSwoopTUI(roots []swoop.Root, state *swoop.State) swoopTUIModel {
 	profiles := make(map[string]string, len(roots))
+	sinceApply := make(map[string]string, len(roots))
 	for _, r := range roots {
 		profiles[r.Path] = swoop.EffectiveProfiles(cfg, r, environment).Effective
+		if state != nil {
+			sinceApply[r.Path] = state.Entries[r.Path].SinceApply(r)
+		}
 	}
 	return swoopTUIModel{
 		allRoots: roots,
@@ -55,6 +61,8 @@ func newSwoopTUI(roots []swoop.Root, state *swoop.State) swoopTUIModel {
 		state:    state,
 		width:    80,
 		profiles: profiles,
+
+		sinceApply: sinceApply,
 	}
 }
 
@@ -382,7 +390,19 @@ func (m swoopTUIModel) renderPreview(r swoop.Root) string {
 				writeField("last plan", relativeTime(*e.LastPlan)+result)
 			}
 			if e.LastApply != nil {
-				writeField("last apply", relativeTime(*e.LastApply))
+				at := ""
+				if e.ApplyCommit != "" {
+					at = " at " + e.ApplyCommit[:min(12, len(e.ApplyCommit))]
+				}
+				writeField("last apply", relativeTime(*e.LastApply)+at)
+			}
+			switch m.sinceApply[r.Path] {
+			case swoop.SinceApplySame:
+				writeField("since apply", "config unchanged")
+			case swoop.SinceApplyChanged:
+				writeField("since apply", "config changed")
+			case swoop.SinceApplyFailed:
+				writeField("since apply", "an apply failed or was declined "+relativeTime(*e.LastApplyFailed))
 			}
 			if e.LastInit != nil {
 				writeField("last init", relativeTime(*e.LastInit))
