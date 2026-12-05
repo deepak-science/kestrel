@@ -35,7 +35,7 @@ A deploy none of these places has no record. `deploy list` shows it as `unplaced
 
 - Rule 2 keeps the common case free of configuration and of new permissions: an app whose manifests all say `namespace: web` records itself in `web`. It is read from files, so `deploy list` knows where to look without a cluster.
 - `record_namespace:` is the only setting about records. The deploy's `namespace:` counts under rule 2 only as it does for kubectl: it is where an object that names no namespace lands. Snapshots find a deploy's namespaces the same way.
-- Rule 2 doesn't apply when an object names no namespace and the deploy sets none, since that object lands wherever the kube context points.
+- Rule 2 doesn't apply when an object names no namespace and the deploy sets none, since that object lands wherever the kube context points. The built-in cluster-scoped kinds (Namespace, ClusterRole, CustomResourceDefinition and the like) are known and skipped. A cluster-scoped custom resource can't be told from a namespaced one without the cluster, so it reads as an object with no namespace. Nor does it apply to a file that wraps its objects in a `List`.
 - A deploy that grows a second namespace moves its record to rule 3 onwards. The record it leaves behind would be believed again if the manifests went back to one namespace, so before applying, kest looks for this deploy's record in every namespace its manifests name and marks any outside the current placement `result: off`, under the same rules as any other mark. `record_namespace:` on the deploy pins the placement and avoids the move.
 - `deploy list` prints the namespace each record is expected in.
 

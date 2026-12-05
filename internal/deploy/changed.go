@@ -192,7 +192,7 @@ func changedDeploys(cfg, now, old *config.Config, configChanged bool, names, fil
 	return out
 }
 
-// entryChanged compares what a deploy applies, and where, between two project configs. Snapshot settings don't count: they change no object.
+// entryChanged compares what a deploy applies, and where, between two project configs.
 func entryChanged(now, old *config.Config, name string) bool {
 	if old == nil {
 		return true
@@ -208,15 +208,21 @@ func entryChanged(now, old *config.Config, name string) bool {
 	if !reflect.DeepEqual(applied(is), applied(was)) {
 		return true
 	}
-	a, b := now.Targets[is.Target], old.Targets[was.Target]
-	a.Snapshot, b.Snapshot = config.TargetSnapshotConfig{}, config.TargetSnapshotConfig{}
-	return !reflect.DeepEqual(a, b)
+	return !reflect.DeepEqual(appliedTarget(now.Targets[is.Target]), appliedTarget(old.Targets[was.Target]))
 }
 
+// applied is the deploy entry less its scripts, compared separately, and less snapshot and record settings, which change no object.
 func applied(d config.Deploy) config.Deploy {
 	d.DeployScripts = nil
 	d.SnapshotClass, d.SnapshotSkip, d.SnapshotKeep, d.SnapshotOnDeploy = "", nil, nil, nil
+	d.Records, d.RecordNamespace = nil, ""
 	return d
+}
+
+func appliedTarget(t config.TargetConfig) config.TargetConfig {
+	t.Snapshot = config.TargetSnapshotConfig{}
+	t.Records, t.RecordNamespace = nil, ""
+	return t
 }
 
 // CheckBatchFlags rejects flag combinations around --changed / --list. nargs and atDash are cobra's len(args) and ArgsLenAtDash.

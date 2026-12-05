@@ -63,9 +63,7 @@ func (f *Fingerprinter) Of(name string) (string, error) {
 	if e, ok := f.project.Deploys[name]; ok {
 		entry, scripts = e, f.project.EffectiveDeployScriptsForDeploy(e)
 	}
-	target := f.project.Targets[entry.Target]
-	target.Snapshot = config.TargetSnapshotConfig{}
-	conf, err := yaml.Marshal(fingerprintEntry{Deploy: applied(entry), Scripts: scripts, Target: target})
+	conf, err := yaml.Marshal(fingerprintEntry{Deploy: applied(entry), Scripts: scripts, Target: appliedTarget(f.project.Targets[entry.Target])})
 	if err != nil {
 		return "", err
 	}
