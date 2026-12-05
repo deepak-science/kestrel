@@ -102,6 +102,10 @@ func TestOrphans_Manifests(t *testing.T) {
 	retired := ok("retired", "dev")
 	retired.Result = ResultOff
 	c.put("retired", retired)
+	// Retired when its deploy lost its placement, still holding the list of what that deploy applied.
+	left := ok("zz-left", "dev")
+	left.Result = ResultOff
+	c.put("zz-left", left, webService)
 	c.put("prd-only", ok("prd-only", "prd"))
 	c.records["junk"] = []recordConfigMap{{Data: map[string]string{recordKey: "not json"}}}
 
@@ -109,7 +113,7 @@ func TestOrphans_Manifests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := orphanNames(rep); got != "charted gone moved" || rep.Partial != "" {
+	if got := orphanNames(rep); got != "charted gone moved zz-left" || rep.Partial != "" {
 		t.Fatalf("orphans = %q, partial = %q", got, rep.Partial)
 	}
 	for i, want := range [][]string{
@@ -221,6 +225,8 @@ func TestOrphans_HelmReleaseEdges(t *testing.T) {
 		// A failed upgrade can leave workloads running.
 		release("loki", "failed", "loki"),
 		release("removed", "uninstalled", "removed"),
+		// An uninstall that never finished can still have workloads running.
+		release("zz-halfgone", "uninstalling", "zz-halfgone"),
 	}
 	// The context names no namespace, so this is default. grafana used to go here, before it was given a namespace.
 	c.releases["default"] = []map[string]string{release("bare", "deployed", "bare"), release("adrift", "pending-upgrade", "adrift"), release("graf", "deployed", "grafana")}
@@ -229,7 +235,7 @@ func TestOrphans_HelmReleaseEdges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := orphanNames(rep); got != "adrift grafana grafana loki" {
+	if got := orphanNames(rep); got != "adrift grafana grafana loki zz-halfgone" {
 		t.Fatalf("orphans = %q", got)
 	}
 	for i, want := range []string{
