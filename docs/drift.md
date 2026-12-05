@@ -89,7 +89,8 @@ deploy  docs  DRIFT   orphaned: it is no longer in .kestconfig; its record is Co
 How far the orphan search reaches depends on what the identity may read:
 
 - Record ConfigMaps are listed across namespaces (`kubectl get configmaps -A -l kest/record=true`) where that is allowed. Where it isn't, they are listed in the namespaces current deploys keep records in, and the sweep says so on stderr. A removed deploy that had a namespace to itself isn't found that way; `deploy --changed=<ref>` reports it [from git](deploy.md#deploying-what-changed) as the entry goes.
-- Helm releases are looked at only in the namespaces current helm deploys use. kest never lists Secrets across namespaces.
+- Helm releases are looked at only in the namespaces current helm deploys use, the kube context's included when a deploy sets none. kest never lists Secrets across namespaces, and a namespace it may not list is named on stderr. A release is accounted for when a helm deploy on the same cluster has its name, namespace and deploy; one left by a changed `release_name:`, or by a failed or interrupted upgrade, is reported. Only a finished uninstall is passed over.
+- A dropped object that can't be read fails the deploy's check; it isn't taken for gone.
 - A target that no deploy names any more isn't searched.
 
 Both checks only report. Nothing in a sweep deletes anything.
