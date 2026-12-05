@@ -46,7 +46,7 @@ what it fails on, from skew, pin (a root with no pin) and lock (no lock file).`,
 			roots = swoop.Resolve(roots, args[0])
 		}
 
-		report, err := swoop.Versions(roots)
+		report, err := swoop.Versions(roots, cfg.TerraformCommand())
 		if err != nil {
 			return err
 		}

@@ -493,7 +493,8 @@ func compose(user, project *Config) *Config {
 	if project.Terraform.DefaultVersion != "" {
 		out.Terraform.DefaultVersion = project.Terraform.DefaultVersion
 	}
-	if len(project.Terraform.VersionChecks) > 0 {
+	// Non-nil, not non-empty: a project's explicit [] resets a global list to the default.
+	if project.Terraform.VersionChecks != nil {
 		out.Terraform.VersionChecks = project.Terraform.VersionChecks
 	}
 

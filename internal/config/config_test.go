@@ -759,6 +759,20 @@ func TestCompose_ProjectOverridesCommand(t *testing.T) {
 	}
 }
 
+func TestCompose_ProjectVersionChecks(t *testing.T) {
+	user := &Config{Terraform: TerraformConfig{VersionChecks: []string{"skew", "lock"}}}
+	if out := compose(user, &Config{}); len(out.Terraform.VersionChecks) != 2 {
+		t.Errorf("unset project list: got %v, want the global list", out.Terraform.VersionChecks)
+	}
+	project, err := Parse([]byte("terraform:\n  version_checks: []\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := compose(user, project); len(out.Terraform.VersionChecks) != 0 {
+		t.Errorf("explicit empty project list: got %v, want none", out.Terraform.VersionChecks)
+	}
+}
+
 func TestTerraformVersionManager(t *testing.T) {
 	t.Setenv("KEST_TERRAFORM_VERSION_MANAGER", "")
 

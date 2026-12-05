@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 )
@@ -93,7 +94,7 @@ var (
 
 // ParseLock reads the provider versions out of a dependency lock file.
 // The file is generated, so a line scan is exact.
-func ParseLock(r io.Reader) []LockedProvider {
+func ParseLock(r io.Reader) ([]LockedProvider, error) {
 	var out []LockedProvider
 	source := ""
 	sc := bufio.NewScanner(r)
@@ -116,7 +117,88 @@ func ParseLock(r io.Reader) []LockedProvider {
 			source = ""
 		}
 	}
-	return out
+	return out, sc.Err()
+}
+
+// parsedVersion is a release core and its prerelease identifiers, by semver's rules.
+type parsedVersion struct {
+	core []int
+	pre  []string
+}
+
+func parseVersion(s string) (parsedVersion, bool) {
+	s = strings.TrimPrefix(s, "v")
+	s, _, _ = strings.Cut(s, "+")
+	core, pre, hasPre := strings.Cut(s, "-")
+	var v parsedVersion
+	for _, part := range strings.Split(core, ".") {
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 {
+			return parsedVersion{}, false
+		}
+		v.core = append(v.core, n)
+	}
+	if hasPre {
+		v.pre = strings.Split(pre, ".")
+	}
+	return v, true
+}
+
+// compareVersions orders by semver precedence: positive when a is newer than b.
+// A value that isn't a version (a constraint, a channel name) sorts below every version, and such values sort by text, so the order is total.
+func compareVersions(a, b string) int {
+	va, okA := parseVersion(a)
+	vb, okB := parseVersion(b)
+	switch {
+	case !okA && !okB:
+		return strings.Compare(a, b)
+	case !okA:
+		return -1
+	case !okB:
+		return 1
+	}
+	for i := 0; i < len(va.core) || i < len(vb.core); i++ {
+		var na, nb int
+		if i < len(va.core) {
+			na = va.core[i]
+		}
+		if i < len(vb.core) {
+			nb = vb.core[i]
+		}
+		if na != nb {
+			return na - nb
+		}
+	}
+	// A release outranks its own prereleases.
+	if (len(va.pre) == 0) != (len(vb.pre) == 0) {
+		if len(va.pre) == 0 {
+			return 1
+		}
+		return -1
+	}
+	for i := 0; i < len(va.pre) && i < len(vb.pre); i++ {
+		ia, errA := strconv.Atoi(va.pre[i])
+		ib, errB := strconv.Atoi(vb.pre[i])
+		switch {
+		case errA == nil && errB == nil:
+			if ia != ib {
+				return ia - ib
+			}
+		// Numeric identifiers rank below alphanumeric ones.
+		case errA == nil:
+			return -1
+		case errB == nil:
+			return 1
+		default:
+			if c := strings.Compare(va.pre[i], vb.pre[i]); c != 0 {
+				return c
+			}
+		}
+	}
+	if len(va.pre) != len(vb.pre) {
+		return len(va.pre) - len(vb.pre)
+	}
+	return strings.Compare(a, b)
 }
 
 // providerName drops the public registry hosts, so one provider installed by terraform and by tofu compares as one.
@@ -130,8 +212,9 @@ func providerName(source string) string {
 }
 
 // pinTool names the binary a root's pin file is for, with the pinned version.
-func pinTool(dir string) (tool, version string) {
-	for _, pin := range []struct{ file, tool string }{{".opentofu-version", "tofu"}, {".terraform-version", "terraform"}} {
+// .terraform-version pins whichever binary the project runs, so it takes command's name.
+func pinTool(dir, command string) (tool, version string) {
+	for _, pin := range []struct{ file, tool string }{{".opentofu-version", "tofu"}, {".terraform-version", filepath.Base(command)}} {
 		if data, err := os.ReadFile(filepath.Join(dir, pin.file)); err == nil {
 			return pin.tool, strings.TrimSpace(string(data))
 		}
@@ -140,7 +223,8 @@ func pinTool(dir string) (tool, version string) {
 }
 
 // Versions collects the pin and locked provider versions of roots.
-func Versions(roots []Root) (VersionReport, error) {
+// command is the terraform-compatible binary the project runs.
+func Versions(roots []Root, command string) (VersionReport, error) {
 	report := VersionReport{Schema: VersionsSchema, Roots: len(roots), Unpinned: []string{}, Unlocked: []string{}}
 	type key struct{ kind, name string }
 	uses := map[key]map[string][]string{}
@@ -153,7 +237,7 @@ func Versions(roots []Root) (VersionReport, error) {
 	}
 
 	for _, root := range roots {
-		if tool, version := pinTool(root.AbsPath); version != "" {
+		if tool, version := pinTool(root.AbsPath, command); version != "" {
 			add("tool", tool, version, root.Path)
 		} else {
 			report.Unpinned = append(report.Unpinned, root.Path)
@@ -167,10 +251,14 @@ func Versions(roots []Root) (VersionReport, error) {
 		if err != nil {
 			return report, fmt.Errorf("%s: %w", root.Path, err)
 		}
-		for _, p := range ParseLock(f) {
+		providers, err := ParseLock(f)
+		_ = f.Close()
+		if err != nil {
+			return report, fmt.Errorf("%s: reading %s: %w", root.Path, lockFile, err)
+		}
+		for _, p := range providers {
 			add("provider", providerName(p.Source), p.Version, root.Path)
 		}
-		_ = f.Close()
 	}
 
 	for k, versions := range uses {
@@ -180,11 +268,7 @@ func Versions(roots []Root) (VersionReport, error) {
 			entry.Versions = append(entry.Versions, VersionUse{Version: version, Roots: on})
 		}
 		sort.Slice(entry.Versions, func(i, j int) bool {
-			a, b := entry.Versions[i].Version, entry.Versions[j].Version
-			if VersionNewer(a, b) != VersionNewer(b, a) {
-				return VersionNewer(a, b)
-			}
-			return a > b
+			return compareVersions(entry.Versions[i].Version, entry.Versions[j].Version) > 0
 		})
 		report.Entries = append(report.Entries, entry)
 	}

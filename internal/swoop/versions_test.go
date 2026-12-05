@@ -31,7 +31,10 @@ provider "registry.opentofu.org/hashicorp/random" {
 `
 
 func TestParseLock(t *testing.T) {
-	got := ParseLock(strings.NewReader(testLock))
+	got, err := ParseLock(strings.NewReader(testLock))
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := []LockedProvider{
 		{Source: "registry.opentofu.org/hashicorp/aws", Version: "6.2.0"},
 		{Source: "registry.opentofu.org/hashicorp/random", Version: "3.7.1"},
@@ -78,7 +81,7 @@ func TestVersions(t *testing.T) {
 		versionRoot(t, base, "bare", nil),
 	}
 
-	report, err := Versions(roots)
+	report, err := Versions(roots, "terraform")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,6 +134,49 @@ func TestVersions(t *testing.T) {
 	}
 }
 
+func TestVersions_TerraformVersionFilePinsTheConfiguredTool(t *testing.T) {
+	base := t.TempDir()
+	roots := []Root{
+		versionRoot(t, base, "a", map[string]string{".opentofu-version": "1.10.2\n"}),
+		versionRoot(t, base, "b", map[string]string{".terraform-version": "1.9.0\n"}),
+	}
+	report, err := Versions(roots, "/usr/local/bin/tofu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Entries) != 1 || report.Entries[0].Name != "tofu" || !report.Entries[0].Skew {
+		t.Errorf("entries = %+v, want one skewed tofu entry", report.Entries)
+	}
+}
+
+func TestVersions_UnreadableLock(t *testing.T) {
+	base := t.TempDir()
+	root := versionRoot(t, base, "a", nil)
+	// A directory opens but can't be scanned.
+	if err := os.Mkdir(filepath.Join(root.AbsPath, lockFile), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Versions([]Root{root}, "terraform"); err == nil || !strings.Contains(err.Error(), "a: reading "+lockFile) {
+		t.Errorf("err = %v, want a read error naming the root", err)
+	}
+}
+
+func TestCompareVersions(t *testing.T) {
+	// Oldest to newest; every later one must compare greater than every earlier one.
+	order := []string{"latest", "~> 1.9", "1.9.9", "1.10.0-alpha", "1.10.0-rc.2", "1.10.0-rc.10", "1.10.0-rc1", "1.10.0", "1.10.1", "2", "2.0.1", "2026.8.2"}
+	for i, a := range order {
+		for j, b := range order {
+			got := compareVersions(a, b)
+			if (i < j && got >= 0) || (i > j && got <= 0) || (i == j && got != 0) {
+				t.Errorf("compareVersions(%q, %q) = %d", a, b, got)
+			}
+		}
+	}
+	if compareVersions("v1.2.0", "1.2.0+build5") == 0 {
+		t.Error("distinct spellings of one version must still order")
+	}
+}
+
 func TestVersionReport_Failed(t *testing.T) {
 	report := VersionReport{
 		Entries:  []VersionEntry{{Name: "tofu", Skew: true}, {Name: "hashicorp/aws"}},
@@ -166,7 +212,7 @@ func TestNameRoots(t *testing.T) {
 }
 
 func TestPrintVersionsJSON_Empty(t *testing.T) {
-	report, err := Versions(nil)
+	report, err := Versions(nil, "terraform")
 	if err != nil {
 		t.Fatal(err)
 	}
