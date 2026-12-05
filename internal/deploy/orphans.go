@@ -214,7 +214,8 @@ func orphanedReleases(cfg *config.Config, target, project string, cluster []stri
 	}
 	accounted := func(labels map[string]string, ns string) bool {
 		for _, m := range made {
-			if m.id == labels["kest/deploy-id"] && m.name == labels["name"] && m.namespace == ns {
+			// By release, not by the deploy id on it: a deploy renamed in config still makes, and uses, the release it always did.
+			if m.name == labels["name"] && m.namespace == ns {
 				return true
 			}
 		}
