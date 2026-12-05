@@ -132,6 +132,7 @@ func Execute(cfg *config.Config, root Root, baseDir, action string, res Resoluti
 	args := []string{action}
 	savePlan := action == "plan" && (pol.SavePlan || pol.Summary)
 	applyPlan := action == "apply" && pol.ApplyPlan
+	var applying ApplyRecord
 	switch {
 	case savePlan:
 		clearPlan(root)
@@ -144,6 +145,8 @@ func Execute(cfg *config.Config, root Root, baseDir, action string, res Resoluti
 		if err != nil {
 			return nil, err
 		}
+		// What the plan was made from is what gets applied, whatever the checkout says by then.
+		applying = ApplyRecord{Commit: meta.GitHead, Fingerprint: meta.Fingerprint}
 		p := func(format string, a ...any) { _, _ = fmt.Fprintf(pol.out(), format, a...) }
 		p("applying saved plan from %s (%s ago)\n", meta.CreatedAt.Local().Format("2006-01-02 15:04:05"), time.Since(meta.CreatedAt).Round(time.Second))
 		if summary, err := ShowPlanSummary(command, root, env); err == nil {
@@ -156,8 +159,7 @@ func Execute(cfg *config.Config, root Root, baseDir, action string, res Resoluti
 		args = append(args, PlanPath(root))
 	}
 
-	var applying ApplyRecord
-	if action == "apply" {
+	if action == "apply" && !applyPlan {
 		// Before terraform runs: this is the config it is given.
 		applying.Commit = GitHead(root.AbsPath)
 		applying.Fingerprint, _ = rootFingerprint(root.AbsPath)
