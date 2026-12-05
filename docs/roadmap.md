@@ -246,7 +246,7 @@ The verb comes first and picks the kind, so a root and a deploy with the same na
 | guards | per-guard config, `--force` | always on |
 | prompts (`deploy --confirm`, apply approval) | yes | never |
 
-- **`kestci` matches exact or glob only.** It refuses fuzzy matches today but still accepts a unique substring, which can stop being unique when a root is added. Not built.
+- **`kestci` matches exact or glob only.** A substring that matches one root can match two after a root is added, which a pipeline shouldn't depend on.
 - **"target" means a `targets:` entry.** The root positional is `[root]` in help, and `-e` becomes `--target`.
 - **`--force` moves onto `apply` and `deploy`.** `config init --force` becomes `--overwrite`.
 - **`plan --out` and `apply --plan`** read like they take a value; `plan --save` and `apply --saved` don't.
