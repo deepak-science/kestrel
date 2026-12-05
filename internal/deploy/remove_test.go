@@ -162,11 +162,32 @@ func TestRemove_RecordNamespaceStaysWhileTheRecordIsNeeded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := actions(rm.Items); got != "Namespace/docs=protected PersistentVolume/docs-data=protected" || !strings.Contains(rm.Items[0].Why, "it holds the record, which still lists persistentvolume/docs-data") {
-		t.Errorf("plan = %q, why %q", got, rm.Items[0].Why)
+	if got := actions(rm.Items); got != "PersistentVolume/docs-data=protected Namespace/docs=protected" || !strings.Contains(rm.Items[1].Why, "it holds the record, which still lists persistentvolume/docs-data") {
+		t.Errorf("plan = %q, why %q", got, rm.Items[1].Why)
 	}
 	if err := rm.Run(&bytes.Buffer{}); err == nil || len(f.deleted) != 0 {
 		t.Errorf("err = %v, deleted = %v", err, f.deleted)
+	}
+}
+
+// The record's namespace is deleted last, so a delete that fails anywhere before it keeps it, and the record.
+func TestRemove_RecordNamespaceWaitsOnEveryOtherDelete(t *testing.T) {
+	namespace := ref("v1", "Namespace", "", "docs")
+	volume := ref("v1", "PersistentVolume", "", "docs-data")
+	cfg, _, f, cluster := removeFixture(t, namespace, volume)
+	// PersistentVolumes aren't a kind this cluster lists, so that delete fails.
+	rm, err := planRemove(cfg, "docs", "dev", []string{"Namespace", "PersistentVolume"}, cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := actions(rm.Items); got != "PersistentVolume/docs-data=pruned Namespace/docs=pruned" {
+		t.Fatalf("plan = %q", got)
+	}
+	if err := rm.Run(&bytes.Buffer{}); err == nil || len(f.deleted) != 0 {
+		t.Errorf("err = %v, deleted = %v", err, f.deleted)
+	}
+	if got := refNames(f.inventory("docs", "docs")); got != "Namespace/docs PersistentVolume/docs-data" {
+		t.Errorf("the record lists %q", got)
 	}
 }
 
@@ -227,6 +248,15 @@ func TestRemove_HelmReleaseChangedSinceThePlan(t *testing.T) {
 	labels["version"] = "4"
 	if err := rm.Run(&bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "helm release loki changed since this plan was made (revision 3 then, 4 now)") || ran {
 		t.Errorf("err = %v, helm ran = %v", err, ran)
+	}
+	// An operation started on it, the revision unmoved.
+	labels["version"], labels["status"] = "3", "pending-upgrade"
+	if err := rm.Run(&bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "helm release loki is pending-upgrade") || ran {
+		t.Errorf("err = %v, helm ran = %v", err, ran)
+	}
+	// A plan isn't made for one either.
+	if _, err := planRemove(cfg, "loki", "dev", nil, cluster); err == nil || !strings.Contains(err.Error(), "helm release loki is pending-upgrade") {
+		t.Errorf("plan for a pending release: %v", err)
 	}
 	// Uninstalled by someone else.
 	c.releases["monitoring"] = nil

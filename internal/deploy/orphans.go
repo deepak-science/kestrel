@@ -29,6 +29,8 @@ type Orphan struct {
 	resourceVersion string
 	// revision is the helm release's, so a removal can tell the release it planned for from one made since.
 	revision string
+	// status is the helm release's: a pending one has an operation under way.
+	status string
 }
 
 // OrphanReport is what one target's sweep found.
@@ -243,7 +245,7 @@ func orphanedReleases(cfg *config.Config, target, project string, cluster []stri
 			if unix, err := strconv.ParseInt(labels["kest/at"], 10, 64); err == nil {
 				at = time.Unix(unix, 0).UTC().Format(time.RFC3339)
 			}
-			found = append(found, Orphan{Deploy: labels["kest/deploy"], Namespace: ns, Release: labels["name"], revision: labels["version"], Details: []string{fmt.Sprintf("orphaned: no deploy in .kestconfig makes helm release %s in %s on this target; release status %s, last deployed %s", labels["name"], where, labels["status"], lastDeployed(at, labels["kest/commit"], labels["kest/by"]))}})
+			found = append(found, Orphan{Deploy: labels["kest/deploy"], Namespace: ns, Release: labels["name"], revision: labels["version"], status: labels["status"], Details: []string{fmt.Sprintf("orphaned: no deploy in .kestconfig makes helm release %s in %s on this target; release status %s, last deployed %s", labels["name"], where, labels["status"], lastDeployed(at, labels["kest/commit"], labels["kest/by"]))}})
 		}
 	}
 	if len(denied) > 0 {

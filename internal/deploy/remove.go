@@ -26,7 +26,7 @@ type Removal struct {
 	// helm runs helm against the target. Nil in a plan for a manifest deploy.
 	helm func(args ...string) error
 	// current reads the helm release's revision afresh; "" when it is no longer an orphan there.
-	current func() (string, error)
+	current func() (revision, status string, err error)
 }
 
 // PlanRemove finds what the named deploy left on a target and works out what removing it deletes. Nothing is changed.
@@ -95,17 +95,20 @@ func planRemove(cfg *config.Config, name, target string, protected []string, c t
 	rm := &Removal{Orphan: found[0], Target: target}
 	if rm.Orphan.Release != "" {
 		// The release as it stands when asked again, for checking the plan is still about the same one.
-		rm.current = func() (string, error) {
+		rm.current = func() (revision, status string, err error) {
 			again, err := orphans(cfg, target, c)
 			if err != nil {
-				return "", err
+				return "", "", err
 			}
 			for _, o := range again.Orphans {
 				if o.Release == rm.Orphan.Release && o.Namespace == rm.Orphan.Namespace {
-					return o.revision, nil
+					return o.revision, o.status, nil
 				}
 			}
-			return "", nil
+			return "", "", nil
+		}
+		if err := helmBusy(rm.Orphan.Release, rm.Orphan.status); err != nil {
+			return nil, err
 		}
 		return rm, nil
 	}
@@ -125,6 +128,14 @@ func planRemove(cfg *config.Config, name, target string, protected []string, c t
 	rm.rec = &Recorder{kubectl: c.kubectl, cluster: c.args}
 	rm.Items = rm.p.plan(rm.Orphan.Objects)
 	return rm, nil
+}
+
+// helmBusy refuses a release with an install, upgrade or rollback under way: uninstalling under it would pull workloads out from a running operation.
+func helmBusy(release, status string) error {
+	if strings.HasPrefix(status, "pending") {
+		return fmt.Errorf("nothing removed: helm release %s is %s, so an operation on it is under way; wait for it to finish, or if it was interrupted, settle it with helm (rollback or uninstall) first", release, status)
+	}
+	return nil
 }
 
 // shellJoin renders a command for pasting into a shell, quoting any argument that isn't plainly safe.
@@ -173,12 +184,16 @@ func (rm *Removal) Run(out io.Writer) error {
 	o := rm.Orphan
 	if o.Release != "" {
 		// The plan may have sat at a prompt: a release upgraded or made again since is not the one that was shown.
-		now, err := rm.current()
+		now, status, err := rm.current()
 		if err != nil {
 			return err
 		}
 		if now != o.revision {
 			return fmt.Errorf("nothing removed: helm release %s changed since this plan was made (revision %s then, %s now); run this again to see where it stands", o.Release, o.revision, cmp.Or(now, "none"))
+		}
+		// An operation can start without the revision moving.
+		if err := helmBusy(o.Release, status); err != nil {
+			return err
 		}
 		// No namespace is the kube context's, which helm also defaults to.
 		if o.Namespace == "" {
