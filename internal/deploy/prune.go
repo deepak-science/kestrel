@@ -58,6 +58,8 @@ type PruneItem struct {
 	owners []string
 	// unread is that the live object couldn't be read, so what owns it isn't known.
 	unread bool
+	// replaced is that the object turned out, at its delete, to have been replaced since the plan read it.
+	replaced bool
 }
 
 // held reports whether the object stays in the inventory, to be looked at again by the next deploy.
@@ -162,6 +164,17 @@ func targetRecords(cfg *config.Config, target string) map[string]string {
 	return out
 }
 
+// targetHelmNamespaces maps each namespace a helm deploy on the target releases into to that deploy: a chart's objects aren't in any manifest files, so its namespace stands for them.
+func targetHelmNamespaces(cfg *config.Config, target string) map[string]string {
+	out := map[string]string{}
+	for _, name := range cfg.DeploysForTarget(target) {
+		if d := cfg.Deploys[name]; d.Kind() == config.DeployHelm {
+			out[helmNamespace(d)] = name
+		}
+	}
+	return out
+}
+
 // claimedBy names a deploy whose files hold the object, or "".
 // The match is loose on purpose, by kind and name with no API group: a wrong match leaves an object running, and a missed one deletes something a deploy still applies.
 func claimedBy(o ObjectRef, claims []claim) string {
@@ -199,6 +212,8 @@ type pruner struct {
 	recordNamespace string
 	// records maps a namespace to a deploy on the target that keeps its record there.
 	records map[string]string
+	// helm maps a namespace to a helm deploy on the target that releases into it. The empty key is one that sets no namespace, and could release into any.
+	helm map[string]string
 	// appliedOwners are the UIDs that own something the deploy just applied.
 	appliedOwners map[string]bool
 }
@@ -310,6 +325,10 @@ func (p pruner) guardContainers(items []PruneItem) {
 			why = "it holds this deploy's record; move the record with record_namespace: first"
 		case kind == "Namespace" && p.records[item.Object.Name] != "":
 			why = fmt.Sprintf("it holds the record of deploy %q", p.records[item.Object.Name])
+		case kind == "Namespace" && p.helm[item.Object.Name] != "":
+			why = fmt.Sprintf("helm deploy %q releases into it", p.helm[item.Object.Name])
+		case kind == "Namespace" && p.helm[""] != "":
+			why = fmt.Sprintf("helm deploy %q sets no namespace, and could release into it", p.helm[""])
 		}
 		if why != "" && item.Action == PruneDelete {
 			what := "what is in it"
@@ -479,6 +498,11 @@ func (p pruner) delete(items []PruneItem) {
 func (p pruner) deleteOne(items []PruneItem, i int, resources map[string]apiResource, err error) {
 	item := items[i]
 	o := item.Object
+	// An object replaced since the plan read it has owners the plan never saw, and this could be one of them.
+	if replaced := slices.IndexFunc(items, func(other PruneItem) bool { return other.replaced }); replaced >= 0 {
+		items[i].Action, items[i].Why = PruneFailed, "not deleted, since "+items[replaced].Object.ref()+" was replaced while this ran, and what owns the new one isn't known"
+		return
+	}
 	// Something it owns couldn't be deleted, or turned out to be someone else's: deleting the owner would take it along.
 	if left := slices.IndexFunc(items, func(other PruneItem) bool {
 		return slices.Contains(other.owners, o.UID) && (other.Action == PruneFailed || other.Action == PruneForeign)
@@ -519,7 +543,7 @@ func (p pruner) deleteOne(items []PruneItem, i int, resources map[string]apiReso
 	case strings.Contains(msg, "(NotFound)"):
 		items[i].Action = PruneGone
 	case strings.Contains(msg, "(Conflict)") && strings.Contains(msg, "precondition"):
-		items[i].Action, items[i].Why = PruneForeign, "it was replaced by another object of the same name while this deploy ran"
+		items[i].Action, items[i].Why, items[i].replaced = PruneForeign, "it was replaced by another object of the same name while this deploy ran", true
 	default:
 		items[i].Action, items[i].Why = PruneFailed, "can't delete it: "+msg
 	}
@@ -588,7 +612,7 @@ func (r *Recorder) Prune(cfg *config.Config, d config.Deploy, applied []ObjectRe
 	if err != nil {
 		return append(applied, candidates...), fmt.Errorf("%s: nothing pruned: %w", name, err)
 	}
-	p := pruner{kubectl: r.kubectl, cluster: r.cluster, self: name, protected: d.PruneProtected, claims: claims, recordNamespace: r.namespace, records: targetRecords(cfg, d.Target), appliedOwners: r.appliedOwners}
+	p := pruner{kubectl: r.kubectl, cluster: r.cluster, self: name, protected: d.PruneProtected, claims: claims, recordNamespace: r.namespace, records: targetRecords(cfg, d.Target), helm: targetHelmNamespaces(cfg, d.Target), appliedOwners: r.appliedOwners}
 	items := p.plan(candidates)
 
 	_, _ = fmt.Fprintln(r.out)
@@ -619,6 +643,11 @@ func (r *Recorder) Prune(cfg *config.Config, d config.Deploy, applied []ObjectRe
 	return keep, nil
 }
 
+// overtakenError is a prune stopped because another deploy of the same app has taken over its record.
+type overtakenError string
+
+func (e overtakenError) Error() string { return string(e) }
+
 // fence checks, just before anything is deleted, that no other deploy of this one has touched its record since this run marked it.
 // A deploy overtaken by a newer one would otherwise prune by an older checkout's manifests what the newer one applied.
 // It narrows the race and doesn't close it: a deploy that starts during the deletes isn't seen.
@@ -630,14 +659,14 @@ func (r *Recorder) fence() error {
 			return fmt.Errorf("%s: nothing pruned: its record couldn't be checked for another deploy: %w", r.rec.Deploy, err)
 		}
 		if cm != nil {
-			return fmt.Errorf("%s: nothing pruned: a record appeared in namespace %s while this deploy ran, so another deploy of it is under way or has finished", r.rec.Deploy, r.namespace)
+			return overtakenError(fmt.Sprintf("%s: nothing pruned: a record appeared in namespace %s while this deploy ran, so another deploy of it is under way or has finished", r.rec.Deploy, r.namespace))
 		}
 	}
 	attempt := r.rec
 	attempt.Result, attempt.LastOK = ResultAttempting, r.lastOK
 	rv, err := r.write(r.namespace, attempt, r.resourceVersion, r.priorObjects)
 	if err != nil {
-		return fmt.Errorf("%s: nothing pruned: its record changed while this deploy ran, so another deploy of it is under way or has finished\n%w", r.rec.Deploy, err)
+		return overtakenError(fmt.Sprintf("%s: nothing pruned: its record changed while this deploy ran, so another deploy of it is under way or has finished\n%v", r.rec.Deploy, err))
 	}
 	r.resourceVersion = rv
 	return nil
@@ -693,6 +722,10 @@ func (r *Recorder) Close(cfg *config.Config, d config.Deploy, result *ExecResult
 		applied, pruneErr = r.Prune(cfg, d, applied, pruneLimit)
 		ok = pruneErr == nil
 	}
+	// The record is another deploy's now: this attempt writes nothing over it.
+	if _, overtaken := pruneErr.(overtakenError); overtaken {
+		return pruneErr
+	}
 	writeErr := r.Finish(ok, applied)
 	return cmp.Or(deployErr, pruneErr, writeErr)
 }
@@ -730,12 +763,19 @@ func prunePlan(cfg *config.Config, name string, d config.Deploy, r *Recorder) ([
 	if err != nil {
 		return nil, fmt.Errorf("the inventory of %s can't be read: %w", name, err)
 	}
+	// Nothing listed, nothing to plan: other deploys' files aren't read for it.
+	if len(prior) == 0 {
+		return nil, nil
+	}
 	claims, err := targetClaims(cfg, d.Target)
 	if err != nil {
 		return nil, err
 	}
-	p := pruner{kubectl: r.kubectl, cluster: r.cluster, self: name, protected: d.PruneProtected, claims: claims, recordNamespace: place.Namespace, records: targetRecords(cfg, d.Target)}
-	return slices.DeleteFunc(p.plan(prior), func(i PruneItem) bool { return i.self }), nil
+	// What the deploy's own files still hold isn't a candidate, and isn't read: a preview of a deploy that dropped nothing asks the cluster nothing more.
+	mine := slices.DeleteFunc(slices.Clone(claims), func(c claim) bool { return c.deploy != name })
+	candidates := slices.DeleteFunc(slices.Clone(prior), func(o ObjectRef) bool { return claimedBy(o, mine) != "" })
+	p := pruner{kubectl: r.kubectl, cluster: r.cluster, self: name, protected: d.PruneProtected, claims: claims, recordNamespace: place.Namespace, records: targetRecords(cfg, d.Target), helm: targetHelmNamespaces(cfg, d.Target)}
+	return slices.DeleteFunc(p.plan(candidates), func(i PruneItem) bool { return i.self }), nil
 }
 
 // PrintPrunePlan prints a preview, under a line saying it is one. It prints nothing for a plan that would touch nothing.
