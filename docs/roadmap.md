@@ -71,7 +71,7 @@ Field evidence, from one consumer's CI and scripts built around kest:
 - A deploy workflow reimplements `--changed` for deploys in shell: `git diff` on the manifest dirs, filtered through a hand-kept list of app names. The list had already fallen behind `deploys:`, so one app's changes never deployed from CI.
 - A drift workflow parses the table with awk and re-plans every drifted root to get the full plan into the job summary. The sweep had already run that plan and kept one line of it.
 - A separate script scrapes image tags, chart versions and platform versions out of git for an "outdated" report. That is the version inventory below, living outside kest.
-- `swoop list` showed roots split across two tofu patch versions. Nothing reports the skew.
+- `swoop list` showed roots split across two tofu patch versions. Nothing reported the skew; `kest swoop versions` now does.
 - CI runs most applies and every scheduled sweep, so the laptop's recorded state describes only what the laptop did.
 - A runbook for adding one app lists four units in order: a namespaces root, the app's own root, a CI-permissions root, then the deploy.
 - Several roots are excluded from the CI sweep with `only: kestci`. They are checked only when someone sweeps locally, and nothing says how long ago that was.
@@ -147,7 +147,7 @@ What is pinned where, from git alone, with skew flagged. Whether something newer
 - **The other half is inside HCL.** `helm_release` chart versions and image strings in terraform are where a platform's versions live, and kest has no HCL parser: `inspect.go` and module discovery are line scans. A scan finds literals and misses anything behind a variable or local. A report that silently omits half the versions is worse than a script that knows its own limits.
 - **Helm deploy images need a render,** which needs a network pull for remote charts and a cluster for a faithful one.
 - **Some versions aren't kest's at all** (cluster and node OS versions).
-- So: emit what is known exactly, as JSON, and mark coverage per unit. A consumer's script merges the rest. Skew detection across roots (pins, providers) is complete with the easy half alone and is the part worth shipping first.
+- So: emit what is known exactly, as JSON, and mark coverage per unit. A consumer's script merges the rest. Skew detection across roots (pins, providers) is complete with the easy half alone and is the part worth shipping first. **DONE for skew:** `kest swoop versions` reports pins and locked providers per version with the roots on each, roots missing a pin or a lock file get their own rows, `--check` fails on skew or on whatever `terraform.version_checks` names (`skew`, `pin`, `lock`), `--json` is versioned. Deploy chart versions and manifest images are not in it yet.
 
 #### 6. Coverage
 

@@ -215,6 +215,9 @@ terraform:
   # default_version can also be set here to pin a project-wide terraform
   # version for write_version.
   default_version: ""
+  # What `kest swoop versions --check` fails on: skew, pin, lock.
+  # Empty means skew alone. Project overrides global.
+  version_checks: []
 
 # --- Targets ---
 # Named deployment targets binding a cluster + AWS account + region. Deploys
@@ -286,6 +289,36 @@ pins every root). Otherwise it's installing the pinned version, which kest
 offers to do when the version manager is on PATH. `write_version` only
 writes a pin where none exists, so bump `default_version` too when you repin.
 
+`kest swoop versions` shows where the roots stand: one row per version of the
+pinned tool and of each provider in `.terraform.lock.hcl`, with a root count.
+A tool or provider held at more than one version is skew, and the row names
+the roots off the most common version:
+
+```
+KIND      NAME           VERSION  ROOTS  WHERE
+tool      tofu           1.10.2   2      dev/eks, dev/vpc
+tool      tofu           1.9.0    7
+provider  hashicorp/aws  6.10.0   8
+provider  -              no lock  1      dev/scratch
+```
+
+It reads files only, so it works without credentials or an init, and it says
+nothing about what is newest upstream. Roots with no pin file or no lock file
+get a row each (`no pin`, `no lock`). A row names at most five roots. `--json`
+prints the full report as a document with a `schema` version.
+
+For CI, `--check` exits 1 on skew. `terraform.version_checks` in `.kestconfig`
+picks what it fails on, so a repo that expects every root pinned and locked
+says so once:
+
+```yaml
+terraform:
+  version_checks: [skew, pin, lock]
+```
+
+`pin` fails on a root with no pin file and `lock` on a root with no lock file. A target or `--dir` narrows the
+roots as for `swoop list`.
+
 ## Usage
 
 ### Profiles
@@ -355,6 +388,7 @@ kest swoop plan dev/vpc --summary # one line per changed resource (also saves)
 kest swoop apply dev/vpc --plan   # apply exactly the saved plan, no prompt
 kest swoop plan dev/vpc -- -detailed-exitcode  # forward flags to terraform (exit 2 on changes)
 kest swoop pin dev/vpc          # pin the root to the active terraform/tofu version
+kest swoop versions             # pinned tool and locked provider versions across roots, skew flagged
 kest swoop edit dev/vpc         # open $EDITOR in root directory
 eval "$(kest swoop cd dev/vpc)" # cd into root directory
 ```
