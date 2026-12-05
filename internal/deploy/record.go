@@ -209,8 +209,6 @@ type Recorder struct {
 	retired []retiredRecord
 	// prune is that the deploy deletes what it stopped applying, going by the inventory.
 	prune bool
-	// appliedOwners are the UIDs that own something this deploy applied: pruning one would take that along.
-	appliedOwners map[string]bool
 }
 
 type retiredRecord struct {

@@ -54,12 +54,6 @@ type PruneItem struct {
 	crdGroup, crdKind string
 	// blocks is that this object, being left, is why a Namespace or CustomResourceDefinition holding it wasn't deleted.
 	blocks bool
-	// owners are the UIDs of the objects that own this one: deleting an owner has the cluster delete it too.
-	owners []string
-	// unread is that the live object couldn't be read, so what owns it isn't known.
-	unread bool
-	// replaced is that the object turned out, at its delete, to have been replaced since the plan read it.
-	replaced bool
 }
 
 // held reports whether the object stays in the inventory, to be looked at again by the next deploy.
@@ -191,9 +185,6 @@ type liveObject struct {
 		UID               string            `json:"uid"`
 		DeletionTimestamp string            `json:"deletionTimestamp"`
 		Annotations       map[string]string `json:"annotations"`
-		OwnerReferences   []struct {
-			UID string `json:"uid"`
-		} `json:"ownerReferences"`
 	} `json:"metadata"`
 	// Spec is read only for a CustomResourceDefinition; any other kind's can have any shape.
 	Spec json.RawMessage `json:"spec"`
@@ -214,8 +205,6 @@ type pruner struct {
 	records map[string]string
 	// helm maps a namespace to a helm deploy on the target that releases into it. The empty key is one that sets no namespace, and could release into any.
 	helm map[string]string
-	// appliedOwners are the UIDs that own something the deploy just applied.
-	appliedOwners map[string]bool
 }
 
 func (p pruner) objectArgs(verb string, o ObjectRef) []string {
@@ -248,44 +237,8 @@ func (p pruner) plan(candidates []ObjectRef) []PruneItem {
 		return 0
 	}
 	slices.SortStableFunc(out, func(a, b PruneItem) int { return cmp.Compare(rank(a), rank(b)) })
-	// Holding one object back can leave another's deletion unsafe in turn, so the guards run until nothing more is held.
-	for deletions := -1; deletions != Deletions(out); {
-		deletions = Deletions(out)
-		p.guardOwners(out)
-		p.guardContainers(out)
-	}
+	p.guardContainers(out)
 	return out
-}
-
-// guardOwners holds back an object that owns something which is staying: a delete has the cluster delete what the object owns.
-// What is staying is anything in the plan that isn't being deleted, and everything the deploy just applied.
-// Dependents the deploy never listed, what a controller made from the owner say, are the owner's to take along.
-func (p pruner) guardOwners(items []PruneItem) {
-	// Something that couldn't be read may be owned by anything here.
-	if unread := slices.IndexFunc(items, func(i PruneItem) bool { return i.unread }); unread >= 0 {
-		for i, item := range items {
-			if item.Action == PruneDelete {
-				items[i].Action, items[i].Why = PruneFailed, items[unread].Object.ref()+" couldn't be read, and this may own it"
-			}
-		}
-		return
-	}
-	for i, item := range items {
-		if item.Action != PruneDelete {
-			continue
-		}
-		if p.appliedOwners[item.Object.UID] {
-			items[i].Action, items[i].Why = PruneProtected, "deleting it would delete an object the deploy still applies, which it owns"
-			continue
-		}
-		for j, other := range items {
-			if j != i && other.Action != PruneDelete && other.Action != PruneGone && slices.Contains(other.owners, item.Object.UID) {
-				// A claimed object needs no listing: the claim is read from the files each time.
-				items[j].blocks = items[j].blocks || other.Action != PruneClaimed
-				items[i].Action, items[i].Why = PruneProtected, "deleting it would delete "+other.Object.ref()+", which it owns and is being left"
-			}
-		}
-	}
 }
 
 // guardContainers holds back a Namespace or CustomResourceDefinition whose deletion would take along something that is staying: deleting one deletes everything in it, or every object of its kind.
@@ -342,13 +295,9 @@ func (p pruner) guardContainers(items []PruneItem) {
 
 func (p pruner) judge(o ObjectRef) PruneItem {
 	item := PruneItem{Object: o}
-	// A claimed object is read too: it stays, and what it says owns it must then stay with it.
-	claimed := func() bool {
-		by := claimedBy(o, p.claims)
-		if by != "" {
-			item.Action, item.Why, item.self = PruneClaimed, fmt.Sprintf("deploy %q applies it", by), by == p.self
-		}
-		return by != ""
+	if by := claimedBy(o, p.claims); by != "" {
+		item.Action, item.Why, item.self = PruneClaimed, fmt.Sprintf("deploy %q applies it", by), by == p.self
+		return item
 	}
 	args := append(p.objectArgs("get", o), "--ignore-not-found", "-o", "json")
 	stdout, stderr, err := p.kubectl(append(args, p.cluster...), nil)
@@ -358,10 +307,7 @@ func (p pruner) judge(o ObjectRef) PruneItem {
 		item.Action = PruneGone
 		return item
 	case err != nil:
-		item.unread, item.blocks = true, true
-		if !claimed() {
-			item.Action, item.Why = PruneFailed, "can't read it: "+lastLine(stderr, err)
-		}
+		item.Action, item.Why = PruneFailed, "can't read it: "+lastLine(stderr, err)
 		return item
 	case strings.TrimSpace(stdout) == "":
 		item.Action = PruneGone
@@ -369,18 +315,7 @@ func (p pruner) judge(o ObjectRef) PruneItem {
 	}
 	var live liveObject
 	if err := json.Unmarshal([]byte(stdout), &live); err != nil {
-		item.unread, item.blocks = true, true
-		if !claimed() {
-			item.Action, item.Why = PruneFailed, "can't read it: "+err.Error()
-		}
-		return item
-	}
-	for _, owner := range live.Metadata.OwnerReferences {
-		item.owners = append(item.owners, owner.UID)
-	}
-	if claimed() {
-		// The files that claim it say nothing of what owns it, so one that is owned stays listed for later plans to read again.
-		item.blocks = len(item.owners) > 0
+		item.Action, item.Why = PruneFailed, "can't read it: "+err.Error()
 		return item
 	}
 	if o.Kind == "CustomResourceDefinition" {
@@ -463,54 +398,18 @@ func (p pruner) delete(items []PruneItem) {
 		return
 	}
 	resources, err := p.apiResources()
-	// An owner waits for what it owns: its delete would take a dependent along before the dependent's own delete could report.
-	done := make([]bool, len(items))
-	defer func() {
-		for i, item := range items {
-			if item.Action == PruneDelete && !done[i] {
-				items[i].Action, items[i].Why = PruneFailed, "not deleted: what it was waiting on never finished, as when objects own each other"
-			}
-		}
-	}()
-	for progress := true; progress; {
-		progress = false
-		for i := range items {
-			if items[i].Action != PruneDelete || done[i] {
-				continue
-			}
-			// It waits on what it owns, on what it holds, and, for the namespace of the record, on everything: each of those has to have its own outcome first.
-			waits := false
-			last := items[i].Object.Kind == "Namespace" && items[i].Object.Name == p.recordNamespace
-			for j, other := range items {
-				pending := j != i && other.Action == PruneDelete && !done[j]
-				waits = waits || (pending && (last || items[i].contains(other.Object) || slices.Contains(other.owners, items[i].Object.UID)))
-			}
-			if waits {
-				continue
-			}
-			done[i], progress = true, true
+	// The plan's order puts a container after what it holds.
+	for i := range items {
+		if items[i].Action == PruneDelete {
 			p.deleteOne(items, i, resources, err)
 		}
 	}
 }
 
-// deleteOne deletes items[i], unless what has happened to the objects it holds or owns says it must stay.
+// deleteOne deletes items[i], unless what has happened to the objects it holds says it must stay.
 func (p pruner) deleteOne(items []PruneItem, i int, resources map[string]apiResource, err error) {
 	item := items[i]
 	o := item.Object
-	// An object replaced since the plan read it has owners the plan never saw, and this could be one of them.
-	if replaced := slices.IndexFunc(items, func(other PruneItem) bool { return other.replaced }); replaced >= 0 {
-		items[i].Action, items[i].Why = PruneFailed, "not deleted, since "+items[replaced].Object.ref()+" was replaced while this ran, and what owns the new one isn't known"
-		return
-	}
-	// Something it owns couldn't be deleted, or turned out to be someone else's: deleting the owner would take it along.
-	if left := slices.IndexFunc(items, func(other PruneItem) bool {
-		return slices.Contains(other.owners, o.UID) && (other.Action == PruneFailed || other.Action == PruneForeign)
-	}); left >= 0 {
-		items[left].blocks = true
-		items[i].Action, items[i].Why = PruneFailed, "not deleted, since "+items[left].Object.ref()+", which it owns, is still there"
-		return
-	}
 	// Cluster-scoped objects come last, so what happened to the objects a Namespace or CustomResourceDefinition holds is known: one that couldn't be deleted, or turned out to be someone else's, keeps its container.
 	if left := slices.IndexFunc(items, func(other PruneItem) bool {
 		return item.contains(other.Object) && (other.Action == PruneFailed || other.Action == PruneForeign)
@@ -543,7 +442,7 @@ func (p pruner) deleteOne(items []PruneItem, i int, resources map[string]apiReso
 	case strings.Contains(msg, "(NotFound)"):
 		items[i].Action = PruneGone
 	case strings.Contains(msg, "(Conflict)") && strings.Contains(msg, "precondition"):
-		items[i].Action, items[i].Why, items[i].replaced = PruneForeign, "it was replaced by another object of the same name while this deploy ran", true
+		items[i].Action, items[i].Why = PruneForeign, "it was replaced by another object of the same name while this deploy ran"
 	default:
 		items[i].Action, items[i].Why = PruneFailed, "can't delete it: "+msg
 	}
@@ -612,7 +511,7 @@ func (r *Recorder) Prune(cfg *config.Config, d config.Deploy, applied []ObjectRe
 	if err != nil {
 		return append(applied, candidates...), fmt.Errorf("%s: nothing pruned: %w", name, err)
 	}
-	p := pruner{kubectl: r.kubectl, cluster: r.cluster, self: name, protected: d.PruneProtected, claims: claims, recordNamespace: r.namespace, records: targetRecords(cfg, d.Target), helm: targetHelmNamespaces(cfg, d.Target), appliedOwners: r.appliedOwners}
+	p := pruner{kubectl: r.kubectl, cluster: r.cluster, self: name, protected: d.PruneProtected, claims: claims, recordNamespace: r.namespace, records: targetRecords(cfg, d.Target), helm: targetHelmNamespaces(cfg, d.Target)}
 	items := p.plan(candidates)
 
 	_, _ = fmt.Fprintln(r.out)
@@ -712,12 +611,6 @@ func (r *Recorder) Close(cfg *config.Config, d config.Deploy, result *ExecResult
 	ok := deployErr == nil && result != nil && len(result.Unready) == 0
 	applied := result.Inventory()
 	var pruneErr error
-	if ok && r != nil {
-		r.appliedOwners = map[string]bool{}
-		for _, uid := range result.AppliedOwners {
-			r.appliedOwners[uid] = true
-		}
-	}
 	if ok {
 		applied, pruneErr = r.Prune(cfg, d, applied, pruneLimit)
 		ok = pruneErr == nil
