@@ -110,7 +110,7 @@ A hash of what the deploy applies, so "changed since last deploy" is a compariso
 ### Failures
 
 - **Only a real apply writes.** `--diff`, a declined `--confirm` and a passthrough `--dry-run` change nothing on the cluster and write nothing, by the same test that keeps snapshot retention from running on them.
-- **The lookup comes first, and only "not found" means no record.** A manifest deploy reads its record before it applies. Forbidden, or any other error, stops the deploy there: a record may exist that this identity can't keep current, and someone who can read it would later see a stale one.
+- **The lookup comes first, and only "not found" means no record.** A manifest deploy reads its record, and marks it, before anything that changes the cluster: ahead of deploy scripts and the pre-deploy snapshot, not just ahead of the apply. Forbidden, or any other error, stops the deploy there: a record may exist that this identity can't keep current, and someone who can read it would later see a stale one.
 - **A deploy with no record that can't write one gets a warning, not a failure.** The warning names the verb and namespace kubectl was refused and points at the manifest below. With no record, `--changed=applied` selects the deploy every time, which is safe.
 - **The record's name is reserved.** A manifest that itself defines a ConfigMap named like the deploy's record in that namespace is a config error, and kest never writes over a ConfigMap that lacks the `kest/record` label.
 - **A stale record is the unsafe case.** If the record says A, B is applied and the record isn't updated, then a later return to A reads as unchanged and is skipped while the cluster runs B. So a manifest deploy that finds a record marks it `result: attempting` before it applies, and replaces that after. `attempting` reads as unknown.
@@ -136,7 +136,7 @@ A record answers "has git changed since kest last deployed this". It does not an
 
 ### Project identity
 
-The record holds a `project`: the `project:` key in `.kestconfig`, defaulting to the origin remote as `host/owner/repo`. kest refuses to overwrite a record whose project differs and says so. Two projects that deploy a same-named app into one shared `record_namespace` separate by setting different ones; namespaced deploys in different namespaces never collide. The name stays `kest-record-<deploy>` with no project in it.
+The record holds a `project`: the `project:` key in `.kestconfig`, defaulting to the origin remote as `host/owner/repo`. kest refuses to overwrite a record whose project differs and says so. For helm that is a check before the upgrade, since `helm upgrade --install` would take over another project's release and replace its labels without complaint. Two projects that deploy a same-named app into one shared `record_namespace` separate by setting different ones; namespaced deploys in different namespaces never collide. The name stays `kest-record-<deploy>` with no project in it.
 
 ## Permissions
 
