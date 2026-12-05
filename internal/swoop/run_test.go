@@ -66,6 +66,24 @@ func TestSelect_NoMatchIsSentinel(t *testing.T) {
 	}
 }
 
+func TestSelectStrictFilterCantRedirect(t *testing.T) {
+	roots := []Root{{Path: "live/dev", Dir: "live"}, {Path: "svc/live/dev2", Dir: "svc"}, {Path: "svc/live/dev3", Dir: "svc"}}
+	// --dir drops the exact root; the target is then a substring of the two that are left.
+	for _, target := range []string{"live/dev", "live/de?"} {
+		got, err := SelectStrict(roots, "/repo", Selection{Target: target, Dir: "svc"})
+		if !errors.Is(err, ErrNoMatches) || got != nil {
+			t.Errorf("SelectStrict(%q, --dir svc) = %v, %v; want no matches", target, got, err)
+		}
+	}
+	got, err := SelectStrict(roots, "/repo", Selection{Target: "live/dev", Dir: "live"})
+	if err != nil || len(got) != 1 || got[0].Path != "live/dev" {
+		t.Errorf("SelectStrict(live/dev, --dir live) = %v, %v", got, err)
+	}
+	if _, err := SelectStrict(roots, "/repo", Selection{Target: "dev2"}); err == nil || errors.Is(err, ErrNoMatches) {
+		t.Errorf("SelectStrict(dev2) = %v, want the exact-or-glob refusal", err)
+	}
+}
+
 func TestRequireExactOrGlob(t *testing.T) {
 	roots := []Root{{Path: "live/dev"}, {Path: "live/dev2"}, {Path: "live/prod"}}
 	for _, target := range []string{"", "live/dev", "live/dev/", "live/*", "dev?", "nothing-like-it"} {

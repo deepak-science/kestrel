@@ -82,10 +82,7 @@ func runTerraformAction(action, target string, extra []string) error {
 	}
 	swoop.EnrichWithAccountIDs(roots, baseDir)
 
-	if err := swoop.RequireExactOrGlob(roots, target); err != nil {
-		return err
-	}
-	matches, _, err := swoop.Select(roots, baseDir, swoop.Selection{Target: target, Changed: tfChanged, Dir: tfDir})
+	matches, err := swoop.SelectStrict(roots, baseDir, swoop.Selection{Target: target, Changed: tfChanged, Dir: tfDir})
 	if errors.Is(err, swoop.ErrNoMatches) && tfChanged != "" {
 		fmt.Fprintln(os.Stderr, "no roots changed; nothing to do")
 		return nil

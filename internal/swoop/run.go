@@ -81,6 +81,19 @@ func RequireExactOrGlob(roots []Root, target string) error {
 	return errors.New(b.String())
 }
 
+// SelectStrict is Select for a pipeline: the target must be an exact path or a glob over every root.
+// --changed and --dir can then only narrow that set. Without this, filtering out the exact root would let the target fall through to a substring or fuzzy match on another one.
+func SelectStrict(roots []Root, baseDir string, sel Selection) ([]Root, error) {
+	if err := RequireExactOrGlob(roots, sel.Target); err != nil {
+		return nil, err
+	}
+	matches, matchType, err := Select(roots, baseDir, sel)
+	if matchType == MatchSubstring || matchType == MatchFuzzy {
+		return nil, ErrNoMatches
+	}
+	return matches, err
+}
+
 // AmbiguousError lists the roots a target matched.
 func AmbiguousError(matches []Root, target string) error {
 	var b strings.Builder
