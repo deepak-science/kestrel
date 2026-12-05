@@ -80,11 +80,11 @@ deploys:
 		"web":      "its record is ConfigMap kest-record-web in namespace web, on target dev",
 		"one-file": "its record is ConfigMap kest-record-one-file in namespace single, on target dev",
 		// Two namespaces: the project's record_namespace, as it was then.
-		"spread":   "its record is ConfigMap kest-record-spread in namespace kest-system, on target dev",
-		"pinned":   "its record is ConfigMap kest-record-pinned in namespace ops, on target dev",
-		"bare":     "its record is ConfigMap kest-record-bare in namespace tools, on target dev",
+		"spread": "its record is ConfigMap kest-record-spread in namespace kest-system, on target dev",
+		"pinned": "its record is ConfigMap kest-record-pinned in namespace ops, on target dev",
+		"bare":   "its record is ConfigMap kest-record-bare in namespace tools, on target dev",
 		// Off says nothing is written, not that nothing is there.
-		"silent":   "records were off for it (records: false); one from before that may remain as ConfigMap kest-record-silent in namespace web, on target quiet",		"grafana":  "its record is helm release graf in namespace monitoring, on target dev",
+		"silent": "records were off for it (records: false); one from before that may remain as ConfigMap kest-record-silent in namespace web, on target quiet", "grafana": "its record is helm release graf in namespace monitoring, on target dev",
 		"Odd_Name": "its record is ConfigMap " + recordName("Odd_Name") + " in namespace web, on target dev",
 	} {
 		if got := sel.RemovedRecords[name]; got != want {
