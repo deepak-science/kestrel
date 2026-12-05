@@ -205,6 +205,14 @@ type Recorder struct {
 	inventory bool
 	// priorObjects is the inventory as the last good deploy left it, carried through every write that isn't a new one.
 	priorObjects string
+	// retired are records left where the placement used to be that still hold an inventory.
+	retired []retiredRecord
+}
+
+type retiredRecord struct {
+	namespace       string
+	rec             Record
+	resourceVersion string
 }
 
 // Inventory reports whether this deploy's applied objects are wanted for its record.
@@ -491,12 +499,23 @@ func (r *Recorder) startManifest(cfg *config.Config, name string, d config.Deplo
 		prior, mine := r.mine(cm)
 		if ns != home {
 			// A record left behind when the placement moved, or when records were turned off.
-			if mine && prior.Result != ResultOff {
+			if !mine {
+				continue
+			}
+			// The retired record keeps its list until the new placement holds one: until then it is the only copy.
+			left, rv := "", cm.Metadata.ResourceVersion
+			if r.inventory && home != "" {
+				left = cm.Data[inventoryKey]
+			}
+			if prior.Result != ResultOff || left != cm.Data[inventoryKey] {
 				prior.Result = ResultOff
-				if _, err := r.write(ns, prior, cm.Metadata.ResourceVersion, ""); err != nil {
+				if rv, err = r.write(ns, prior, rv, left); err != nil {
 					return fmt.Errorf("%s: its old record in namespace %s can't be retired, so the deploy stops before changing anything\n%w", name, ns, err)
 				}
-				moved = cmp.Or(moved, cm.Data[inventoryKey])
+			}
+			if left != "" {
+				moved = cmp.Or(moved, left)
+				r.retired = append(r.retired, retiredRecord{namespace: ns, rec: prior, resourceVersion: rv})
 			}
 			continue
 		}
@@ -671,7 +690,18 @@ func (r *Recorder) Finish(ok bool, applied []ObjectRef) {
 			}
 		}
 	}
-	if _, err := r.write(r.namespace, rec, r.resourceVersion, r.finalObjects(ok, applied)); err != nil {
+	objects := r.finalObjects(ok, applied)
+	if _, err := r.write(r.namespace, rec, r.resourceVersion, objects); err != nil {
 		_, _ = fmt.Fprintf(r.out, "warning: %s: its record in namespace %s wasn't written, so it will read as unknown and be selected by --changed=applied every time (permissions: %s)\n%v\n", rec.Deploy, r.namespace, recordDocs, err)
+		return
+	}
+	if objects == "" {
+		return
+	}
+	// The list is at the new placement now, so the copies left behind can go.
+	for _, old := range r.retired {
+		if _, err := r.write(old.namespace, old.rec, old.resourceVersion, ""); err != nil {
+			_, _ = fmt.Fprintf(r.out, "warning: %s: the inventory left with its old record in namespace %s wasn't cleared; the next deploy tries again\n%v\n", rec.Deploy, old.namespace, err)
+		}
 	}
 }

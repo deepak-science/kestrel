@@ -169,17 +169,25 @@ func TestInventory_FollowsAMovedRecord(t *testing.T) {
 	r.Finish(true, []ObjectRef{a, b})
 
 	cfg.Deploys["two"] = withRecordNamespace(cfg.Deploys["two"], "records")
+	if _, err = startManifest(cfg, f, "two", &out); err != nil {
+		t.Fatal(err)
+	}
+	// Until the new placement holds the list, the retired record's is the only copy.
+	if got, rec := refNames(f.inventory("one", "two")), f.record("one", "two"); got != "ConfigMap/a ConfigMap/b" || rec.Result != ResultOff {
+		t.Errorf("the retired record while deploying: inventory %q, result %s", got, rec.Result)
+	}
+	// A deploy that dies here leaves it for the next one to pick up.
 	r, err = startManifest(cfg, f, "two", &out)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if got := f.inventory("one", "two"); got != nil {
-		t.Errorf("the retired record kept its inventory: %+v", got)
 	}
 	// The deploy fails: what the old record listed is still what is known to be applied.
 	r.Finish(false, nil)
 	if got := refNames(f.inventory("records", "two")); got != "ConfigMap/a ConfigMap/b" {
 		t.Errorf("inventory at the new placement = %q", got)
+	}
+	if got, rec := f.inventory("one", "two"), f.record("one", "two"); got != nil || rec.Result != ResultOff {
+		t.Errorf("the retired record after the move: inventory %+v, result %s", got, rec.Result)
 	}
 }
 
