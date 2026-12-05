@@ -83,8 +83,8 @@ deploys:
 		"spread":   "its record is ConfigMap kest-record-spread in namespace kest-system, on target dev",
 		"pinned":   "its record is ConfigMap kest-record-pinned in namespace ops, on target dev",
 		"bare":     "its record is ConfigMap kest-record-bare in namespace tools, on target dev",
-		"silent":   "it kept no record (records: false)",
-		"grafana":  "its record is helm release graf in namespace monitoring, on target dev",
+		// Off says nothing is written, not that nothing is there.
+		"silent":   "records were off for it (records: false); one from before that may remain as ConfigMap kest-record-silent in namespace web, on target quiet",		"grafana":  "its record is helm release graf in namespace monitoring, on target dev",
 		"Odd_Name": "its record is ConfigMap " + recordName("Odd_Name") + " in namespace web, on target dev",
 	} {
 		if got := sel.RemovedRecords[name]; got != want {
@@ -96,6 +96,12 @@ deploys:
 	}
 	if notes := strings.Join(sel.Notes(), "\n"); !strings.Contains(notes, `deploy "web" was removed from .kestconfig since `) || !strings.Contains(notes, "still on the cluster; its record is ConfigMap kest-record-web in namespace web, on target dev") {
 		t.Errorf("notes = %s", notes)
+	}
+
+	// With no record_namespace anywhere, two namespaces leave a deploy unplaced. A record from an earlier placement may still be there.
+	adrift := &config.Config{Deploys: map[string]config.Deploy{"adrift": {Manifests: "k8s/spread", Target: "dev"}}}
+	if got, want := removedRecord(adrift, dir, "HEAD", "adrift"), "it had nowhere to keep a record (unplaced); one from an earlier placement may remain as ConfigMap kest-record-adrift"; got != want {
+		t.Errorf("unplaced: %q, want %q", got, want)
 	}
 
 	// A directory name git would quote.

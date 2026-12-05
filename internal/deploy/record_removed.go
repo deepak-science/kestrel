@@ -14,12 +14,20 @@ import (
 // Config no longer says, so it is placed from the project config and the manifests as they were at ref. Nothing is asked of the cluster.
 func removedRecord(old *config.Config, projectDir, ref, name string) string {
 	d := old.Deploys[name]
-	place, err := placeRecord(old, d, func() ([]manifestObject, error) { return objectsAt(projectDir, ref, d) })
+	objects := func() ([]manifestObject, error) { return objectsAt(projectDir, ref, d) }
+	place, err := placeRecord(old, d, objects)
 	switch {
 	case err != nil:
 		return fmt.Sprintf("where its record was can't be told (%s)", firstLine(err.Error()))
 	case place.Off:
-		return "it kept no record (records: false)"
+		// A record from before records were turned off is kept, marked off, where it would be with them on.
+		on := true
+		recorded := d
+		recorded.Records = &on
+		if would, err := placeRecord(old, recorded, objects); err == nil && would.Namespace != "" {
+			return fmt.Sprintf("records were off for it (records: false); one from before that may remain as ConfigMap %s in namespace %s, on target %s", recordName(name), would.Namespace, d.Target)
+		}
+		return "records were off for it (records: false); one from before that may remain"
 	case place.Helm:
 		release := d.ReleaseName
 		if release == "" {
@@ -32,7 +40,7 @@ func removedRecord(old *config.Config, projectDir, ref, name string) string {
 		}
 		return fmt.Sprintf("its record is helm release %s in %s, on target %s", release, namespace, d.Target)
 	case place.Unplaced():
-		return "it had no record (unplaced)"
+		return fmt.Sprintf("it had nowhere to keep a record (unplaced); one from an earlier placement may remain as ConfigMap %s", recordName(name))
 	}
 	return fmt.Sprintf("its record is ConfigMap %s in namespace %s, on target %s", recordName(name), place.Namespace, d.Target)
 }
