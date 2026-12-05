@@ -33,10 +33,8 @@ func NewFingerprinter(cfg *config.Config) (*Fingerprinter, error) {
 		}
 		return &Fingerprinter{cfg: cfg, project: project}, nil
 	case cfg.Sources.Global != "":
-		// Global config alone: its script paths are this machine's, and count by content like any inherited script.
-		project := *cfg
-		project.Helm.DeployScripts = nil
-		return &Fingerprinter{cfg: cfg, project: &project}, nil
+		// Global config alone: every script path is this machine's.
+		return &Fingerprinter{cfg: cfg, project: &config.Config{}}, nil
 	}
 	return &Fingerprinter{cfg: cfg, project: cfg}, nil
 }
@@ -60,17 +58,14 @@ func (f *Fingerprinter) Of(name string) (string, error) {
 		return Unpinned, nil
 	}
 
-	entry, ok := f.project.Deploys[name]
-	if !ok {
-		entry = d
+	// A deploy the project file doesn't define came from global config, and so did any script paths it names.
+	entry, scripts := d, []string(nil)
+	if e, ok := f.project.Deploys[name]; ok {
+		entry, scripts = e, f.project.EffectiveDeployScriptsForDeploy(e)
 	}
 	target := f.project.Targets[entry.Target]
 	target.Snapshot = config.TargetSnapshotConfig{}
-	conf, err := yaml.Marshal(fingerprintEntry{
-		Deploy:  applied(entry),
-		Scripts: f.project.EffectiveDeployScriptsForDeploy(entry),
-		Target:  target,
-	})
+	conf, err := yaml.Marshal(fingerprintEntry{Deploy: applied(entry), Scripts: scripts, Target: target})
 	if err != nil {
 		return "", err
 	}

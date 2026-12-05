@@ -209,19 +209,27 @@ func TestNewFingerprinter_GlobalOnly(t *testing.T) {
 	of := func(script string) string {
 		t.Helper()
 		writeTree(t, dir, map[string]string{script: "#!/bin/sh\n"})
-		cfg.Helm.DeployScripts = []string{filepath.Join(dir, script)}
+		own := []string{filepath.Join(dir, script)}
+		cfg.Helm.DeployScripts = own
+		local := cfg.Deploys["local"]
+		local.DeployScripts = &own
+		cfg.Deploys["local"] = local
 		f, err := NewFingerprinter(cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
-		fp, err := f.Of("web")
-		if err != nil {
-			t.Fatal(err)
+		var fps []string
+		for _, name := range []string{"web", "local"} {
+			fp, err := f.Of(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fps = append(fps, fp)
 		}
-		return fp
+		return strings.Join(fps, " ")
 	}
 	if of("global/a/hook.sh") != of("global/b/hook.sh") {
-		t.Error("with global config alone, a script's path changed the fingerprint")
+		t.Error("with global config alone, a script's path changed a fingerprint")
 	}
 }
 
