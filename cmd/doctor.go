@@ -428,6 +428,14 @@ func checkDoctorProject() checkSection {
 		})
 	}
 
+	if dirs := undeclaredDeployDirs(cfg, cfg.ProjectDir()); len(dirs) > 0 {
+		checks = append(checks, checkResult{
+			status: statusWarn,
+			label:  fmt.Sprintf("%d manifest/chart dir(s) with no deploys: entry", len(dirs)),
+			detail: strings.Join(dirs, ", ") + " — add one with 'kest config init', or list the dir under coverage.ignore_dirs",
+		})
+	}
+
 	// Terraform roots.
 	baseDir, err := resolveBaseDir()
 	if err != nil {
@@ -447,6 +455,14 @@ func checkDoctorProject() checkSection {
 			detail: "discovery failed: " + err.Error(),
 		})
 		return checkSection{name: "Project", checks: checks}
+	}
+
+	if keys := unmatchedRootKeys(cfg, roots); len(keys) > 0 {
+		checks = append(checks, checkResult{
+			status: statusWarn,
+			label:  fmt.Sprintf("%d roots: key(s) match no terraform root", len(keys)),
+			detail: strings.Join(keys, ", ") + " — the binding applies to nothing; compare with 'kest swoop list'",
+		})
 	}
 
 	if len(roots) == 0 {

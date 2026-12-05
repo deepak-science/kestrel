@@ -41,6 +41,9 @@ type Config struct {
 	// Drift configures the `drift` sweep (project config).
 	Drift DriftConfig `yaml:"drift,omitempty"`
 
+	// Coverage tunes the "nothing deploys this" checks in `kest doctor` (project config).
+	Coverage CoverageConfig `yaml:"coverage,omitempty"`
+
 	Guards GuardsConfig `yaml:"guards,omitempty"`
 
 	// Raw layers preserved for source-aware commands (not serialised).
@@ -297,6 +300,12 @@ type SnapshotConfig struct {
 	OnDeploy bool `yaml:"on_deploy,omitempty"`
 }
 
+// CoverageConfig holds what the coverage checks leave alone.
+type CoverageConfig struct {
+	// IgnoreDirs are manifest or chart directories, or directories above them, that are meant to have no deploys: entry (templates, scratch).
+	IgnoreDirs []string `yaml:"ignore_dirs,omitempty"`
+}
+
 // DriftConfig lists the checks a drift sweep skips.
 type DriftConfig struct {
 	ExcludeRoots   []RootExclusion   `yaml:"exclude_roots,omitempty"`
@@ -518,6 +527,7 @@ func compose(user, project *Config) *Config {
 
 	// Drift exclusions describe the project's roots and deploys, so they come from project config only.
 	out.Drift = project.Drift
+	out.Coverage = project.Coverage
 	out.Snapshot = project.Snapshot
 
 	// AWS, Kubernetes and Guards come from user config (already in out via *user).

@@ -144,9 +144,9 @@ func parseVersion(s string) (parsedVersion, bool) {
 	return v, true
 }
 
-// compareVersions orders by semver precedence: positive when a is newer than b.
+// CompareVersions orders by semver precedence: positive when a is newer than b.
 // A value that isn't a version (a constraint, a channel name) sorts below every version, and such values sort by text, so the order is total.
-func compareVersions(a, b string) int {
+func CompareVersions(a, b string) int {
 	va, okA := parseVersion(a)
 	vb, okB := parseVersion(b)
 	switch {
@@ -282,7 +282,7 @@ func Versions(roots []Root, command string) (VersionReport, error) {
 			entry.Versions = append(entry.Versions, VersionUse{Version: version, Roots: on})
 		}
 		sort.Slice(entry.Versions, func(i, j int) bool {
-			return compareVersions(entry.Versions[i].Version, entry.Versions[j].Version) > 0
+			return CompareVersions(entry.Versions[i].Version, entry.Versions[j].Version) > 0
 		})
 		report.Entries = append(report.Entries, entry)
 	}
@@ -312,7 +312,8 @@ func PrintVersionsJSON(w io.Writer, report VersionReport) error {
 // maxNamedRoots caps the roots a table row names; the JSON report has them all.
 const maxNamedRoots = 5
 
-func nameRoots(roots []string) string {
+// NameList joins names for a table cell, eliding past maxNamedRoots.
+func NameList(roots []string) string {
 	if len(roots) <= maxNamedRoots {
 		return strings.Join(roots, ", ")
 	}
@@ -334,16 +335,16 @@ func PrintVersions(w io.Writer, report VersionReport) {
 		for i, v := range e.Versions {
 			where := ""
 			if e.Skew && i != common {
-				where = nameRoots(v.Roots)
+				where = NameList(v.Roots)
 			}
 			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\n", e.Kind, e.Name, v.Version, len(v.Roots), where)
 		}
 	}
 	if n := len(report.Unpinned); n > 0 {
-		_, _ = fmt.Fprintf(tw, "tool\t-\tno pin\t%d\t%s\n", n, nameRoots(report.Unpinned))
+		_, _ = fmt.Fprintf(tw, "tool\t-\tno pin\t%d\t%s\n", n, NameList(report.Unpinned))
 	}
 	if n := len(report.Unlocked); n > 0 {
-		_, _ = fmt.Fprintf(tw, "provider\t-\tno lock\t%d\t%s\n", n, nameRoots(report.Unlocked))
+		_, _ = fmt.Fprintf(tw, "provider\t-\tno lock\t%d\t%s\n", n, NameList(report.Unlocked))
 	}
 	_ = tw.Flush()
 }
