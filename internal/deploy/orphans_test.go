@@ -219,11 +219,12 @@ func TestOrphans_HelmReleaseEdges(t *testing.T) {
 	cfg.Deploys["bare"] = config.Deploy{Target: "dev", Chart: "bare"}
 	c.releases["monitoring"] = []map[string]string{
 		release("graf", "deployed", "grafana"),
-		release("tempo", "deployed", "tempo"),
 		// The deploy's release_name used to be this.
 		release("graf-old", "deployed", "grafana"),
 		// A failed upgrade can leave workloads running.
 		release("loki", "failed", "loki"),
+		// Made when tempo's deploy had another name in config: still tempo's release, and no orphan.
+		release("tempo", "deployed", "traces"),
 		release("removed", "uninstalled", "removed"),
 		// An uninstall that never finished can still have workloads running.
 		release("zz-halfgone", "uninstalling", "zz-halfgone"),

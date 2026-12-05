@@ -443,6 +443,108 @@ func TestPrune_UnreadableListAmongSeveralStopsEverything(t *testing.T) {
 	}
 }
 
+// A List inside a List still claims its objects.
+func TestParseManifestObjects_NestedLists(t *testing.T) {
+	const nested = "kind: List\nitems:\n- kind: List\n  items:\n  - kind: ConfigMapList\n    items:\n    - metadata: {name: deep, namespace: web}\n- kind: Service\n  metadata: {name: web}\n"
+	objects, err := parseManifestObjects("nested.yaml", []byte(nested))
+	if err != nil || len(objects) != 2 || objects[0].kind != "ConfigMap" || objects[0].name != "deep" || !objects[0].inList || objects[1].kind != "Service" {
+		t.Errorf("objects = %+v, err = %v", objects, err)
+	}
+}
+
+// A run that another deploy overtook writes nothing over that deploy's record, even when it started with none at the new placement.
+func TestClose_OvertakenRunLeavesTheNewerRecord(t *testing.T) {
+	cfg, f := recordFixture(t)
+	f.live = map[string]string{}
+	d := cfg.Deploys["two"]
+	d.Prune, d.RecordNamespace = true, "records"
+	cfg.Deploys["two"] = d
+	old, kept := ref("v1", "ConfigMap", "one", "old"), ref("v1", "ConfigMap", "one", "a")
+	stored, _ := encodeInventory([]ObjectRef{old, kept})
+	f.put("one", Record{Project: cfg.Project, Deploy: "two", Result: ResultOK})
+	f.maps["one/kest-record-two"].Data[inventoryKey] = stored
+	f.live["ConfigMap/one/old"] = liveJSON(old.UID)
+
+	slow, _ := startManifest(cfg, f, "two", &bytes.Buffer{})
+	fast, _ := startManifest(cfg, f, "two", &bytes.Buffer{})
+	fast.rec.Fingerprint = "v1-newer"
+	if err := fast.Finish(true, []ObjectRef{old, kept}); err != nil {
+		t.Fatal(err)
+	}
+	if err := slow.Close(cfg, d, &ExecResult{Applied: []ObjectRef{kept}}, nil, 0); err == nil || !strings.Contains(err.Error(), "a record appeared in namespace records") {
+		t.Errorf("err = %v", err)
+	}
+	if rec := f.record("records", "two"); rec.Result != ResultOK || rec.Fingerprint != "v1-newer" || refNames(f.inventory("records", "two")) != "ConfigMap/a ConfigMap/old" || len(f.deleted) != 0 {
+		t.Errorf("the newer record: %+v, inventory %q, deleted %v", rec, refNames(f.inventory("records", "two")), f.deleted)
+	}
+}
+
+// A chart's objects are in no manifest files, so the namespace a helm deploy releases into stands for them.
+func TestPrune_NamespaceAHelmDeployUsesIsLeft(t *testing.T) {
+	dep, used, maybe := ref("apps/v1", "Deployment", "web", "web"), ref("v1", "Namespace", "", "monitoring"), ref("v1", "Namespace", "", "other")
+	cfg, f := pruneFixture(t, dep, used, maybe)
+	d := cfg.Deploys["web"]
+	d.PruneProtected = []string{"Namespace"}
+	cfg.Deploys["web"] = d
+	cfg.Deploys["grafana"] = config.Deploy{Target: "dev", Chart: "grafana", Namespace: "monitoring"}
+	var out bytes.Buffer
+	r, _ := startManifest(cfg, f, "web", &out)
+	if _, err := r.Prune(cfg, d, []ObjectRef{dep}, 0); err != nil || strings.Join(f.deleted, " ") != "Namespace//other" || !strings.Contains(out.String(), `helm deploy "grafana" releases into it`) {
+		t.Errorf("err = %v, deleted = %v\n%s", err, f.deleted, out.String())
+	}
+
+	// One that sets no namespace could be using any.
+	cfg, f = pruneFixture(t, dep, maybe)
+	cfg.Deploys["web"] = d
+	cfg.Deploys["loose"] = config.Deploy{Target: "dev", Chart: "loose"}
+	out.Reset()
+	r, _ = startManifest(cfg, f, "web", &out)
+	if _, err := r.Prune(cfg, d, []ObjectRef{dep}, 0); err != nil || len(f.deleted) != 0 || !strings.Contains(out.String(), `helm deploy "loose" sets no namespace, and could release into it`) {
+		t.Errorf("no namespace: err = %v, deleted = %v\n%s", err, f.deleted, out.String())
+	}
+}
+
+// An object replaced between the plan and its delete has owners nobody read, so every delete after it is called off.
+func TestPrune_AReplacedObjectStopsTheDeletesAfterIt(t *testing.T) {
+	dep, first, second := ref("apps/v1", "Deployment", "web", "web"), ref("v1", "ConfigMap", "web", "a"), ref("v1", "ConfigMap", "web", "z")
+	cfg, f := pruneFixture(t, dep, first, second)
+	var out bytes.Buffer
+	r, _ := startManifest(cfg, f, "web", &out)
+	f.beforeDelete = func() {
+		f.beforeDelete = nil
+		f.live["ConfigMap/web/a"] = liveJSON("someone-elses")
+	}
+	keep, err := r.Prune(cfg, cfg.Deploys["web"], []ObjectRef{dep}, 0)
+	if err == nil || len(f.deleted) != 0 || refNames(keep) != "Deployment/web ConfigMap/a ConfigMap/z" {
+		t.Errorf("err = %v, deleted = %v, keep = %q", err, f.deleted, refNames(keep))
+	}
+	if !strings.Contains(out.String(), "configmap/z in web not pruned: not deleted, since configmap/a in web was replaced while this ran") {
+		t.Errorf("output:\n%s", out.String())
+	}
+}
+
+// A preview of a deploy that dropped nothing reads no objects, and one with no inventory reads no other deploy's files.
+func TestPrunePlan_AsksNoMoreThanItNeeds(t *testing.T) {
+	dep := ref("apps/v1", "Deployment", "web", "web")
+	cfg, f := pruneFixture(t, dep)
+	r := &Recorder{kubectl: f.kubectl, rec: Record{Deploy: "web", Project: cfg.Project}}
+	calls := len(f.calls)
+	if items, err := prunePlan(cfg, "web", cfg.Deploys["web"], r); err != nil || len(items) != 0 {
+		t.Fatalf("items = %v, err = %v", items, err)
+	}
+	for _, call := range f.calls[calls:] {
+		if !strings.HasPrefix(call, "get configmap kest-record-web") {
+			t.Errorf("a preview with nothing dropped ran: kubectl %s", call)
+		}
+	}
+	// Nothing listed yet, and another deploy on the target whose files can't be read.
+	f.maps["web/kest-record-web"].Data = map[string]string{recordKey: f.maps["web/kest-record-web"].Data[recordKey]}
+	cfg.Deploys["broken"] = config.Deploy{Target: "dev", Manifests: "k8s/missing"}
+	if items, err := prunePlan(cfg, "web", cfg.Deploys["web"], r); err != nil || len(items) != 0 {
+		t.Errorf("no inventory: items = %v, err = %v", items, err)
+	}
+}
+
 // A deploy's record lives in a namespace another deploy is pruning.
 func TestPrune_NamespaceHoldingAnotherDeploysRecordIsLeft(t *testing.T) {
 	dep, ns := ref("apps/v1", "Deployment", "web", "web"), ref("v1", "Namespace", "", "records")
