@@ -250,7 +250,7 @@ func entryChanged(now, old *config.Config, name string) bool {
 func applied(d config.Deploy) config.Deploy {
 	d.DeployScripts = nil
 	d.SnapshotClass, d.SnapshotSkip, d.SnapshotKeep, d.SnapshotOnDeploy = "", nil, nil, nil
-	d.Records, d.RecordNamespace = nil, ""
+	d.Records, d.RecordNamespace, d.Inventory = nil, "", nil
 	return d
 }
 

@@ -493,8 +493,8 @@ func (r *Recorder) startManifest(cfg *config.Config, name string, d config.Deplo
 		_, _ = fmt.Fprintf(r.out, "warning: %s has inventory: true and nowhere to keep it: its record is unplaced (set record_namespace:)\n", name)
 	}
 
-	// moved is the inventory of a record left where the placement used to be.
-	var moved string
+	// The inventories found: live ones from records still in use when read, stale ones from records already retired.
+	var live, stale []string
 	for _, ns := range slices.Compact(namespaces) {
 		cm, err := r.get(ns)
 		if err != nil {
@@ -514,18 +514,23 @@ func (r *Recorder) startManifest(cfg *config.Config, name string, d config.Deplo
 				continue
 			}
 			// The retired record keeps its list until the new placement holds one: until then it is the only copy.
-			left, rv := "", cm.Metadata.ResourceVersion
-			if r.inventory && home != "" {
+			// With nowhere to move it to, it stays there.
+			left, rv, inUse := "", cm.Metadata.ResourceVersion, prior.Result != ResultOff
+			if r.inventory {
 				left = cm.Data[inventoryKey]
 			}
-			if prior.Result != ResultOff || left != cm.Data[inventoryKey] {
+			if inUse || left != cm.Data[inventoryKey] {
 				prior.Result = ResultOff
 				if rv, err = r.write(ns, prior, rv, left); err != nil {
 					return fmt.Errorf("%s: its old record in namespace %s can't be retired, so the deploy stops before changing anything\n%w", name, ns, err)
 				}
 			}
 			if left != "" {
-				moved = cmp.Or(moved, left)
+				if inUse {
+					live = append(live, left)
+				} else {
+					stale = append(stale, left)
+				}
 				r.retired = append(r.retired, retiredRecord{namespace: ns, rec: prior, resourceVersion: rv})
 			}
 			continue
@@ -545,6 +550,12 @@ func (r *Recorder) startManifest(cfg *config.Config, name string, d config.Deplo
 		}
 		if r.inventory {
 			r.priorObjects = cm.Data[inventoryKey]
+			// A record retired once and now home again holds a list from before the move away.
+			if prior.Result != ResultOff {
+				live = append([]string{r.priorObjects}, live...)
+			} else {
+				stale = append(stale, r.priorObjects)
+			}
 		}
 		attempt := r.rec
 		attempt.Result, attempt.LastOK = ResultAttempting, r.lastOK
@@ -556,8 +567,9 @@ func (r *Recorder) startManifest(cfg *config.Config, name string, d config.Deplo
 	}
 	r.namespace = home
 	// The list follows the record to its new place.
+	// A move that was never finished can leave more than one: together they are everything that may still be on the cluster.
 	if r.inventory && home != "" {
-		r.priorObjects = cmp.Or(r.priorObjects, moved)
+		r.priorObjects = mergeInventories(append(live, stale...))
 	}
 	return nil
 }
@@ -650,7 +662,14 @@ func (r *Recorder) write(namespace string, rec Record, resourceVersion, objects 
 // finalObjects is the inventory the finished deploy's record keeps.
 // Only a whole, successful apply of everything in the manifests replaces it: after anything less, the earlier list still names objects that may be on the cluster.
 func (r *Recorder) finalObjects(ok bool, applied []ObjectRef) string {
-	if !r.inventory || !ok {
+	if !r.inventory {
+		return r.priorObjects
+	}
+	if !ok {
+		// The apply went through and something after it didn't: what it applied is on the cluster and joins the list, which never shrinks here.
+		if now, err := encodeInventory(applied); err == nil && len(applied) > 0 && !r.rec.Flags.ExtraArgs {
+			return mergeInventories([]string{now, r.priorObjects})
+		}
 		return r.priorObjects
 	}
 	if r.rec.Flags.ExtraArgs {

@@ -186,6 +186,33 @@ type fakeCluster struct {
 	// live holds other objects as JSON, by "Kind[.group]/namespace/name". deleted lists the ones a delete removed.
 	live    map[string]string
 	deleted []string
+	// beforeDelete runs as a delete arrives, for what happens between a plan's read and its delete.
+	beforeDelete func()
+}
+
+// fakeAPIResources is `kubectl api-resources --no-headers`: some rows have short names and some don't.
+const fakeAPIResources = `configmaps                          cm           v1                                true         ConfigMap
+namespaces                          ns           v1                                false        Namespace
+persistentvolumeclaims              pvc          v1                                true         PersistentVolumeClaim
+secrets                                          v1                                true         Secret
+services                            svc          v1                                true         Service
+deployments                         deploy       apps/v1                           true         Deployment
+`
+
+// liveKeyOfPath turns an API path into the key the fake holds the object under.
+func liveKeyOfPath(path string) string {
+	kinds := map[string]string{"configmaps": "ConfigMap", "namespaces": "Namespace", "persistentvolumeclaims": "PersistentVolumeClaim", "secrets": "Secret", "services": "Service", "deployments": "Deployment.apps"}
+	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	// /api/v1/… or /apis/<group>/<version>/…
+	if parts[0] == "apis" {
+		parts = parts[1:]
+	}
+	parts = parts[2:]
+	namespace := ""
+	if len(parts) == 4 {
+		namespace, parts = parts[1], parts[2:]
+	}
+	return kinds[parts[0]] + "/" + namespace + "/" + parts[1]
 }
 
 // liveKey reads the object a pruning get or delete names.
@@ -216,9 +243,31 @@ func (f *fakeCluster) kubectl(args []string, stdin []byte) (string, string, erro
 		return "", `error: the server doesn't have a resource type "Widget" in group "example.com"`, errors.New("exit status 1")
 	case args[0] == "get":
 		return f.live[liveKey(args)], "", nil
+	case args[0] == "api-resources":
+		return fakeAPIResources, "", nil
 	case args[0] == "delete":
-		f.deleted = append(f.deleted, liveKey(args))
-		delete(f.live, liveKey(args))
+		if f.beforeDelete != nil {
+			f.beforeDelete()
+		}
+		key := liveKeyOfPath(args[2])
+		var opts struct {
+			Preconditions struct{ UID string }
+		}
+		var live liveObject
+		if err := json.Unmarshal(stdin, &opts); err != nil {
+			f.t.Fatal(err)
+		}
+		if f.live[key] == "" {
+			return "", `Error from server (NotFound): the server could not find the requested resource`, errors.New("exit status 1")
+		}
+		if err := json.Unmarshal([]byte(f.live[key]), &live); err != nil {
+			f.t.Fatal(err)
+		}
+		if live.Metadata.UID != opts.Preconditions.UID {
+			return "", `Error from server (Conflict): Operation cannot be fulfilled: the UID in the precondition does not match the UID in record`, errors.New("exit status 1")
+		}
+		f.deleted = append(f.deleted, key)
+		delete(f.live, key)
 		return "", "", nil
 	case args[0] == "apply":
 		var in struct {
