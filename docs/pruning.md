@@ -59,7 +59,7 @@ The prune set is the previous inventory minus the objects the deploy renders now
 3. Each candidate is read from the cluster, then deleted unless a guardrail below holds it back.
 4. The inventory is rewritten to the applied set.
 
-The first deploy with an inventory only records; objects orphaned before that still need a manual delete.
+The first deploy that writes an inventory only records; objects orphaned before that still need a manual delete. A deploy that already has one, from `inventory: true`, prunes by it on its first run with `prune: true`.
 
 ### Guardrails
 
