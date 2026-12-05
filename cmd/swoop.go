@@ -209,7 +209,7 @@ func compareRecent(a, b swoop.Root, state *swoop.State) bool {
 
 func printRootTable(roots []swoop.Root, state *swoop.State) {
 	w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "ROOT\tDIR\tAWS\tTF VERSION\tINIT\tDIRTY\tLAST ACTIVITY\tMODIFIED")
+	_, _ = fmt.Fprintln(w, "ROOT\tDIR\tAWS\tTF VERSION\tINIT\tDIRTY\tLAST ACTIVITY\tSINCE APPLY\tMODIFIED")
 
 	for _, r := range roots {
 		init := "-"
@@ -240,7 +240,15 @@ func printRootTable(roots []swoop.Root, state *swoop.State) {
 			modified = relativeTime(r.TFModified)
 		}
 
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Path, r.Dir, aws, ver, init, dirty, activity, modified)
+		// From this machine's own applies only; "-" when it has none to go by.
+		since := "-"
+		if state != nil {
+			if s := state.Entries[r.Path].SinceApply(r); s != swoop.SinceApplyUnknown {
+				since = s
+			}
+		}
+
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Path, r.Dir, aws, ver, init, dirty, activity, since, modified)
 	}
 	_ = w.Flush()
 

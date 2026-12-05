@@ -411,6 +411,8 @@ kest swoop edit dev/vpc         # open $EDITOR in root directory
 eval "$(kest swoop cd dev/vpc)" # cd into root directory
 ```
 
+`swoop list` has a `SINCE APPLY` column: whether a root's config (the same files a saved plan is checked against) has changed since this machine last applied it. It reads `no`, `changed`, `apply failed`, or `-` when there is no apply from this checkout to go by; applies made from CI or elsewhere aren't seen.
+
 `apply --plan` applies the reviewed plan instead of re-planning. Terraform rejects it if state has moved since, and kest also refuses if HEAD, the root's `.tf`/`.tfvars`/lock files, or the AWS profile changed. The planfile is removed once applied. Planfiles hold sensitive values in plaintext, so keep `.terraform/` gitignored. `--summary` masks sensitive values:
 
 ```

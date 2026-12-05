@@ -96,11 +96,23 @@ func (s *State) RecordPlan(rootPath string, result string) {
 	e.PlanResult = result
 }
 
+// ApplyRecord is what an apply ran with, taken before terraform runs.
+type ApplyRecord struct {
+	Commit      string
+	Fingerprint string
+}
+
 // RecordApply records a terraform apply for the given root path.
-func (s *State) RecordApply(rootPath string) {
+// A failed one is only noted: the record of the last good apply stays.
+func (s *State) RecordApply(rootPath string, rec ApplyRecord, ok bool) {
 	e := s.entry(rootPath)
 	now := time.Now().UTC()
-	e.LastApply = &now
+	if !ok {
+		e.LastApplyFailed = &now
+		return
+	}
+	e.LastApply, e.LastApplyFailed = &now, nil
+	e.ApplyCommit, e.ApplyFingerprint = rec.Commit, rec.Fingerprint
 }
 
 func (s *State) entry(rootPath string) *StateEntry {

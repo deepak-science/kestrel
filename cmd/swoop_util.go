@@ -17,7 +17,7 @@ func lastActivity(state *swoop.State, rootPath string) time.Time {
 		return time.Time{}
 	}
 	var latest time.Time
-	for _, t := range []*time.Time{e.LastInit, e.LastPlan, e.LastApply} {
+	for _, t := range []*time.Time{e.LastInit, e.LastPlan, e.LastApply, e.LastApplyFailed} {
 		if t != nil && t.After(latest) {
 			latest = *t
 		}
@@ -41,6 +41,10 @@ func lastActivityStr(state *swoop.State, rootPath string) string {
 	if e.LastApply != nil && e.LastApply.After(latest) {
 		latest = *e.LastApply
 		action = "apply"
+	}
+	if e.LastApplyFailed != nil && e.LastApplyFailed.After(latest) {
+		latest = *e.LastApplyFailed
+		action = "apply (failed)"
 	}
 	if e.LastPlan != nil && e.LastPlan.After(latest) {
 		latest = *e.LastPlan

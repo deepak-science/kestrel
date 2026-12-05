@@ -1,6 +1,6 @@
 # Deploy records — design
 
-Status: **partly implemented.** Records are written and read back: `deploy list --records` and `deploy --changed=applied` exist (steps 1 to 4 under "Order of work"). Root records and deleted deploys don't. The claims under "Spike results" were run against a disposable local cluster (Kubernetes 1.35, kubectl 1.37, helm 3.17.3 and 4.3.1). Open decisions are listed at the end.
+Status: **partly implemented.** Records are written and read back: `deploy list --records` and `deploy --changed=applied` exist (steps 1 to 4 under "Order of work"), and roots keep a local record of their last apply (step 5). Deleted deploys aren't reported yet. The claims under "Spike results" were run against a disposable local cluster (Kubernetes 1.35, kubectl 1.37, helm 3.17.3 and 4.3.1). Open decisions are listed at the end.
 
 ## Problem
 
@@ -262,6 +262,11 @@ Not verified: the oldest helm 3 with `--labels`, and the EKS access-entry path e
 ## Roots
 
 Out of scope here beyond the cheap half: the local state file gains the commit, the saved-plan fingerprint and the result at apply, which gives "config changed since last apply" on one machine. A record shared between a laptop and CI has no backend-neutral home and stays an open item in the roadmap.
+
+- `kest swoop list` shows it as `SINCE APPLY`: `no`, `changed`, `apply failed`, or `-` when this machine has no apply of the root to go by. The TUI's detail pane has the same, with the commit.
+- The fingerprint is the one a saved plan is checked against: the root's `.tf`, `.tfvars` and lock files, and those of every local module it calls.
+- An apply that fails, or is declined at terraform's prompt, is only noted. The commit and fingerprint of the last good apply stay, and the root reads `apply failed` until an apply succeeds.
+- Nothing selects on it. An apply from CI or another checkout isn't seen, so a `--changed=applied` for roots built on this would skip roots it knows nothing about.
 
 ## Order of work
 

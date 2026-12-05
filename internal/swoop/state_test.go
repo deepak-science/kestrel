@@ -33,7 +33,7 @@ func TestState_RoundTrip(t *testing.T) {
 	// Record some actions.
 	state.RecordInit("dev/networking/vpc")
 	state.RecordPlan("dev/networking/vpc", "0 to add, 1 to change, 0 to destroy")
-	state.RecordApply("dev/data-stores/fhr-db")
+	state.RecordApply("dev/data-stores/fhr-db", ApplyRecord{Commit: "c0ffee", Fingerprint: "abc"}, true)
 
 	if err := state.Save(); err != nil {
 		t.Fatal(err)
@@ -66,6 +66,51 @@ func TestState_RoundTrip(t *testing.T) {
 	if fhr.LastApply == nil {
 		t.Error("expected LastApply to be set")
 	}
+}
+
+func TestSinceApply(t *testing.T) {
+	dir := t.TempDir()
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "main.tf"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("# one\n")
+	root := Root{Path: "dev/vpc", AbsPath: dir}
+	fp, err := rootFingerprint(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &State{Entries: map[string]*StateEntry{}}
+	check := func(when, want string) {
+		t.Helper()
+		if got := s.Entries[root.Path].SinceApply(root); got != want {
+			t.Errorf("%s: SinceApply = %q, want %q", when, got, want)
+		}
+	}
+
+	check("never applied here", SinceApplyUnknown)
+	// A first apply that fails leaves nothing to compare with.
+	s.RecordApply(root.Path, ApplyRecord{Commit: "c0ffee", Fingerprint: fp}, false)
+	check("first apply failed", SinceApplyFailed)
+
+	s.RecordApply(root.Path, ApplyRecord{Commit: "c0ffee", Fingerprint: fp}, true)
+	check("applied", SinceApplySame)
+	write("# two\n")
+	check("edited", SinceApplyChanged)
+
+	// A failed apply keeps the last good one's record.
+	s.RecordApply(root.Path, ApplyRecord{Commit: "decaf", Fingerprint: "other"}, false)
+	check("later apply failed", SinceApplyFailed)
+	if e := s.Entries[root.Path]; e.ApplyCommit != "c0ffee" || e.ApplyFingerprint != fp {
+		t.Errorf("a failed apply overwrote the last good one: %+v", e)
+	}
+
+	// An entry from before fingerprints were kept has a time and nothing to compare.
+	now := time.Now()
+	s.Entries[root.Path] = &StateEntry{LastApply: &now}
+	check("no fingerprint", SinceApplyUnknown)
 }
 
 func TestState_RecordTimestamps(t *testing.T) {

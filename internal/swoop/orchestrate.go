@@ -156,6 +156,13 @@ func Execute(cfg *config.Config, root Root, baseDir, action string, res Resoluti
 		args = append(args, PlanPath(root))
 	}
 
+	var applying ApplyRecord
+	if action == "apply" {
+		// Before terraform runs: this is the config it is given.
+		applying.Commit = GitHead(root.AbsPath)
+		applying.Fingerprint, _ = rootFingerprint(root.AbsPath)
+	}
+
 	result, err := runTerraform(command, root, env, pol.Summary && savePlan, args...)
 	if action == "plan" && result.ExitCode == 2 && DetailedExitCode(pol.ExtraArgs) {
 		err = nil
@@ -168,7 +175,11 @@ func Execute(cfg *config.Config, root Root, baseDir, action string, res Resoluti
 		// Terraform won't reapply a used plan; removing it keeps `--plan` from pointing at one.
 		clearPlan(root)
 	}
-	RecordAction(baseDir, root.Path, action, result)
+	if action == "apply" {
+		recordApply(baseDir, root.Path, applying, err == nil)
+	} else {
+		RecordAction(baseDir, root.Path, action, result)
+	}
 	return result, err
 }
 
@@ -238,7 +249,7 @@ func printContext(out io.Writer, root Root, res Resolution, pol Policy) {
 	p("\n")
 }
 
-// RecordAction records a completed terraform action to local swoop state.
+// RecordAction records a completed init or plan to local swoop state.
 // Failures to load or save state are non-fatal and silently ignored — state
 // is a convenience (staleness tracking), not a source of truth, and on an
 // ephemeral CI runner it may not persist at all.
@@ -257,9 +268,17 @@ func RecordAction(baseDir, rootPath, action string, result *ExecResult) {
 			summary = result.PlanSummary
 		}
 		state.RecordPlan(rootPath, summary)
-	case "apply":
-		state.RecordApply(rootPath)
 	}
 
+	_ = state.Save()
+}
+
+// recordApply records an apply to local swoop state, as quietly as RecordAction.
+func recordApply(baseDir, rootPath string, rec ApplyRecord, ok bool) {
+	state, err := LoadState(baseDir)
+	if err != nil {
+		return
+	}
+	state.RecordApply(rootPath, rec, ok)
 	_ = state.Save()
 }

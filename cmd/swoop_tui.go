@@ -382,7 +382,19 @@ func (m swoopTUIModel) renderPreview(r swoop.Root) string {
 				writeField("last plan", relativeTime(*e.LastPlan)+result)
 			}
 			if e.LastApply != nil {
-				writeField("last apply", relativeTime(*e.LastApply))
+				at := ""
+				if e.ApplyCommit != "" {
+					at = " at " + e.ApplyCommit[:min(12, len(e.ApplyCommit))]
+				}
+				writeField("last apply", relativeTime(*e.LastApply)+at)
+			}
+			switch e.SinceApply(r) {
+			case swoop.SinceApplySame:
+				writeField("since apply", "config unchanged")
+			case swoop.SinceApplyChanged:
+				writeField("since apply", "config changed")
+			case swoop.SinceApplyFailed:
+				writeField("since apply", "an apply failed or was declined "+relativeTime(*e.LastApplyFailed))
 			}
 			if e.LastInit != nil {
 				writeField("last init", relativeTime(*e.LastInit))
