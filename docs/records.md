@@ -100,7 +100,8 @@ A hash of what the deploy applies, so "changed since last deploy" is a compariso
 
 - Inputs are the ones `--changed` already counts: the manifest file when `manifests:` names one, or the files directly in the dir with kubectl's extensions, a local chart dir recursively, values files, deploy scripts, and the deploy's and its target's entries in the project `.kestconfig` less snapshot settings.
 - One enumerator feeds both `--changed=<ref>` (is a changed path an input) and the fingerprint (hash every input), so the two can't select differently. Today `isInput` is a predicate over paths with no enumerator behind it.
-- Relative path and content only: no modes, no mtimes, no absolute paths.
+- Content, and each file's place in the deploy (its path under the manifest or chart dir, its position among the values files or scripts): no modes, no mtimes, no absolute paths. The paths config names are hashed with the entry.
+- Deploy scripts inherited from a machine's global config count by content alone, since their paths differ between a laptop and CI.
 - The hash is prefixed with a scheme version (`v1-`, with no character a label value can't hold) and doesn't include the kest version, so upgrading kest doesn't mark every deploy changed.
 - A remote chart with no `version:` has no fingerprint. Its record says `unpinned`, and it always reads as unknown.
 
@@ -272,8 +273,7 @@ Out of scope here beyond the cheap half: the local state file gains the commit, 
 
 - **A deploy no rule places.** No record, as above, visible in `deploy list` and `doctor`. The alternative is a built-in fallback namespace, which every pipeline without the Role would then fail its lookup in.
 - **Inferring the namespace from the manifests** (rule 2). It makes the usual app need nothing, at the cost of a record that moves when the manifests grow a second namespace. The alternative is asking for `record_namespace:` on every deploy.
-- **Global deploy scripts.** A project that inherits `helm.deploy_scripts` from a machine's global config would fingerprint differently on a laptop and in CI. Either only project-declared scripts count, or the inherited ones are hashed by content alone.
-- **Line endings.** A checkout with `core.autocrlf` hashes differently from one without. Normalise, or document it.
+- **Line endings.** A checkout with `core.autocrlf` hashes differently from one without. They aren't normalised today. Normalise, or document it.
 - **Foreign helm upgrades.** The description rule above costs one `helm status` per helm deploy on a read. A cheaper signal would be better.
 - **`--changed=applied` with opted-out deploys.** Refuse, as above, or select them every time as it does for a missing record.
 - **More than one repo.** Everything here compares one checkout with one cluster. The other side of a fleet may be many repos, an org's worth. From the cluster that view needs only the `repo` field. From git it needs a list of projects, which would be a file naming repos or a call to the forge, and is left until records exist to show what the cluster side already answers. A record's repo would also let an orphan be checked against that repo's default branch from any checkout.
