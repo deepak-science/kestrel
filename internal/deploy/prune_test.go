@@ -133,7 +133,7 @@ func TestPrune(t *testing.T) {
 		t.Errorf("deleted %q, want only the service", got)
 	}
 	// What is held is looked at again next time; the rest is forgotten.
-	if got := refNames(keep); got != "Deployment/web Namespace/old" {
+	if got := refNames(keep); got != "Deployment/web ConfigMap/helm-kept ConfigMap/kept Namespace/old" {
 		t.Errorf("inventory to keep = %q", got)
 	}
 	for _, want := range []string{
@@ -160,7 +160,7 @@ func TestPrune(t *testing.T) {
 	if err := r.Finish(true, keep); err != nil {
 		t.Fatal(err)
 	}
-	if got := refNames(f.inventory("web", "web")); got != "Deployment/web Namespace/old" {
+	if got := refNames(f.inventory("web", "web")); got != "Deployment/web ConfigMap/helm-kept ConfigMap/kept Namespace/old" {
 		t.Errorf("inventory written = %q", got)
 	}
 }
@@ -267,6 +267,45 @@ func TestPrune_BlockerOfAProtectedNamespaceSurvivesTheOptIn(t *testing.T) {
 		if got := refNames(f.inventory("web", "web")); len(f.deleted) != 0 || got != "Deployment/web ConfigMap/kept Namespace/old" {
 			t.Fatalf("opted in %v: deleted = %v, inventory = %q", optedIn, f.deleted, got)
 		}
+	}
+}
+
+// A kept object dropped while its namespace is still applied has to be remembered: the namespace may be dropped by a later deploy.
+func TestPrune_KeptObjectBlocksItsNamespaceInALaterDeploy(t *testing.T) {
+	dep, ns, kept := ref("apps/v1", "Deployment", "web", "web"), ref("v1", "Namespace", "", "old"), ref("v1", "ConfigMap", "old", "kept")
+	cfg, f := pruneFixture(t, dep, ns, kept)
+	f.live["ConfigMap/old/kept"] = liveJSON(kept.UID, keepAnnotation, "keep")
+	d := cfg.Deploys["web"]
+	d.PruneProtected = []string{"Namespace"}
+	cfg.Deploys["web"] = d
+	// First the ConfigMap is dropped, then the Namespace.
+	for _, applied := range [][]ObjectRef{{dep, ns}, {dep}} {
+		r, err := startManifest(cfg, f, "web", &bytes.Buffer{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Close(cfg, d, &ExecResult{Applied: applied}, nil, 0); err != nil {
+			t.Fatal(err)
+		}
+		if got := refNames(f.inventory("web", "web")); len(f.deleted) != 0 || got != "Deployment/web ConfigMap/kept Namespace/old" {
+			t.Fatalf("applied %s: deleted = %v, inventory = %q", refNames(applied), f.deleted, got)
+		}
+	}
+}
+
+// Deleting an owner has the cluster delete what it owns, so an owner of something being left stays.
+func TestPrune_OwnerOfAKeptObjectIsLeft(t *testing.T) {
+	dep, set, claim := ref("apps/v1", "Deployment", "web", "web"), ref("v1", "Service", "web", "owner"), ref("v1", "PersistentVolumeClaim", "web", "data")
+	cfg, f := pruneFixture(t, dep, set, claim)
+	f.live["PersistentVolumeClaim/web/data"] = `{"metadata":{"uid":"` + claim.UID + `","ownerReferences":[{"uid":"` + set.UID + `"}]}}`
+	var out bytes.Buffer
+	r, _ := startManifest(cfg, f, "web", &out)
+	keep, err := r.Prune(cfg, cfg.Deploys["web"], []ObjectRef{dep}, 0)
+	if err != nil || len(f.deleted) != 0 || refNames(keep) != "Deployment/web PersistentVolumeClaim/data Service/owner" {
+		t.Errorf("err = %v, deleted = %v, keep = %q", err, f.deleted, refNames(keep))
+	}
+	if !strings.Contains(out.String(), "service/owner in web protected: deleting it would delete persistentvolumeclaim/data in web, which it owns and is being left") {
+		t.Errorf("output:\n%s", out.String())
 	}
 }
 

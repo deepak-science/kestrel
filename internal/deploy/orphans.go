@@ -97,7 +97,11 @@ func orphans(cfg *config.Config, target string, c targetCluster) (OrphanReport, 
 	}
 	for _, cm := range maps {
 		var rec Record
-		if json.Unmarshal([]byte(cm.Data[recordKey]), &rec) != nil || rec.Result == ResultOff || rec.Target != target {
+		if json.Unmarshal([]byte(cm.Data[recordKey]), &rec) != nil || rec.Target != target {
+			continue
+		}
+		// A retired record that kept its list is still the only thing naming what its deploy left running.
+		if rec.Result == ResultOff && cm.Data[inventoryKey] == "" {
 			continue
 		}
 		if rec.Project != "" && project != "" && rec.Project != project {
@@ -234,8 +238,8 @@ func orphanedReleases(cfg *config.Config, target, project string, cluster []stri
 			continue
 		}
 		for _, labels := range newestRevisions(stdout) {
-			// An uninstall kept for its history is finished. A failed or interrupted upgrade can still have workloads running.
-			if labels["kest/deploy-id"] == "" || labels["kest/project"] != shortHash(project, 16) || strings.HasPrefix(labels["status"], "uninstall") {
+			// A finished uninstall kept for its history is done. A failed or interrupted upgrade, or an uninstall that never finished, can still have workloads running.
+			if labels["kest/deploy-id"] == "" || labels["kest/project"] != shortHash(project, 16) || labels["status"] == "uninstalled" {
 				continue
 			}
 			if accounted(labels, ns) {

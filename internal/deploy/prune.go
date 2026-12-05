@@ -19,7 +19,7 @@ import (
 const (
 	// PruneDelete: deleted, or would be.
 	PruneDelete = "pruned"
-	// PruneKept: annotated to be kept. Dropped from the inventory.
+	// PruneKept: annotated to be kept. Stays in the inventory, so that it goes on blocking the deletion of whatever holds it.
 	PruneKept = "kept"
 	// PruneProtected: a protected kind the deploy hasn't opted in. Stays in the inventory.
 	PruneProtected = "protected"
@@ -54,12 +54,14 @@ type PruneItem struct {
 	crdGroup, crdKind string
 	// blocks is that this object, being left, is why a Namespace or CustomResourceDefinition holding it wasn't deleted.
 	blocks bool
+	// owners are the UIDs of the objects that own this one: deleting an owner has the cluster delete it too.
+	owners []string
 }
 
 // held reports whether the object stays in the inventory, to be looked at again by the next deploy.
-// One that blocks its container's deletion stays as well: forgotten, it couldn't block the next deploy's.
+// A kept object stays, and so does one that blocks its container's deletion: forgotten, neither could block a later deploy's.
 func (i PruneItem) held() bool {
-	return i.Action == PruneProtected || i.Action == PruneFailed || i.blocks
+	return i.Action == PruneProtected || i.Action == PruneFailed || i.Action == PruneKept || i.blocks
 }
 
 // contains reports whether deleting this object would delete o: a Namespace and what is in it, a CustomResourceDefinition and the objects of its kind.
@@ -162,6 +164,9 @@ type liveObject struct {
 		UID               string            `json:"uid"`
 		DeletionTimestamp string            `json:"deletionTimestamp"`
 		Annotations       map[string]string `json:"annotations"`
+		OwnerReferences   []struct {
+			UID string `json:"uid"`
+		} `json:"ownerReferences"`
 	} `json:"metadata"`
 	// Spec is read only for a CustomResourceDefinition; any other kind's can have any shape.
 	Spec json.RawMessage `json:"spec"`
@@ -221,6 +226,19 @@ func (p pruner) plan(candidates []ObjectRef) []PruneItem {
 // guardContainers holds back a Namespace or CustomResourceDefinition whose deletion would take along something that is staying: deleting one deletes everything in it, or every object of its kind.
 // Whatever in the plan blocks one is marked, so it stays in the inventory and blocks the next deploy's plan too.
 func (p pruner) guardContainers(items []PruneItem) {
+	// An owner goes with background propagation, which deletes what it owns. One that owns something being left stays.
+	// Only dependents this deploy listed are seen: what a controller made from the owner is the owner's to take along.
+	for i, item := range items {
+		if item.Action != PruneDelete || item.Object.UID == "" {
+			continue
+		}
+		for j, other := range items {
+			if j != i && other.Action != PruneDelete && other.Action != PruneGone && slices.Contains(other.owners, item.Object.UID) {
+				items[j].blocks = true
+				items[i].Action, items[i].Why = PruneProtected, "deleting it would delete "+other.Object.ref()+", which it owns and is being left"
+			}
+		}
+	}
 	for i, item := range items {
 		kind := item.Object.Kind
 		// One protected already, for want of an opt-in, has its blockers marked all the same: they must still be listed when it is opted in.
@@ -300,6 +318,9 @@ func (p pruner) judge(o ObjectRef) PruneItem {
 	if err := json.Unmarshal([]byte(stdout), &live); err != nil {
 		item.Action, item.Why = PruneFailed, "can't read it: "+err.Error()
 		return item
+	}
+	for _, owner := range live.Metadata.OwnerReferences {
+		item.owners = append(item.owners, owner.UID)
 	}
 	if o.Kind == "CustomResourceDefinition" {
 		var spec struct {
