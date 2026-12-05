@@ -25,7 +25,8 @@ func removedRecord(old *config.Config, projectDir, ref, name string) string {
 		if release == "" {
 			release = name
 		}
-		namespace := "the kube context's namespace"
+		// How it was deployed then isn't in git.
+		namespace := "the namespace HELM_NAMESPACE or the kube context gave it"
 		if d.Namespace != "" {
 			namespace = "namespace " + d.Namespace
 		}
@@ -38,8 +39,15 @@ func removedRecord(old *config.Config, projectDir, ref, name string) string {
 
 // objectsAt reads the deploy's manifest objects from git as of ref: the files kubectl apply -f would have read then.
 func objectsAt(projectDir, ref string, d config.Deploy) ([]manifestObject, error) {
-	path := filepath.ToSlash(filepath.Clean(d.Manifests))
-	if filepath.IsAbs(d.Manifests) || path == ".." || strings.HasPrefix(path, "../") {
+	path := filepath.Clean(d.Manifests)
+	if filepath.IsAbs(path) {
+		// An absolute path may still be inside the project.
+		if rel, err := filepath.Rel(projectDir, path); err == nil {
+			path = rel
+		}
+	}
+	path = filepath.ToSlash(path)
+	if filepath.IsAbs(path) || path == ".." || strings.HasPrefix(path, "../") {
 		return nil, fmt.Errorf("%s is outside the project, so git can't show it at %s", d.Manifests, shortRef(ref))
 	}
 	git := func(args ...string) (string, error) {

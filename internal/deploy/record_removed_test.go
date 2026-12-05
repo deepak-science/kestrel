@@ -103,7 +103,14 @@ deploys:
 	if err != nil || len(objects) != 1 || objects[0].namespace != "spaced" {
 		t.Errorf("objects = %+v, err = %v", objects, err)
 	}
-	if _, err := objectsAt(dir, "HEAD", config.Deploy{Manifests: "../outside"}); err == nil {
-		t.Error("a path outside the project was read")
+	// An absolute path inside the project is read like a relative one.
+	objects, err = objectsAt(dir, "HEAD", config.Deploy{Manifests: filepath.Join(dir, "k8s/single.yaml")})
+	if err != nil || len(objects) != 1 || objects[0].namespace != "single" {
+		t.Errorf("absolute path: objects = %+v, err = %v", objects, err)
+	}
+	for _, outside := range []string{"../outside", filepath.Join(repo, "elsewhere")} {
+		if _, err := objectsAt(dir, "HEAD", config.Deploy{Manifests: outside}); err == nil {
+			t.Errorf("%s, outside the project, was read", outside)
+		}
 	}
 }
