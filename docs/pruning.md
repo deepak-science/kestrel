@@ -1,6 +1,6 @@
 # Pruning manifest deploys — design
 
-Status: **partly implemented.** The inventory is written (`inventory: true`) and a deploy prunes by it (`prune: true`); see [deploy.md](deploy.md#pruning). The lists in `kest drift` and `deploy --remove` are not built. Open decisions are listed at the end.
+Status: **partly implemented.** The inventory is written (`inventory: true`) and a deploy prunes by it (`prune: true`); see [deploy.md](deploy.md#pruning). `kest drift` reports orphaned objects and deploys ([drift.md](drift.md#objects-and-deploys-that-left-git)). `deploy --remove` is not built. Open decisions are listed at the end.
 
 ## Problem
 
@@ -84,6 +84,8 @@ A delete that fails, or a plan over the limit, fails the deploy after its apply:
 | Deploy moved to another target | owned set on a target the deploy no longer names |
 
 Each is a drift detail and counts toward exit code 2. The first is reported for any deploy with an inventory, whether or not `prune` is on.
+
+As built, the last two are found through the deploy's record, not a second list of inventories: a record of this project on the target whose deploy is gone from config, names another target now, or became a chart. A deploy with records and no inventory is found too, without its objects. Orphaned helm releases are found by their kest labels, in the namespaces current helm deploys use.
 
 ## Removing a deploy
 

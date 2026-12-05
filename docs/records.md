@@ -1,6 +1,6 @@
 # Deploy records — design
 
-Status: **partly implemented.** Records are written and read back: `deploy list --records` and `deploy --changed=applied` exist (steps 1 to 4 under "Order of work"), and roots keep a local record of their last apply (step 5). A deleted deploy is reported from git with where its record was (the first half of step 6); the lists in `kest drift` wait on pruning. The claims under "Spike results" were run against a disposable local cluster (Kubernetes 1.35, kubectl 1.37, helm 3.17.3 and 4.3.1). Open decisions are listed at the end.
+Status: **mostly implemented.** Records are written and read back: `deploy list --records` and `deploy --changed=applied` exist (steps 1 to 4 under "Order of work"), and roots keep a local record of their last apply (step 5). A deleted deploy is reported from git with where its record was, and `kest drift` lists orphaned objects and deploys (step 6). The claims under "Spike results" were run against a disposable local cluster (Kubernetes 1.35, kubectl 1.37, helm 3.17.3 and 4.3.1). Open decisions are listed at the end.
 
 ## Problem
 
@@ -121,7 +121,7 @@ Once a `deploys:` entry and its manifests are gone, config no longer says which 
 - **From git, as the entry goes.** A run given a ref (`deploy --changed=<ref>`, on either binary) compares the config at that ref with the tree's. An entry present then and absent now is reported with where its record was, placed by the rules above from the old config and the old manifests. This is the one that catches an app in its own namespace, at the moment the deletion merges.
 - Helm records are release Secrets, and kest never lists Secrets across namespaces. A deleted helm deploy is found in the namespaces current helm deploys use, or from git.
 - All three only report. Removing what a deleted deploy left is pruning.md's verb, run by an operator.
-- Built so far: the report from git. It reads the old manifests with `git show` and asks no cluster, so it says where the record was kept, not whether it is still there. Manifests outside the project, or never committed, leave it unable to say. The two lists in `kest drift` are not built.
+- Built so far: the report from git. It reads the old manifests with `git show` and asks no cluster, so it says where the record was kept, not whether it is still there. Manifests outside the project, or never committed, leave it unable to say. Also built: the two lists in `kest drift` ([drift.md](drift.md#objects-and-deploys-that-left-git)). A record counts as this project's when its `project` matches, or either side has none; a helm release only when the project is named. A record whose `target` isn't the one being searched is passed over, so two target names for one cluster don't report each other's deploys.
 
 ### Failures
 
@@ -276,7 +276,7 @@ Out of scope here beyond the cheap half: the local state file gains the commit, 
 3. `deploy list --records`.
 4. `deploy --changed=applied`, on both binaries.
 5. Local root records.
-6. Deleted deploys: the report from git, then the lists in `kest drift` once pruning lands.
+6. Deleted deploys: the report from git, then the lists in `kest drift`.
 
 ## Open decisions
 
