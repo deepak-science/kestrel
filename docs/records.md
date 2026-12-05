@@ -120,6 +120,17 @@ A hash of what the deploy applies, so "changed since last deploy" is a compariso
 - **A failed helm upgrade** needs nothing from kest: helm marks the revision failed with the attempt's labels, and a rollback revision carries the labels of the revision it restored.
 - **A `helm upgrade` run outside kest** carries kest's labels forward unchanged, so the labels alone would lie. The record is trusted only when the deployed revision's description is kest's, or is helm's `Rollback to N` and revision N's is.
 
+### What a record is not
+
+A record answers "has git changed since kest last deployed this". It does not answer "does the cluster match git"; that is `kest drift`.
+
+- **The working assumption is that kest is the only thing deploying.** A cluster where a pipeline runs kest and people also `kubectl apply` by hand gets records that are accurate about kest and silent about the rest.
+- **`--changed=applied` does not revert manual changes, by design.** A hand-applied patch or edit leaves the record matching git, so the deploy is not selected and the change stays until the deploy's inputs change or someone deploys it by name. `--changed=<ref>` behaves the same way today.
+- **`kest drift` is what finds them.** It diffs live objects against git and reports fields a `kubectl` field manager owns. A scheduled sweep beside the deploy pipeline covers what records can't see.
+- **Helm is the exception.** An upgrade made outside kest is visible in the release itself, so its record reads as unknown and the deploy is selected.
+- **A missing record costs one deploy.** It reads as unknown, the deploy is selected, and the apply is idempotent. The exception is the pruning inventory: without it kest doesn't know what it applied before, so objects since removed from git are left running, never deleted.
+- **A record is bookkeeping, not a security boundary.** Anyone who can write the ConfigMap can make it say anything, and kest believes it.
+
 ### Project identity
 
 The record holds a `project`: the `project:` key in `.kestconfig`, defaulting to the origin remote as `host/owner/repo`. kest refuses to overwrite a record whose project differs and says so. Two projects that deploy a same-named app into one shared `record_namespace` separate by setting different ones; namespaced deploys in different namespaces never collide. The name stays `kest-record-<deploy>` with no project in it.
