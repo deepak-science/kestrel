@@ -3,9 +3,12 @@ package deploy
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/deepak-science/kestrel/internal/config"
@@ -216,7 +219,10 @@ func (p pruner) judge(o ObjectRef) PruneItem {
 		item.Action, item.Why = PruneKept, keepAnnotation+": keep"
 	case keep(helmKeepAnnotation):
 		item.Action, item.Why = PruneKept, helmKeepAnnotation+": keep"
-	case o.UID != "" && live.Metadata.UID != o.UID:
+	// Without a UID the inventory can't say this is the object the deploy applied, and a name alone isn't ownership.
+	case o.UID == "":
+		item.Action, item.Why = PruneForeign, "the inventory doesn't say which object of that name this deploy applied"
+	case live.Metadata.UID != o.UID:
 		item.Action, item.Why = PruneForeign, "it isn't the object this deploy applied: that one was deleted, and something made another of the same name"
 	case slices.Contains(config.ProtectedKinds, o.Kind) && !slices.Contains(p.protected, o.Kind):
 		item.Action, item.Why = PruneProtected, fmt.Sprintf("a %s is deleted only with prune_protected: [%s]", o.Kind, o.Kind)
@@ -226,16 +232,86 @@ func (p pruner) judge(o ObjectRef) PruneItem {
 	return item
 }
 
+// apiResource is where the API server serves a kind.
+type apiResource struct {
+	apiVersion, plural string
+	namespaced         bool
+}
+
+// path is the object's URL on the API server.
+func (a apiResource) path(o ObjectRef) string {
+	base := "/apis/" + a.apiVersion
+	if !strings.Contains(a.apiVersion, "/") {
+		base = "/api/" + a.apiVersion
+	}
+	if a.namespaced {
+		base += "/namespaces/" + url.PathEscape(o.Namespace)
+	}
+	return base + "/" + a.plural + "/" + url.PathEscape(o.Name)
+}
+
+// apiResources maps each kind, as group|Kind, to where it is served, from `kubectl api-resources`.
+func (p pruner) apiResources() (map[string]apiResource, error) {
+	stdout, stderr, err := p.kubectl(append([]string{"api-resources", "--no-headers"}, p.cluster...), nil)
+	if err != nil {
+		return nil, errors.New(lastLine(stderr, err))
+	}
+	out := map[string]apiResource{}
+	for _, line := range strings.Split(stdout, "\n") {
+		// NAME [SHORTNAMES] APIVERSION NAMESPACED KIND: the short names can be missing, so the rest is counted from the end.
+		f := strings.Fields(line)
+		if len(f) < 4 {
+			continue
+		}
+		res := apiResource{plural: f[0], apiVersion: f[len(f)-3], namespaced: f[len(f)-2] == "true"}
+		group := ""
+		if g, _, ok := strings.Cut(res.apiVersion, "/"); ok {
+			group = g
+		}
+		out[group+"|"+f[len(f)-1]] = res
+	}
+	return out, nil
+}
+
 // delete removes the plan's deletions and marks any that fail.
+// Each delete names the UID the plan read, which the server checks: an object replaced since then is left.
 func (p pruner) delete(items []PruneItem) {
+	if Deletions(items) == 0 {
+		return
+	}
+	resources, err := p.apiResources()
 	for i, item := range items {
 		if item.Action != PruneDelete {
 			continue
 		}
-		// Not waited on: a finalizer can hold a deletion open long after the deploy is done.
-		args := append(p.objectArgs("delete", item.Object), "--ignore-not-found", "--wait=false")
-		if _, stderr, err := p.kubectl(append(args, p.cluster...), nil); err != nil {
-			items[i].Action, items[i].Why = PruneFailed, "can't delete it: "+lastLine(stderr, err)
+		o := item.Object
+		group, _, _ := strings.Cut(o.id(), "|")
+		res, ok := resources[group+"|"+o.Kind]
+		switch {
+		case err != nil:
+			items[i].Action, items[i].Why = PruneFailed, "can't delete it: "+err.Error()
+			continue
+		case !ok:
+			items[i].Action, items[i].Why = PruneFailed, "can't delete it: the cluster doesn't list its kind"
+			continue
+		}
+		// Background: the server removes what the object owns, and a finalizer can't hold the deploy open.
+		body, _ := json.Marshal(map[string]any{
+			"kind": "DeleteOptions", "apiVersion": "v1",
+			"preconditions":     map[string]string{"uid": o.UID},
+			"propagationPolicy": "Background",
+		})
+		_, stderr, err := p.kubectl(append([]string{"delete", "--raw", res.path(o), "-f", "-"}, p.cluster...), body)
+		if err == nil {
+			continue
+		}
+		switch msg := lastLine(stderr, err); {
+		case strings.Contains(msg, "(NotFound)"):
+			items[i].Action = PruneGone
+		case strings.Contains(msg, "(Conflict)") && strings.Contains(msg, "precondition"):
+			items[i].Action, items[i].Why = PruneForeign, "it was replaced by another object of the same name while this deploy ran"
+		default:
+			items[i].Action, items[i].Why = PruneFailed, "can't delete it: "+msg
 		}
 	}
 }
@@ -311,6 +387,11 @@ func (r *Recorder) Prune(cfg *config.Config, d config.Deploy, applied []ObjectRe
 		printPrune(r.out, items, true)
 		return append(applied, candidates...), fmt.Errorf("%s: nothing pruned: %d objects would be deleted, and one unattended run deletes at most %d; run `kest deploy %s` to prune them", name, n, limit, name)
 	}
+	if Deletions(items) > 0 {
+		if err := r.fence(); err != nil {
+			return append(applied, candidates...), err
+		}
+	}
 	p.delete(items)
 	printPrune(r.out, items, false)
 
@@ -327,6 +408,57 @@ func (r *Recorder) Prune(cfg *config.Config, d config.Deploy, applied []ObjectRe
 		return keep, fmt.Errorf("%s: %d object(s) couldn't be pruned; they stay in the inventory for the next deploy", name, failed)
 	}
 	return keep, nil
+}
+
+// fence checks, just before anything is deleted, that no other deploy of this one has touched its record since this run marked it.
+// A deploy overtaken by a newer one would otherwise prune by an older checkout's manifests what the newer one applied.
+// It narrows the race and doesn't close it: a deploy that starts during the deletes isn't seen.
+func (r *Recorder) fence() error {
+	// No record when this run started: there is nothing to have been overtaken on.
+	if r.resourceVersion == "" {
+		return nil
+	}
+	attempt := r.rec
+	attempt.Result, attempt.LastOK = ResultAttempting, r.lastOK
+	rv, err := r.write(r.namespace, attempt, r.resourceVersion, r.priorObjects)
+	if err != nil {
+		return fmt.Errorf("%s: nothing pruned: its record changed while this deploy ran, so another deploy of it is under way or has finished\n%w", r.rec.Deploy, err)
+	}
+	r.resourceVersion = rv
+	return nil
+}
+
+// storedInventory reads the inventory a deploy of d would start from, changing nothing: the record at home, and any left in a namespace the manifests name, joined the way a deploy joins them.
+func (r *Recorder) storedInventory(cfg *config.Config, d config.Deploy, home string) (string, error) {
+	namespaces, _, err := manifestNamespaces(cfg, d)
+	if err != nil {
+		return "", err
+	}
+	namespaces = append(namespaces, home)
+	sort.Strings(namespaces)
+	var live, stale []string
+	for _, ns := range slices.Compact(namespaces) {
+		cm, err := r.get(ns)
+		if err != nil {
+			return "", fmt.Errorf("can't read the record of %s in namespace %s: %w", r.rec.Deploy, ns, err)
+		}
+		if cm == nil {
+			continue
+		}
+		prior, mine := r.mine(cm)
+		switch {
+		case !mine && ns == home:
+			return "", fmt.Errorf("the record of %s in namespace %s isn't this deploy's", r.rec.Deploy, ns)
+		case !mine:
+		case prior.Result != ResultOff && ns == home:
+			live = append([]string{cm.Data[inventoryKey]}, live...)
+		case prior.Result != ResultOff:
+			live = append(live, cm.Data[inventoryKey])
+		default:
+			stale = append(stale, cm.Data[inventoryKey])
+		}
+	}
+	return mergeInventories(append(live, stale...)), nil
 }
 
 // Close ends a deploy: it prunes, when the deploy succeeded and has prune on, then writes the record.
@@ -369,17 +501,11 @@ func prunePlan(cfg *config.Config, name string, d config.Deploy, r *Recorder) ([
 	if len(own) == 0 {
 		return nil, fmt.Errorf("%s holds no objects, so nothing is pruned: an empty path would delete everything", d.Manifests)
 	}
-	cm, err := r.get(place.Namespace)
+	stored, err := r.storedInventory(cfg, d, place.Namespace)
 	if err != nil {
-		return nil, fmt.Errorf("can't read the inventory of %s in namespace %s: %w", name, place.Namespace, err)
+		return nil, err
 	}
-	if cm == nil {
-		return nil, nil
-	}
-	if _, mine := r.mine(cm); !mine {
-		return nil, fmt.Errorf("the record of %s in namespace %s isn't this deploy's", name, place.Namespace)
-	}
-	prior, err := decodeInventory(cm.Data[inventoryKey])
+	prior, err := decodeInventory(stored)
 	if err != nil {
 		return nil, fmt.Errorf("the inventory of %s can't be read: %w", name, err)
 	}

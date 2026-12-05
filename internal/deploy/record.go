@@ -661,7 +661,14 @@ func (r *Recorder) write(namespace string, rec Record, resourceVersion, objects 
 // finalObjects is the inventory the finished deploy's record keeps.
 // Only a whole, successful apply of everything in the manifests replaces it: after anything less, the earlier list still names objects that may be on the cluster.
 func (r *Recorder) finalObjects(ok bool, applied []ObjectRef) string {
-	if !r.inventory || !ok {
+	if !r.inventory {
+		return r.priorObjects
+	}
+	if !ok {
+		// The apply went through and something after it didn't: what it applied is on the cluster and joins the list, which never shrinks here.
+		if now, err := encodeInventory(applied); err == nil && len(applied) > 0 && !r.rec.Flags.ExtraArgs {
+			return mergeInventories([]string{now, r.priorObjects})
+		}
 		return r.priorObjects
 	}
 	if r.rec.Flags.ExtraArgs {

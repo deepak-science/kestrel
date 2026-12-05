@@ -254,7 +254,7 @@ func TestPrune_AFailedDeleteIsHeld(t *testing.T) {
 	cfg, f := pruneFixture(t, dep, svc)
 	var out bytes.Buffer
 	r, _ := startManifest(cfg, f, "web", &out)
-	f.deny = "delete Service"
+	f.deny = "services/web"
 	keep, err := r.Prune(cfg, cfg.Deploys["web"], []ObjectRef{dep}, 0)
 	if err == nil || !strings.Contains(err.Error(), "1 object(s) couldn't be pruned") {
 		t.Errorf("err = %v", err)
@@ -326,7 +326,7 @@ func TestClose(t *testing.T) {
 	})
 	t.Run("a prune that fails is a failed deploy", func(t *testing.T) {
 		cfg, f, r := start(t)
-		f.deny = "delete Service"
+		f.deny = "services/web"
 		if err := r.Close(cfg, cfg.Deploys["web"], applied, nil, 0); err == nil {
 			t.Error("no error from a prune that failed")
 		}
@@ -406,5 +406,129 @@ func TestPrunePlan(t *testing.T) {
 	}
 	if slices.Contains(f.deleted, "Service/web/web") {
 		t.Error("a preview deleted the service")
+	}
+}
+
+// A name alone isn't ownership: without the UID of what was applied, nothing is deleted.
+func TestPrune_NoRecordedUIDIsLeft(t *testing.T) {
+	dep := ref("apps/v1", "Deployment", "web", "web")
+	svc := ObjectRef{APIVersion: "v1", Kind: "Service", Namespace: "web", Name: "web"}
+	cfg, f := pruneFixture(t, dep, svc)
+	var out bytes.Buffer
+	r, _ := startManifest(cfg, f, "web", &out)
+	keep, err := r.Prune(cfg, cfg.Deploys["web"], []ObjectRef{dep}, 0)
+	if err != nil || len(f.deleted) != 0 || refNames(keep) != "Deployment/web" {
+		t.Errorf("err = %v, deleted = %v, keep = %q", err, f.deleted, refNames(keep))
+	}
+	if !strings.Contains(out.String(), "service/web in web left: the inventory doesn't say which object of that name this deploy applied") {
+		t.Errorf("output = %s", out.String())
+	}
+}
+
+// The delete carries the UID the plan read, so an object replaced in between survives.
+func TestPrune_ReplacedBetweenReadAndDelete(t *testing.T) {
+	dep, svc := ref("apps/v1", "Deployment", "web", "web"), ref("v1", "Service", "web", "web")
+	cfg, f := pruneFixture(t, dep, svc)
+	var out bytes.Buffer
+	r, _ := startManifest(cfg, f, "web", &out)
+	f.beforeDelete = func() { f.live["Service/web/web"] = liveJSON("someone-elses") }
+	keep, err := r.Prune(cfg, cfg.Deploys["web"], []ObjectRef{dep}, 0)
+	if err != nil || len(f.deleted) != 0 || refNames(keep) != "Deployment/web" {
+		t.Errorf("err = %v, deleted = %v, keep = %q", err, f.deleted, refNames(keep))
+	}
+	if !strings.Contains(out.String(), "service/web in web left: it was replaced by another object of the same name while this deploy ran") {
+		t.Errorf("output = %s", out.String())
+	}
+	if !strings.Contains(strings.Join(f.calls, "\n"), "delete --raw /api/v1/namespaces/web/services/web -f - --context eks-dev") {
+		t.Errorf("calls = %v", f.calls)
+	}
+
+	// Deleted by someone else in between: gone is gone.
+	f.beforeDelete = func() { delete(f.live, "Service/web/web") }
+	r, _ = startManifest(cfg, f, "web", &out)
+	if keep, err := r.Prune(cfg, cfg.Deploys["web"], []ObjectRef{dep}, 0); err != nil || refNames(keep) != "Deployment/web" {
+		t.Errorf("already gone: err = %v, keep = %q", err, refNames(keep))
+	}
+}
+
+// A deploy that another one overtook must not prune by its older manifests.
+func TestPrune_OvertakenDeployPrunesNothing(t *testing.T) {
+	dep, svc := ref("apps/v1", "Deployment", "web", "web"), ref("v1", "Service", "web", "web")
+	cfg, f := pruneFixture(t, dep, svc)
+	var out bytes.Buffer
+	slow, _ := startManifest(cfg, f, "web", &out)
+	// A newer deploy starts and finishes, still applying the service.
+	fast, _ := startManifest(cfg, f, "web", &out)
+	if err := fast.Finish(true, []ObjectRef{dep, svc}); err != nil {
+		t.Fatal(err)
+	}
+	keep, err := slow.Prune(cfg, cfg.Deploys["web"], []ObjectRef{dep}, 0)
+	if err == nil || !strings.Contains(err.Error(), "nothing pruned: its record changed while this deploy ran") {
+		t.Errorf("err = %v", err)
+	}
+	if len(f.deleted) != 0 || refNames(keep) != "Deployment/web Service/web" {
+		t.Errorf("deleted = %v, keep = %q", f.deleted, refNames(keep))
+	}
+}
+
+// What the apply added is recorded even when the prune after it fails.
+func TestClose_AFailedPruneStillRecordsWhatWasApplied(t *testing.T) {
+	dep, svc, added := ref("apps/v1", "Deployment", "web", "web"), ref("v1", "Service", "web", "web"), ref("v1", "ConfigMap", "web", "added")
+	cfg, f := pruneFixture(t, dep, svc)
+	r, _ := startManifest(cfg, f, "web", &bytes.Buffer{})
+	f.deny = "services/web"
+	if err := r.Close(cfg, cfg.Deploys["web"], &ExecResult{Applied: []ObjectRef{dep, added}}, nil, 0); err == nil {
+		t.Error("no error from a prune that failed")
+	}
+	if rec, got := f.record("web", "web"), refNames(f.inventory("web", "web")); rec.Result != ResultFailed || got != "Deployment/web ConfigMap/added Service/web" {
+		t.Errorf("record result %s, inventory %q", rec.Result, got)
+	}
+}
+
+// The preview starts from the same list a deploy would, one left with a retired record included.
+func TestPrunePlan_ReadsAMovedInventory(t *testing.T) {
+	cfg, f := recordFixture(t)
+	f.live = map[string]string{}
+	d := cfg.Deploys["two"]
+	d.Prune, d.RecordNamespace = true, "records"
+	cfg.Deploys["two"] = d
+	old := ref("v1", "ConfigMap", "one", "old")
+	stored, _ := encodeInventory([]ObjectRef{old})
+	f.put("one", Record{Project: cfg.Project, Deploy: "two", Result: ResultOK})
+	f.maps["one/kest-record-two"].Data[inventoryKey] = stored
+	f.live["ConfigMap/one/old"] = liveJSON(old.UID)
+
+	r := &Recorder{kubectl: f.kubectl, rec: Record{Deploy: "two", Project: cfg.Project}}
+	items, err := prunePlan(cfg, "two", d, r)
+	if err != nil || actions(items) != "ConfigMap/old=pruned" {
+		t.Errorf("plan = %q, err = %v", actions(items), err)
+	}
+	if rec := f.record("one", "two"); rec.Result != ResultOK {
+		t.Errorf("a preview retired the old record: %+v", rec)
+	}
+}
+
+func TestAPIResources(t *testing.T) {
+	f := &fakeCluster{t: t}
+	got, err := pruner{kubectl: f.kubectl}.apiResources()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		key  string
+		o    ObjectRef
+		path string
+	}{
+		{"|Service", webService, "/api/v1/namespaces/web/services/web"},
+		{"|Namespace", webNamespace, "/api/v1/namespaces/web"},
+		// A row with no short names.
+		{"|Secret", ref("v1", "Secret", "web", "tls"), "/api/v1/namespaces/web/secrets/tls"},
+		// Served at the cluster's version of the API, whatever the inventory recorded.
+		{"apps|Deployment", ObjectRef{APIVersion: "apps/v1beta2", Kind: "Deployment", Namespace: "web", Name: "web"}, "/apis/apps/v1/namespaces/web/deployments/web"},
+	} {
+		res, ok := got[tc.key]
+		if !ok || res.path(tc.o) != tc.path {
+			t.Errorf("%s: %+v, path %q, want %q", tc.key, res, res.path(tc.o), tc.path)
+		}
 	}
 }
