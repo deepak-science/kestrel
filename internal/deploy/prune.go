@@ -414,9 +414,15 @@ func (r *Recorder) Prune(cfg *config.Config, d config.Deploy, applied []ObjectRe
 // A deploy overtaken by a newer one would otherwise prune by an older checkout's manifests what the newer one applied.
 // It narrows the race and doesn't close it: a deploy that starts during the deletes isn't seen.
 func (r *Recorder) fence() error {
-	// No record when this run started: there is nothing to have been overtaken on.
+	// No record here when this run started, its list having come from a retired one: any record here now is another deploy's work.
 	if r.resourceVersion == "" {
-		return nil
+		cm, err := r.get(r.namespace)
+		if err != nil {
+			return fmt.Errorf("%s: nothing pruned: its record couldn't be checked for another deploy: %w", r.rec.Deploy, err)
+		}
+		if cm != nil {
+			return fmt.Errorf("%s: nothing pruned: a record appeared in namespace %s while this deploy ran, so another deploy of it is under way or has finished", r.rec.Deploy, r.namespace)
+		}
 	}
 	attempt := r.rec
 	attempt.Result, attempt.LastOK = ResultAttempting, r.lastOK
