@@ -68,6 +68,8 @@ deploys:
 {
   "schema": 1,
   "project": "github.com/example/platform",
+  "repo": "github.com/example/platform",
+  "path": "apps",
   "deploy": "web",
   "target": "dev",
   "result": "ok",
@@ -86,7 +88,8 @@ deploys:
 - Deploy keys aren't restricted to what an object name allows. A key that is a DNS label of at most 51 characters is used as written; any other is lowercased, stripped to `[a-z0-9-]`, cut to 42 characters and suffixed with `-` and 8 hex characters of its hash. The record's `deploy` field holds the real key, and kest refuses to read or overwrite a record whose `deploy` isn't the key it is working on: `Foo` and a deploy literally called `foo-1a2b3c4d` can produce one name.
 - A helm release carries the fields as labels, each value kept inside what a label allows (63 bytes of `[A-Za-z0-9_.-]`): `kest/commit`, `kest/fingerprint` (truncated), `kest/at` (Unix seconds), `kest/by`, `kest/version`, `kest/dirty`, `kest/deploy` (the key in the name-safe form above), `kest/deploy-id` (a hash of the key as written, since two keys can share a name-safe form) and `kest/project` (a hash of the project, for comparing).
 - Two deploys can name one helm release through `release_name:`. That is a config error when they share a target and namespace. Two targets can also resolve to one cluster, which config can't see, so the check repeats at deploy time: kest won't upgrade a release whose `kest/deploy-id` is another deploy's, and a release whose `kest/deploy-id` isn't that of the deploy being read is not that deploy's record.
-- The release description is `kest <short commit> <project>`, which is free text and carries the project in full.
+- `repo` is the origin remote as `host/owner/repo`, with no scheme and no credentials, and `path` is the project's directory within it. Both are absent without an origin. `project` defaults to the same remote but can be set to anything, and a record that should lead back to its source can't depend on that.
+- The release description is `kest <short commit> <project>`, which is free text and carries the project in full. The repo and path follow when they differ from the project.
 - `extra_args` is a boolean, carried on helm releases as `kest/extra-args`. The arguments themselves can hold secrets (`--set password=…`) and are never stored.
 - A record with `extra_args: true` describes a deploy the fingerprint doesn't cover (`-- --set image.tag=…` changes what is applied and no input), so `--changed=applied` reads it as unknown and selects the deploy.
 - The object list pruning needs ([pruning.md](pruning.md)) becomes a second key, `objects`, in the same ConfigMap, written only when `inventory: true`. The record is on by default; the inventory stays opt-in. pruning.md had one dedicated namespace that kest created; how an orphaned deploy is found without it is under Deleted deploys.
@@ -147,6 +150,8 @@ A record answers "has git changed since kest last deployed this". It does not an
 ### Project identity
 
 The record holds a `project`: the `project:` key in `.kestconfig`, defaulting to the origin remote as `host/owner/repo`. kest refuses to overwrite a record whose project differs and says so. For helm that is a check before the upgrade, since `helm upgrade --install` would take over another project's release and replace its labels without complaint. Two projects that deploy a same-named app into one shared `record_namespace` separate by setting different ones; namespaced deploys in different namespaces never collide. The name stays `kest-record-<deploy>` with no project in it.
+
+`repo`, `path` and `commit` are there for a reader that isn't in the project's checkout. With them, the records on a cluster say which repo and commit each deploy came from, across every project that deploys there, with no list of projects kept anywhere. Nothing in this proposal reads them that way yet; see open decisions.
 
 ## Permissions
 
@@ -271,6 +276,7 @@ Out of scope here beyond the cheap half: the local state file gains the commit, 
 - **Line endings.** A checkout with `core.autocrlf` hashes differently from one without. Normalise, or document it.
 - **Foreign helm upgrades.** The description rule above costs one `helm status` per helm deploy on a read. A cheaper signal would be better.
 - **`--changed=applied` with opted-out deploys.** Refuse, as above, or select them every time as it does for a missing record.
+- **More than one repo.** Everything here compares one checkout with one cluster. The other side of a fleet may be many repos, an org's worth. From the cluster that view needs only the `repo` field. From git it needs a list of projects, which would be a file naming repos or a call to the forge, and is left until records exist to show what the cluster side already answers. A record's repo would also let an orphan be checked against that repo's default branch from any checkout.
 - **Removing a deploy explicitly.** Deleted deploys are reported, and a report can be ignored. If that proves too easy, an entry could be marked for removal (`state: absent`) and kept until kest has removed it, so nothing has to be discovered. Keeping every inventory in one `record_namespace` would also do it, and brings the Role back for everyone who prunes.
 - **Records off, and a lookup that fails.** A stale record the deploy can't see survives, and would be believed if records were turned back on. Stopping the deploy there is safe and would fail pipelines that opted out for want of access; the other way is a rule that a re-enabled deploy starts as unknown, which needs somewhere to remember that.
 - **Strict mode.** Whether a pipeline can ask for a failed final record write to fail the deploy.
