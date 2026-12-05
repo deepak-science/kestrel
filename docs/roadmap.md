@@ -147,15 +147,15 @@ What is pinned where, from git alone, with skew flagged. Whether something newer
 - **The other half is inside HCL.** `helm_release` chart versions and image strings in terraform are where a platform's versions live, and kest has no HCL parser: `inspect.go` and module discovery are line scans. A scan finds literals and misses anything behind a variable or local. A report that silently omits half the versions is worse than a script that knows its own limits.
 - **Helm deploy images need a render,** which needs a network pull for remote charts and a cluster for a faithful one.
 - **Some versions aren't kest's at all** (cluster and node OS versions).
-- So: emit what is known exactly, as JSON, and mark coverage per unit. A consumer's script merges the rest. Skew detection across roots (pins, providers) is complete with the easy half alone and is the part worth shipping first. **DONE for skew:** `kest swoop versions` reports pins and locked providers per version with the roots on each, roots missing a pin or a lock file get their own rows, `--check` fails on skew or on whatever `terraform.version_checks` names (`skew`, `pin`, `lock`), `--json` is versioned. Deploy chart versions and manifest images are not in it yet.
+- So: emit what is known exactly, as JSON, and mark coverage per unit. A consumer's script merges the rest. Skew detection across roots (pins, providers) is complete with the easy half alone and is the part worth shipping first. **DONE for skew:** `kest swoop versions` reports pins and locked providers per version with the roots on each, roots missing a pin or a lock file get their own rows, `--check` fails on skew or on whatever `terraform.version_checks` names (`skew`, `pin`, `lock`), `--json` is versioned. **Now one command:** `kest versions` prints roots, then deploys; `kest swoop versions` is a hidden alias for the roots half. **DONE for deploys:** it reports chart versions (`version:`, or `Chart.yaml` for a local chart) and manifest images per version with the deploys on each, flags skew, gives remote charts with no `version:` their own row, and names the helm deploys whose images it can't see ([deploy.md](deploy.md#versions-across-deploys)). It has no `--check`: image skew across apps is often deliberate, so a failing check needs a way to say which entries count. Versions inside HCL are still out.
 
 #### 6. Coverage
 
 What nobody is checking. Mostly rows in `status`, plus `doctor` warnings.
 
 - Excluded units with the age of their last check by the other binary. This needs records from both sides, so it inherits (2).
-- Manifest or chart directories with no `deploys:` entry. `config init` already discovers these; template or scratch directories need an ignore list.
-- `roots:` keys matching no root (already listed under kube context).
+- **Manifest or chart directories with no `deploys:` entry — DONE.** `kest doctor` warns about each directory `config init` would propose a deploy for that no entry uses; `coverage.ignore_dirs` holds template and scratch directories. It sees only what `config init` discovers: the first manifest root and the first chart directory among its candidates.
+- **`roots:` keys matching no root — DONE.** `kest doctor` warns and names the keys.
 - Cluster-side orphans, in pruning.md.
 
 #### 7. Groups and order
@@ -198,9 +198,66 @@ The original use case, one app on several clusters across accounts, wants a grid
 Open:
 - `kest config init` could scaffold `roots:` for `live/<env>` layouts, where the env dir already names a target.
 - `swoop list` / TUI column for the bound target.
-- `kest doctor` warning for a `roots:` key that matches no discovered root.
+- **`kest doctor` warning for a `roots:` key that matches no discovered root — DONE.**
 - `KUBECONFIG` isn't set, so a `local-exec` running `kubectl` still uses the current-context.
 - `roots:` is the natural home for declared dependency order (see the fleet section).
+
+## One command line for `kest` and `kestci`
+
+**Decided, not built.** `kestci` is `kest` without the workstation commands. The commands they share have the same names, arguments and flags; they differ in posture only. Breaking changes are acceptable: the old spellings become hidden aliases and are dropped later.
+
+### What is wrong today
+
+- **Three grammars.** Roots are verb-first under a namespace (`kest swoop plan <root>`), deploys are a noun used as a verb with modes as flags (`kest deploy <app> --diff`, `--list`, `--confirm`, `--all`), and `drift` and `snapshot` are bare verbs. `kestci` drops `swoop` (`kestci plan <root>`), so the two binaries don't share a command line.
+- **`deploy <app>` shares a position with `deploy <subcommand>`.** A `deploys:` entry called `list` or `versions` can't be deployed by name, a typo'd subcommand fails as "deploy not found", and `deploy --list` and `deploy list` both exist.
+- **"target" means three things:** a `targets:` entry (`deploy --target`, `profile set <target>`), a root matcher (the positional of `swoop plan [target]`), and `-e/--environment`, which is also a target name.
+- **Selection differs per command.** Roots match by exact path, glob, substring and fuzzy segments, and narrow with `--dir` and `--changed`. Deploys match by exact name only and batch with `--all`, `--target` and `--changed`. Drift has its own `--only`, `--dir`, `--target` and `--exclude-*`.
+- **`--force` is global,** so it shows on read-only commands, and `config init --force` shadows it with another meaning.
+- **Read-only views are scattered:** `swoop list`, `swoop versions`, `deploy list`, `deploy versions`, `deploy --list`, `config targets`, some with `--json`.
+- **`profile` selects a target,** not an AWS profile, and `profile use` and `profile set` differ only in interactivity.
+
+### Shape
+
+The verb comes first and picks the kind, so a root and a deploy with the same name never compete and a name never sits where a subcommand does.
+
+| Command | Acts on | `kest` | `kestci` |
+|---|---|---|---|
+| `init`, `plan`, `apply` | terraform roots | yes | yes |
+| `diff`, `deploy` | deploys | yes | yes |
+| `snapshot` | deploys | yes | yes |
+| `drift`, `list`, `versions` | roots and deploys, read-only | yes | yes |
+| `swoop` | the browser, over roots and deploys | yes | no |
+| `cd`, `edit`, `pin` | a root in the checkout | yes | no |
+| `use [context]` | the kubectl context | yes | no |
+| `doctor` | workstation | yes | no |
+| `config init`, `autoconfigure`, `show`, `paths` | config files | yes | no |
+
+- **Flat: one namespace is left.** `swoop` is a single command, the browser, with no subcommands. `config targets` and `config accounts` fold into `list` and `config show`.
+- **`use` is the context switch.** `context use <substring>` is among the most-typed commands because it is short and matches a substring of the context's display or short name, so it gets the shortest spelling: `use [context]`, a picker with no argument or several matches, `use --list` for the list.
+- **Profiles go.** The active profile only supplies a default for `-e`, which roots read as an AWS fallback and `exec` needs. In practice neither `profile`, `exec` nor `-e` is used: deploys take their cluster from `target:`, and roots resolve through `directories:`, the backend block or a `roots:` binding. Remove `profile`, `exec` and the active-profile state; keep an explicit `--target` on the root commands for a root nothing else maps.
+- **`config` stays a namespace** because its `init` would collide with terraform's, and its commands are run once per machine or project, not daily.
+- **One selector** for every shared command: a positional name, `--changed[=<ref>]`, `--target`, and an explicit `--all` for a batch. `drift` uses the same one plus its exclusions.
+- **Posture is the only difference** on a shared command:
+
+| | `kest` | `kestci` |
+|---|---|---|
+| name matching | exact, glob, then substring and fuzzy, asking before it acts on a fuzzy match | exact or glob |
+| credentials | resolved profile, SSO login | ambient |
+| guards | per-guard config, `--force` | always on |
+| prompts (`deploy --confirm`, apply approval) | yes | never |
+
+- **`kestci` matches exact or glob only.** It refuses fuzzy matches today but still accepts a unique substring, which can stop being unique when a root is added. Not built.
+- **"target" means a `targets:` entry.** The root positional is `[root]` in help, and `-e` becomes `--target`.
+- **`--force` moves onto `apply` and `deploy`.** `config init --force` becomes `--overwrite`.
+- **`plan --out` and `apply --plan`** read like they take a value; `plan --save` and `apply --saved` don't.
+
+### Open
+
+- **Fuzzy matching for deploys.** Deploy names are short and flat, so segment matching buys little; substring with the same ask-first rule may be all it needs.
+- **`snapshot` in `kestci`.** It exists there only as `deploy --snapshot` today.
+- **`kest list` with two kinds.** Roots and deploys share few columns: one table with blanks, or two tables under one command. The same question as `kest status`.
+- **A mixed batch** (a root, then a deploy) has no verb. That is the groups item in the fleet section.
+- **Order of work.** Aliases first (`kest plan` beside `kest swoop plan`), then the shared selector, then moving the views, then removing the old spellings.
 
 ## Per-guard config flags (replace blanket `--force`)
 

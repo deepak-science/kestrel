@@ -97,6 +97,7 @@ kest deploy --changed                # apps whose inputs changed since the merge
 kest deploy --changed=HEAD~1         # ...or since a ref
 kest deploy --list --changed=HEAD~1  # print that selection, deploy nothing
 kest deploy list                     # table of every deploy: kind, target, source, version, dirty
+kest versions --only deploys         # chart versions and manifest images across deploys, skew flagged
 kest deploy gitea -- --validate=strict  # pass extra args straight to kubectl/helm
 kest deploy gitea --force            # bypass guards (CI-only, clean-worktree, branch)
 ```
@@ -135,6 +136,28 @@ grafana  helm      prod    monitoring grafana/grafana     8.0.0
 ```
 
 `DIRTY` marks a deploy with uncommitted changes to one of its [inputs](#deploying-what-changed), staged or not, untracked files included. A `?` there means an input is a symlink, so kest can't tell. `--target` and `--changed[=<ref>]` narrow the table. It says nothing about the cluster; `kest drift` does that. For bare names in a script, use `kest deploy --list`.
+
+`kest doctor` warns about a manifest or chart directory that no `deploys:` entry uses, going by the directories `kest config init` would propose. List the ones meant to have none under `coverage.ignore_dirs`.
+
+### Versions across deploys
+
+`kest versions` prints, under its table for terraform roots, one row per chart version and per image tag the deploys name, with a deploy count. `--only deploys` leaves the roots out:
+
+```
+KIND   NAME                            VERSION     DEPLOYS  WHERE
+chart  https://charts.example/grafana  8.1.0       2
+chart  https://charts.example/grafana  8.0.0       1        grafana-old
+image  ghcr.io/example/web             1.4.0       3
+chart  -                               no version  1        loki
+```
+
+A chart or image held at more than one version is skew, and the row names the deploys off the most common version (at most five; `--json` has them all). Two apps on different tags of one image is often deliberate, so nothing here fails the command.
+
+- A chart's version is `version:` from `.kestconfig`, or `Chart.yaml` for a chart in this repo. A remote chart with no `version:` installs whatever is newest and gets the `no version` row.
+- Images are every `containers`, `initContainers` and `ephemeralContainers` entry in the files `kubectl apply -f` would read from a manifest deploy. The version is the tag, or the digest when there is no tag.
+- A helm deploy's images are known only once the chart is rendered, so they aren't listed. A note under the table names those deploys, and `--json` lists them as `unrendered`.
+
+It reads config and files alone: no cluster, no render, and no registry is asked what is newest. `--target` narrows the deploys and leaves the roots out. `--json` prints one document with a `roots` and a `deploys` half; the deploys half has `schema`, `deploys`, `entries`, `unpinned` and `unrendered`. `--check` is about roots only.
 
 `--diff` is the plan analog: `helm upgrade --dry-run` for charts, `kubectl diff`
 for manifests (a present diff exits non-zero — kest treats that as "there's a

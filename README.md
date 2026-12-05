@@ -201,6 +201,15 @@ drift:
   exclude_roots: []
   exclude_deploys: []
 
+# --- Coverage (`kest doctor`) ---
+# doctor warns about a manifest or chart directory no deploys: entry uses.
+# List the ones meant to have none (templates, scratch), or a directory
+# above them. Example:
+#   coverage:
+#     ignore_dirs: [k8s-manifests/_template]
+coverage:
+  ignore_dirs: []
+
 # --- Terraform ---
 terraform:
   # Path to IaC directory (swoop discovery base for centralised IaC repos).
@@ -215,7 +224,7 @@ terraform:
   # default_version can also be set here to pin a project-wide terraform
   # version for write_version.
   default_version: ""
-  # What `kest swoop versions --check` fails on: skew, pin, lock.
+  # What `kest versions --check` fails on: skew, pin, lock.
   # Empty means unset: the global list if there is one, else skew alone.
   # A non-empty list here replaces the global one.
   version_checks: []
@@ -257,6 +266,7 @@ directories: {}
 #   roots:
 #     cluster/apps:
 #       target: dev
+# `kest doctor` warns about a key that matches no root.
 roots: {}
 ```
 
@@ -290,7 +300,7 @@ pins every root). Otherwise it's installing the pinned version, which kest
 offers to do when the version manager is on PATH. `write_version` only
 writes a pin where none exists, so bump `default_version` too when you repin.
 
-`kest swoop versions` shows where the roots stand: one row per version of the
+`kest versions` shows where the roots stand: one row per version of the
 pinned tool and of each provider in `.terraform.lock.hcl`, with a root count.
 A tool or provider held at more than one version is skew, and the row names
 the roots off the most common version:
@@ -307,6 +317,12 @@ It reads files only, so it works without credentials or an init, and it says
 nothing about what is newest upstream. Roots with no pin file or no lock file
 get a row each (`no pin`, `no lock`). A row names at most five roots. `--json`
 prints the full report as a document with a `schema` version.
+
+A second table does the same for deploys: chart versions and manifest images
+(see [deploy.md](docs/deploy.md#versions-across-deploys)). A root argument or
+`--dir` narrows to roots, `--target` to deploys, and `--only terraform|deploys`
+picks a kind outright. `kest swoop versions` is the earlier spelling of
+`kest versions --only terraform` and still works.
 
 For CI, `--check` exits 1 on skew. `terraform.version_checks` in `.kestconfig`
 picks what it fails on, so a repo that expects every root pinned and locked
@@ -350,6 +366,7 @@ kest deploy --all --target homelab   # all apps on a target
 kest deploy --changed=HEAD~1         # only apps whose manifests, chart, values or config changed since a ref
 kest deploy --list --changed=HEAD~1  # print that selection, deploy nothing
 kest deploy list                     # table of every deploy: kind, target, source, version, dirty
+kest versions --only deploys         # chart versions and manifest images across deploys, skew flagged
 kest deploy gitea --snapshot         # CSI-snapshot the app's PVCs first, abort if that fails (or set snapshot.on_deploy)
 kest snapshot gitea                  # just the snapshots
 kest deploy gitea -- --validate=strict  # pass extra args to kubectl/helm
@@ -389,7 +406,7 @@ kest swoop plan dev/vpc --summary # one line per changed resource (also saves)
 kest swoop apply dev/vpc --plan   # apply exactly the saved plan, no prompt
 kest swoop plan dev/vpc -- -detailed-exitcode  # forward flags to terraform (exit 2 on changes)
 kest swoop pin dev/vpc          # pin the root to the active terraform/tofu version
-kest swoop versions             # pinned tool and locked provider versions across roots, skew flagged
+kest versions                   # pinned tool and locked provider versions across roots, then chart and image versions across deploys, skew flagged
 kest swoop edit dev/vpc         # open $EDITOR in root directory
 eval "$(kest swoop cd dev/vpc)" # cd into root directory
 ```
