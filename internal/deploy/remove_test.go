@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -149,6 +150,88 @@ func TestRemove_RecordRewrittenMeanwhileIsKept(t *testing.T) {
 	}
 	if f.maps["docs/kest-record-docs"] == nil {
 		t.Error("the newer record was deleted")
+	}
+}
+
+// The record's namespace goes only when the record has nothing left to list, wherever what it lists is.
+func TestRemove_RecordNamespaceStaysWhileTheRecordIsNeeded(t *testing.T) {
+	namespace := ref("v1", "Namespace", "", "docs")
+	volume := ref("v1", "PersistentVolume", "", "docs-data")
+	cfg, _, f, cluster := removeFixture(t, namespace, volume)
+	rm, err := planRemove(cfg, "docs", "dev", []string{"Namespace"}, cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := actions(rm.Items); got != "Namespace/docs=protected PersistentVolume/docs-data=protected" || !strings.Contains(rm.Items[0].Why, "it holds the record, which still lists persistentvolume/docs-data") {
+		t.Errorf("plan = %q, why %q", got, rm.Items[0].Why)
+	}
+	if err := rm.Run(&bytes.Buffer{}); err == nil || len(f.deleted) != 0 {
+		t.Errorf("err = %v, deleted = %v", err, f.deleted)
+	}
+}
+
+// A kept object in a namespace that is held stays listed, so a second run can't delete the namespace over it.
+func TestRemove_KeptChildStillBlocksOnARetry(t *testing.T) {
+	namespace := ref("v1", "Namespace", "", "docs")
+	claim := ref("v1", "PersistentVolumeClaim", "docs", "data")
+	cfg, c, f, cluster := removeFixture(t, namespace, claim)
+	f.live["PersistentVolumeClaim/docs/data"] = liveJSON(claim.UID, keepAnnotation, "keep")
+	for attempt := 1; attempt <= 2; attempt++ {
+		rm, err := planRemove(cfg, "docs", "dev", []string{"Namespace", "PersistentVolumeClaim"}, cluster)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := rm.Run(&bytes.Buffer{}); err == nil || len(f.deleted) != 0 {
+			t.Fatalf("attempt %d: err = %v, deleted = %v", attempt, err, f.deleted)
+		}
+		if got := refNames(f.inventory("docs", "docs")); got != "Namespace/docs PersistentVolumeClaim/data" {
+			t.Fatalf("attempt %d: the record lists %q", attempt, got)
+		}
+		// The next attempt reads the record as the first one left it.
+		cm := *f.maps["docs/kest-record-docs"]
+		cm.Metadata.Name, cm.Metadata.Namespace = "kest-record-docs", "docs"
+		rec := f.record("docs", "docs")
+		rec.Target = "dev"
+		body, _ := json.Marshal(rec)
+		cm.Data = map[string]string{recordKey: string(body), inventoryKey: cm.Data[inventoryKey]}
+		c.records["docs"] = []recordConfigMap{cm}
+	}
+}
+
+func TestRemove_RecordMidDeployIsRefused(t *testing.T) {
+	svc := ref("v1", "Service", "docs", "docs")
+	cfg, c, _, cluster := removeFixture(t)
+	c.put("busy", Record{Project: cfg.Project, Deploy: "busy", Target: "dev", Result: ResultAttempting}, svc)
+	if _, err := planRemove(cfg, "busy", "dev", nil, cluster); err == nil || !strings.Contains(err.Error(), "the record of busy says a deploy of it is under way") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestRemove_HelmReleaseChangedSinceThePlan(t *testing.T) {
+	cfg, c, _, cluster := removeFixture(t)
+	labels := map[string]string{
+		"owner": "helm", "name": "loki", "version": "3", "status": "deployed",
+		"kest/project": shortHash(cfg.Project, 16), "kest/deploy": "loki", "kest/deploy-id": shortHash("loki", 16),
+	}
+	c.releases["monitoring"] = []map[string]string{labels}
+	rm, err := planRemove(cfg, "loki", "dev", nil, cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ran := false
+	rm.helm = func(...string) error {
+		ran = true
+		return nil
+	}
+	// Upgraded while the prompt was open.
+	labels["version"] = "4"
+	if err := rm.Run(&bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "helm release loki changed since this plan was made (revision 3 then, 4 now)") || ran {
+		t.Errorf("err = %v, helm ran = %v", err, ran)
+	}
+	// Uninstalled by someone else.
+	c.releases["monitoring"] = nil
+	if err := rm.Run(&bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "revision 3 then, none now") || ran {
+		t.Errorf("err = %v, helm ran = %v", err, ran)
 	}
 }
 
