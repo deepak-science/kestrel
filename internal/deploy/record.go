@@ -409,7 +409,11 @@ func (r *Recorder) startManifest(cfg *config.Config, name string, d config.Deplo
 	home := place.Namespace
 	namespaces, _, err := manifestNamespaces(cfg, d)
 	if err != nil {
-		return fmt.Errorf("%s: %w", name, err)
+		if !place.Off {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		// Opted out: manifests kest can't read are kubectl's to judge, not a reason to stop.
+		_, _ = fmt.Fprintf(r.out, "warning: couldn't look for an old record of %s: %v\n", name, err)
 	}
 	// With records off, the place a record would be is still looked at: one left there would be believed again if records came back on.
 	if place.Off {

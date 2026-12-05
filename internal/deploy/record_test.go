@@ -521,6 +521,14 @@ func TestRecord_Off(t *testing.T) {
 		t.Errorf("output = %q", out.String())
 	}
 
+	// Manifests kest can't parse don't stop an opted-out deploy.
+	f.deny = ""
+	out.Reset()
+	writeTree(t, cfg.ProjectDir(), map[string]string{"k8s/web/broken.yaml": "kind: [unclosed\n"})
+	if _, err := startManifest(cfg, f, "web", &out); err != nil || !strings.Contains(out.String(), "couldn't look for an old record") {
+		t.Errorf("records off, unreadable manifests: err = %v, output = %q", err, out.String())
+	}
+
 	// Found and can't be retired: stop.
 	cfg, f = recordFixture(t)
 	f.put("web", Record{Project: cfg.Project, Deploy: "web", Result: ResultOK})
