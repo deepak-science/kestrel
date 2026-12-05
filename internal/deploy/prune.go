@@ -159,6 +159,8 @@ type pruner struct {
 	claims    []claim
 	// optIn says how a protected kind is opted in, with KIND for the kind. Empty is a deploy's prune_protected:.
 	optIn string
+	// recordNamespace holds the deploy's own record, which a deleted namespace would take along.
+	recordNamespace string
 }
 
 func (p pruner) objectArgs(verb string, o ObjectRef) []string {
@@ -185,7 +187,37 @@ func (p pruner) plan(candidates []ObjectRef) []PruneItem {
 		}
 		return 0
 	})
+	p.guardNamespaces(out)
 	return out
+}
+
+// guardNamespaces holds back a Namespace whose deletion would take along something the plan leaves: deleting a namespace deletes everything in it.
+func (p pruner) guardNamespaces(items []PruneItem) {
+	for i, item := range items {
+		if item.Object.Kind != "Namespace" || item.Action != PruneDelete {
+			continue
+		}
+		ns := item.Object.Name
+		why := ""
+		for _, c := range p.claims {
+			if c.namespace == ns {
+				why = fmt.Sprintf("deploy %q applies objects in it", c.deploy)
+				break
+			}
+		}
+		for _, other := range items {
+			if other.Object.Namespace == ns && other.Action != PruneDelete && other.Action != PruneGone {
+				why = other.Object.ref() + " is being left"
+				break
+			}
+		}
+		if ns == p.recordNamespace {
+			why = "it holds this deploy's record; move the record with record_namespace: first"
+		}
+		if why != "" {
+			items[i].Action, items[i].Why = PruneProtected, "deleting it would delete what is in it, and "+why
+		}
+	}
 }
 
 func (p pruner) judge(o ObjectRef) PruneItem {
@@ -287,6 +319,15 @@ func (p pruner) delete(items []PruneItem) {
 			continue
 		}
 		o := item.Object
+		// Namespaces come last, so what happened to the objects inside is known: one that couldn't be deleted, or turned out to be someone else's, keeps its namespace.
+		if o.Kind == "Namespace" {
+			if left := slices.IndexFunc(items, func(other PruneItem) bool {
+				return other.Object.Namespace == o.Name && (other.Action == PruneFailed || other.Action == PruneForeign)
+			}); left >= 0 {
+				items[i].Action, items[i].Why = PruneFailed, "not deleted, since "+items[left].Object.ref()+" is still in it"
+				continue
+			}
+		}
 		group, _, _ := strings.Cut(o.id(), "|")
 		res, ok := resources[group+"|"+o.Kind]
 		switch {
@@ -381,7 +422,7 @@ func (r *Recorder) Prune(cfg *config.Config, d config.Deploy, applied []ObjectRe
 	if err != nil {
 		return append(applied, candidates...), fmt.Errorf("%s: nothing pruned: %w", name, err)
 	}
-	p := pruner{kubectl: r.kubectl, cluster: r.cluster, self: name, protected: d.PruneProtected, claims: claims}
+	p := pruner{kubectl: r.kubectl, cluster: r.cluster, self: name, protected: d.PruneProtected, claims: claims, recordNamespace: r.namespace}
 	items := p.plan(candidates)
 
 	_, _ = fmt.Fprintln(r.out)
@@ -521,7 +562,7 @@ func prunePlan(cfg *config.Config, name string, d config.Deploy, r *Recorder) ([
 	if err != nil {
 		return nil, err
 	}
-	p := pruner{kubectl: r.kubectl, cluster: r.cluster, self: name, protected: d.PruneProtected, claims: claims}
+	p := pruner{kubectl: r.kubectl, cluster: r.cluster, self: name, protected: d.PruneProtected, claims: claims, recordNamespace: place.Namespace}
 	return slices.DeleteFunc(p.plan(prior), func(i PruneItem) bool { return i.self }), nil
 }
 
