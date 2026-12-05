@@ -25,15 +25,20 @@ type Fingerprinter struct {
 }
 
 func NewFingerprinter(cfg *config.Config) (*Fingerprinter, error) {
-	project := cfg
-	if cfg.Sources.Project != "" {
-		p, err := config.LoadFromPath(cfg.Sources.Project)
+	switch {
+	case cfg.Sources.Project != "":
+		project, err := config.LoadFromPath(cfg.Sources.Project)
 		if err != nil {
 			return nil, err
 		}
-		project = p
+		return &Fingerprinter{cfg: cfg, project: project}, nil
+	case cfg.Sources.Global != "":
+		// Global config alone: its script paths are this machine's, and count by content like any inherited script.
+		project := *cfg
+		project.Helm.DeployScripts = nil
+		return &Fingerprinter{cfg: cfg, project: &project}, nil
 	}
-	return &Fingerprinter{cfg: cfg, project: project}, nil
+	return &Fingerprinter{cfg: cfg, project: cfg}, nil
 }
 
 // fingerprintEntry is the config half of a fingerprint. Fields marshal with omitempty, so a setting kest gains later leaves old fingerprints alone until it is used.

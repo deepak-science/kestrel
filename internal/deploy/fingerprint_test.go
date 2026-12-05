@@ -201,6 +201,30 @@ func TestFingerprint_InheritedScripts(t *testing.T) {
 	}
 }
 
+func TestNewFingerprinter_GlobalOnly(t *testing.T) {
+	dir, cfg := fingerprintTree(t)
+	cfg.Sources = config.Sources{Global: filepath.Join(dir, "global/config.yaml")}
+	t.Chdir(dir)
+
+	of := func(script string) string {
+		t.Helper()
+		writeTree(t, dir, map[string]string{script: "#!/bin/sh\n"})
+		cfg.Helm.DeployScripts = []string{filepath.Join(dir, script)}
+		f, err := NewFingerprinter(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fp, err := f.Of("web")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fp
+	}
+	if of("global/a/hook.sh") != of("global/b/hook.sh") {
+		t.Error("with global config alone, a script's path changed the fingerprint")
+	}
+}
+
 func TestFingerprint_MissingInput(t *testing.T) {
 	dir, cfg := fingerprintTree(t)
 	if err := os.Remove(filepath.Join(dir, "deploys/local.yaml")); err != nil {
