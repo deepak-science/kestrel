@@ -22,6 +22,9 @@ type kubeObject struct {
 		Name            string `json:"name"`
 		Namespace       string `json:"namespace"`
 		UID             string `json:"uid"`
+		OwnerReferences []struct {
+			UID string `json:"uid"`
+		} `json:"ownerReferences"`
 		ResourceVersion string `json:"resourceVersion"`
 		Generation      int64  `json:"generation"`
 	} `json:"metadata"`

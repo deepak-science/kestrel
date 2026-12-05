@@ -133,7 +133,7 @@ func TestPrune(t *testing.T) {
 		t.Errorf("deleted %q, want only the service", got)
 	}
 	// What is held is looked at again next time; the rest is forgotten.
-	if got := refNames(keep); got != "Deployment/web ConfigMap/helm-kept ConfigMap/kept Namespace/old" {
+	if got := refNames(keep); got != "Deployment/web ConfigMap/helm-kept ConfigMap/kept Secret/foreign Namespace/old" {
 		t.Errorf("inventory to keep = %q", got)
 	}
 	for _, want := range []string{
@@ -160,7 +160,7 @@ func TestPrune(t *testing.T) {
 	if err := r.Finish(true, keep); err != nil {
 		t.Fatal(err)
 	}
-	if got := refNames(f.inventory("web", "web")); got != "Deployment/web ConfigMap/helm-kept ConfigMap/kept Namespace/old" {
+	if got := refNames(f.inventory("web", "web")); got != "Deployment/web ConfigMap/helm-kept ConfigMap/kept Namespace/old Secret/foreign" {
 		t.Errorf("inventory written = %q", got)
 	}
 }
@@ -306,6 +306,102 @@ func TestPrune_OwnerOfAKeptObjectIsLeft(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "service/owner in web protected: deleting it would delete persistentvolumeclaim/data in web, which it owns and is being left") {
 		t.Errorf("output:\n%s", out.String())
+	}
+}
+
+// Ownership chains: a owns b owns c. Whatever order they are listed in, holding c holds b, and that holds a.
+func TestPrune_OwnershipChains(t *testing.T) {
+	dep := ref("apps/v1", "Deployment", "web", "web")
+	a, b, c := ref("v1", "ConfigMap", "web", "a"), ref("v1", "ConfigMap", "web", "b"), ref("v1", "ConfigMap", "web", "c")
+	owned := func(o, owner ObjectRef, annotations string) string {
+		return `{"metadata":{"uid":"` + o.UID + `","annotations":{` + annotations + `},"ownerReferences":[{"uid":"` + owner.UID + `"}]}}`
+	}
+	t.Run("a kept leaf holds the whole chain", func(t *testing.T) {
+		cfg, f := pruneFixture(t, dep, a, b, c)
+		f.live["ConfigMap/web/b"] = owned(b, a, "")
+		f.live["ConfigMap/web/c"] = owned(c, b, `"kest/resource-policy":"keep"`)
+		r, _ := startManifest(cfg, f, "web", &bytes.Buffer{})
+		keep, err := r.Prune(cfg, cfg.Deploys["web"], []ObjectRef{dep}, 0)
+		if err != nil || len(f.deleted) != 0 || len(keep) != 4 {
+			t.Errorf("err = %v, deleted = %v, keep = %q", err, f.deleted, refNames(keep))
+		}
+	})
+	t.Run("dependents are deleted before their owners", func(t *testing.T) {
+		cfg, f := pruneFixture(t, dep, a, b, c)
+		f.live["ConfigMap/web/b"] = owned(b, a, "")
+		f.live["ConfigMap/web/c"] = owned(c, b, "")
+		r, _ := startManifest(cfg, f, "web", &bytes.Buffer{})
+		if _, err := r.Prune(cfg, cfg.Deploys["web"], []ObjectRef{dep}, 0); err != nil || strings.Join(f.deleted, " ") != "ConfigMap/web/c ConfigMap/web/b ConfigMap/web/a" {
+			t.Errorf("err = %v, deleted = %v", err, f.deleted)
+		}
+	})
+	t.Run("a dependent that fails to delete keeps its owners", func(t *testing.T) {
+		cfg, f := pruneFixture(t, dep, a, b, c)
+		f.live["ConfigMap/web/b"] = owned(b, a, "")
+		f.live["ConfigMap/web/c"] = owned(c, b, "")
+		r, _ := startManifest(cfg, f, "web", &bytes.Buffer{})
+		f.deny = "configmaps/c"
+		keep, err := r.Prune(cfg, cfg.Deploys["web"], []ObjectRef{dep}, 0)
+		if err == nil || len(f.deleted) != 0 || len(keep) != 4 {
+			t.Errorf("err = %v, deleted = %v, keep = %q", err, f.deleted, refNames(keep))
+		}
+	})
+	t.Run("an owner of something the deploy still applies stays", func(t *testing.T) {
+		cfg, f := pruneFixture(t, dep, a)
+		var out bytes.Buffer
+		r, _ := startManifest(cfg, f, "web", &out)
+		err := r.Close(cfg, cfg.Deploys["web"], &ExecResult{Applied: []ObjectRef{dep}, AppliedOwners: []string{a.UID}}, nil, 0)
+		if err != nil || len(f.deleted) != 0 || !strings.Contains(out.String(), "configmap/a in web protected: deleting it would delete an object the deploy still applies, which it owns") {
+			t.Errorf("err = %v, deleted = %v\n%s", err, f.deleted, out.String())
+		}
+	})
+	t.Run("an owner of something another deploy now applies stays", func(t *testing.T) {
+		// ConfigMap a in namespace one is in deploy two's files.
+		moved := ref("v1", "ConfigMap", "one", "a")
+		cfg, f := pruneFixture(t, dep, a, moved)
+		f.live["ConfigMap/one/a"] = owned(moved, a, "")
+		r, _ := startManifest(cfg, f, "web", &bytes.Buffer{})
+		if _, err := r.Prune(cfg, cfg.Deploys["web"], []ObjectRef{dep}, 0); err != nil || len(f.deleted) != 0 {
+			t.Errorf("err = %v, deleted = %v", err, f.deleted)
+		}
+	})
+	t.Run("a claimed object that can't be read stops every delete", func(t *testing.T) {
+		moved := ref("v1", "ConfigMap", "one", "a")
+		cfg, f := pruneFixture(t, dep, a, moved)
+		r, _ := startManifest(cfg, f, "web", &bytes.Buffer{})
+		f.deny = "get ConfigMap a --namespace one"
+		if _, err := r.Prune(cfg, cfg.Deploys["web"], []ObjectRef{dep}, 0); err == nil || len(f.deleted) != 0 {
+			t.Errorf("err = %v, deleted = %v", err, f.deleted)
+		}
+	})
+}
+
+// A deploy's record lives in a namespace another deploy is pruning.
+func TestPrune_NamespaceHoldingAnotherDeploysRecordIsLeft(t *testing.T) {
+	dep, ns := ref("apps/v1", "Deployment", "web", "web"), ref("v1", "Namespace", "", "records")
+	cfg, f := pruneFixture(t, dep, ns)
+	d := cfg.Deploys["web"]
+	d.PruneProtected = []string{"Namespace"}
+	cfg.Deploys["web"] = d
+	cfg.Deploys["two"] = withRecordNamespace(cfg.Deploys["two"], "records")
+	var out bytes.Buffer
+	r, _ := startManifest(cfg, f, "web", &out)
+	if _, err := r.Prune(cfg, d, []ObjectRef{dep}, 0); err != nil || len(f.deleted) != 0 || !strings.Contains(out.String(), `it holds the record of deploy "two"`) {
+		t.Errorf("err = %v, deleted = %v\n%s", err, f.deleted, out.String())
+	}
+}
+
+// A list that can't be read is left for someone to look at, not written over.
+func TestClose_UnreadableInventoryIsKept(t *testing.T) {
+	dep := ref("apps/v1", "Deployment", "web", "web")
+	cfg, f := pruneFixture(t, dep)
+	f.maps["web/kest-record-web"].Data[inventoryKey] = "not json"
+	r, _ := startManifest(cfg, f, "web", &bytes.Buffer{})
+	if err := r.Close(cfg, cfg.Deploys["web"], &ExecResult{Applied: []ObjectRef{dep}}, nil, 0); err == nil || !strings.Contains(err.Error(), "its inventory can't be read") {
+		t.Errorf("err = %v", err)
+	}
+	if got := f.maps["web/kest-record-web"].Data[inventoryKey]; got != "not json" {
+		t.Errorf("inventory = %q", got)
 	}
 }
 
@@ -653,7 +749,7 @@ func TestPrune_NoRecordedUIDIsLeft(t *testing.T) {
 	var out bytes.Buffer
 	r, _ := startManifest(cfg, f, "web", &out)
 	keep, err := r.Prune(cfg, cfg.Deploys["web"], []ObjectRef{dep}, 0)
-	if err != nil || len(f.deleted) != 0 || refNames(keep) != "Deployment/web" {
+	if err != nil || len(f.deleted) != 0 || refNames(keep) != "Deployment/web Service/web" {
 		t.Errorf("err = %v, deleted = %v, keep = %q", err, f.deleted, refNames(keep))
 	}
 	if !strings.Contains(out.String(), "service/web in web left: the inventory doesn't say which object of that name this deploy applied") {
@@ -669,7 +765,7 @@ func TestPrune_ReplacedBetweenReadAndDelete(t *testing.T) {
 	r, _ := startManifest(cfg, f, "web", &out)
 	f.beforeDelete = func() { f.live["Service/web/web"] = liveJSON("someone-elses") }
 	keep, err := r.Prune(cfg, cfg.Deploys["web"], []ObjectRef{dep}, 0)
-	if err != nil || len(f.deleted) != 0 || refNames(keep) != "Deployment/web" {
+	if err != nil || len(f.deleted) != 0 || refNames(keep) != "Deployment/web Service/web" {
 		t.Errorf("err = %v, deleted = %v, keep = %q", err, f.deleted, refNames(keep))
 	}
 	if !strings.Contains(out.String(), "service/web in web left: it was replaced by another object of the same name while this deploy ran") {
@@ -680,6 +776,7 @@ func TestPrune_ReplacedBetweenReadAndDelete(t *testing.T) {
 	}
 
 	// Deleted by someone else in between: gone is gone.
+	f.live["Service/web/web"] = liveJSON(svc.UID)
 	f.beforeDelete = func() { delete(f.live, "Service/web/web") }
 	r, _ = startManifest(cfg, f, "web", &out)
 	if keep, err := r.Prune(cfg, cfg.Deploys["web"], []ObjectRef{dep}, 0); err != nil || refNames(keep) != "Deployment/web" {
