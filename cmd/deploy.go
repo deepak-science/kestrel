@@ -44,7 +44,8 @@ the executor automatically. The deploy's target determines the cluster — no
 kubeconfig, or EKS.
 
 Use --all to deploy every app (optionally filtered by --target), --changed for
-only the apps whose inputs changed in git, --list to print that selection
+only the apps whose inputs changed in git (--changed=applied: since each was
+last deployed, going by its deploy record), --list to print that selection
 without deploying, --diff for a read-only preview (kubectl diff / helm
 --dry-run), and --force to bypass guards.
 Args after -- are passed through to helm/kubectl.`,
@@ -177,7 +178,37 @@ func diffAndConfirm(name string, d config.Deploy, res deploy.Resolution, extra [
 	return true, nil
 }
 
+// ensureSSOForRecords signs in to the AWS accounts behind the named deploys' targets, ahead of a read of their records.
+// Only deploys with a record on a cluster count. A login that fails is a warning: the read reports that target, and the others are still read.
+func ensureSSOForRecords(names []string) {
+	seen := map[string]bool{}
+	for _, name := range names {
+		if place, err := deploy.PlaceRecord(cfg, name); err != nil || place.Off || place.Unplaced() {
+			continue
+		}
+		res, err := deploy.Resolve(cfg, cfg.Deploys[name].Target)
+		if err != nil || res.AwsProfile == "" || seen[res.AwsProfile] {
+			continue
+		}
+		seen[res.AwsProfile] = true
+		if err := ensureSSOSession(res.AwsProfile); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: no AWS session for profile %s, so its records may not be readable: %v\n", res.AwsProfile, err)
+		}
+	}
+}
+
+// recordCandidates are the deploys a --changed=applied selection will read: all of them, or one target's.
+func recordCandidates(target string) []string {
+	if target != "" {
+		return cfg.DeploysForTarget(target)
+	}
+	return cfg.DeployNames()
+}
+
 func deployAllAppsRun(extra []string) error {
+	if deployChanged == deploy.ChangedApplied {
+		ensureSSOForRecords(recordCandidates(deployTargetFltr))
+	}
 	sel, err := deploy.Select(cfg, deploy.Selection{Target: deployTargetFltr, Changed: deployChanged})
 	if err != nil {
 		return err
@@ -218,7 +249,7 @@ func runDeployScripts(name string, scripts []string) error {
 func init() {
 	deployCmd.Flags().BoolVar(&deployAllApps, "all", false, "deploy all configured apps")
 	deployCmd.Flags().StringVar(&deployTargetFltr, "target", "", "filter apps by target (used with --all, --changed or --list)")
-	deployCmd.Flags().StringVar(&deployChanged, "changed", "", "deploy only apps whose manifests, chart, values, deploy scripts or .kestconfig entry changed vs the merge-base with main/master, or vs a ref (--changed=HEAD~1)")
+	deployCmd.Flags().StringVar(&deployChanged, "changed", "", "deploy only apps whose manifests, chart, values, deploy scripts or .kestconfig entry changed vs the merge-base with main/master, vs a ref (--changed=HEAD~1), or vs what its deploy record says was last applied (--changed=applied, reads the cluster)")
 	deployCmd.Flags().Lookup("changed").NoOptDefVal = "true"
 	deployCmd.Flags().BoolVar(&deployList, "list", false, "print the apps that would be deployed (all, or narrowed by --target / --changed) and deploy nothing")
 	deployCmd.Flags().BoolVar(&deployJSON, "json", false, "with --list, print a JSON array")

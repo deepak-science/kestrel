@@ -286,26 +286,14 @@ func (r *Recorder) startHelm(name string, d config.Deploy, extra []string) error
 	deployID, project := shortHash(name, 16), shortHash(r.rec.Project, 16)
 
 	// helm upgrade --install would take over another deploy's or another project's release and replace its labels without complaint.
-	// Helm reads these and kubectl doesn't, so the lookup below would ask one cluster about a release in another.
-	for _, env := range []string{"HELM_KUBEAPISERVER", "HELM_KUBECONTEXT"} {
-		if os.Getenv(env) != "" && (env == "HELM_KUBEAPISERVER" || !slices.Contains(r.cluster, "--context")) {
-			return fmt.Errorf("%s: %s sends helm to a cluster .kestconfig doesn't name, and the record's checks couldn't follow; unset it, or set records: false on this deploy", name, env)
-		}
+	if env := helmElsewhere(r.cluster); env != "" {
+		return fmt.Errorf("%s: %s sends helm to a cluster .kestconfig doesn't name, and the record's checks couldn't follow; unset it, or set records: false on this deploy", name, env)
 	}
-	// Helm keeps releases where HELM_DRIVER says, and with no --namespace goes where HELM_NAMESPACE says.
-	kind := "secrets"
-	switch driver := os.Getenv("HELM_DRIVER"); driver {
-	case "", "secret", "secrets":
-	case "configmap", "configmaps":
-		kind = "configmaps"
-	default:
-		return fmt.Errorf("%s: HELM_DRIVER=%s keeps releases where kest can't check whose they are; set records: false on this deploy", name, driver)
+	kind, err := helmStore()
+	if err != nil {
+		return fmt.Errorf("%s: %w; set records: false on this deploy", name, err)
 	}
-	args := []string{"get", kind, "-l", "owner=helm,name=" + release, "-o", `jsonpath={range .items[*]}{.metadata.labels}{"\n"}{end}`}
-	if ns := cmp.Or(d.Namespace, os.Getenv("HELM_NAMESPACE")); ns != "" {
-		args = append(args, "--namespace", ns)
-	}
-	stdout, stderr, err := r.kubectl(append(args, r.cluster...), nil)
+	stdout, stderr, err := r.kubectl(append(helmRevisionsArgs(kind, release, d), r.cluster...), nil)
 	if err != nil {
 		return fmt.Errorf("checking whose release %s is: %w\n%s", release, err, strings.TrimSpace(stderr))
 	}
@@ -322,13 +310,9 @@ func (r *Recorder) startHelm(name string, d config.Deploy, extra []string) error
 		_, _ = fmt.Fprintf(r.out, "warning: %s isn't recorded: --labels or --description was passed through, and the record uses both\n", name)
 		return nil
 	}
-	fingerprint := r.rec.Fingerprint
-	if len(fingerprint) > 63 {
-		fingerprint = fingerprint[:63]
-	}
 	labels := []string{
 		"kest/commit=" + labelValue(r.rec.Commit),
-		"kest/fingerprint=" + labelValue(fingerprint),
+		"kest/fingerprint=" + labelFingerprint(r.rec.Fingerprint),
 		"kest/at=" + strconv.FormatInt(recordNow().Unix(), 10),
 		"kest/by=" + labelValue(r.rec.By),
 		"kest/version=" + labelValue(r.rec.Version),
@@ -343,6 +327,41 @@ func (r *Recorder) startHelm(name string, d config.Deploy, extra []string) error
 	}
 	r.helmArgs = []string{"--labels", strings.Join(labels, ","), "--description", helmDescription(r.rec)}
 	return nil
+}
+
+// helmElsewhere names an environment variable that sends helm to a cluster other than the one kubectl is asked about, or "".
+// Helm reads these and kubectl doesn't.
+func helmElsewhere(cluster []string) string {
+	for _, env := range []string{"HELM_KUBEAPISERVER", "HELM_KUBECONTEXT"} {
+		if os.Getenv(env) != "" && (env == "HELM_KUBEAPISERVER" || !slices.Contains(cluster, "--context")) {
+			return env
+		}
+	}
+	return ""
+}
+
+// helmStore is the kind helm keeps releases in, which HELM_DRIVER decides.
+func helmStore() (string, error) {
+	switch driver := os.Getenv("HELM_DRIVER"); driver {
+	case "", "secret", "secrets":
+		return "secrets", nil
+	case "configmap", "configmaps":
+		return "configmaps", nil
+	default:
+		return "", fmt.Errorf("HELM_DRIVER=%s keeps releases where kest can't check whose they are", driver)
+	}
+}
+
+// helmNamespace is where helm puts the release: with no --namespace it goes where HELM_NAMESPACE says.
+func helmNamespace(d config.Deploy) string { return cmp.Or(d.Namespace, os.Getenv("HELM_NAMESPACE")) }
+
+// helmRevisionsArgs lists the labels of every revision of a release, one JSON map per line.
+func helmRevisionsArgs(kind, release string, d config.Deploy) []string {
+	args := []string{"get", kind, "-l", "owner=helm,name=" + release, "-o", `jsonpath={range .items[*]}{.metadata.labels}{"\n"}{end}`}
+	if ns := helmNamespace(d); ns != "" {
+		args = append(args, "--namespace", ns)
+	}
+	return args
 }
 
 // helmDescriptionPrefix marks a revision as kest's. A `helm upgrade` run outside kest carries the labels forward but not this.
@@ -380,6 +399,14 @@ func newestRevision(lines string) map[string]string {
 	return newest
 }
 
+// labelFingerprint is a fingerprint cut to what a label holds, which is shorter than a full one.
+func labelFingerprint(fingerprint string) string {
+	if len(fingerprint) > 63 {
+		fingerprint = fingerprint[:63]
+	}
+	return labelValue(fingerprint)
+}
+
 // labelValue fits s into what a label value allows: 63 of [A-Za-z0-9_.-], alphanumeric at both ends.
 func labelValue(s string) string {
 	var b strings.Builder
@@ -399,6 +426,7 @@ func labelValue(s string) string {
 
 type recordConfigMap struct {
 	Metadata struct {
+		Name            string            `json:"name,omitempty"`
 		ResourceVersion string            `json:"resourceVersion"`
 		Labels          map[string]string `json:"labels"`
 	} `json:"metadata"`

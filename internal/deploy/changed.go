@@ -20,9 +20,15 @@ import (
 type Selection struct {
 	// Target limits to deploys on one target.
 	Target string
-	// Changed limits to deploys whose inputs changed: "true" diffs against the merge-base with main, anything else is a git ref. Empty is off.
+	// Changed limits to deploys whose inputs changed: "true" diffs against the merge-base with main, ChangedApplied compares with each deploy's record, anything else is a git ref. Empty is off.
 	Changed string
+	// Ambient says how ChangedApplied reaches the clusters: credentials from the environment, as kestci has them.
+	Ambient bool
 }
+
+// ChangedApplied is the Changed value that asks the clusters, not git: what differs from what was last applied.
+// A branch of that name is still reachable as refs/heads/applied.
+const ChangedApplied = "applied"
 
 // Selected is what a Selection matched.
 type Selected struct {
@@ -32,6 +38,9 @@ type Selected struct {
 	Ref string
 	// Removed are deploys .kestconfig had at Ref and no longer has. Nothing deploys them; their objects are still on the cluster.
 	Removed []string
+	// Applied is set for a ChangedApplied selection, with the record of every deploy considered, selected or not.
+	Applied bool
+	Records []RecordStatus
 }
 
 // Select applies a Selection to the configured deploys.
@@ -47,6 +56,10 @@ func Select(cfg *config.Config, sel Selection) (Selected, error) {
 			return Selected{}, errors.New("no deploys found")
 		}
 		return Selected{Names: names}, nil
+	}
+
+	if sel.Changed == ChangedApplied {
+		return changedSinceApplied(names, ReadRecords(cfg, names, Policy{Ambient: sel.Ambient}))
 	}
 
 	if err := checkSymlinks(cfg, names); err != nil {
@@ -94,6 +107,25 @@ func changedSince(cfg *config.Config, names []string, ref string) (Selected, err
 		}
 	}
 	out.Names = changedDeploys(cfg, now, old, configChanged, names, files)
+	return out, nil
+}
+
+// changedSinceApplied narrows names to the deploys whose record doesn't say the tree is what was last applied.
+// A deploy with records off has nothing to compare, and skipping or redeploying it unasked would both be guesses, so it is refused.
+func changedSinceApplied(names []string, records []RecordStatus) (Selected, error) {
+	out := Selected{Applied: true, Records: records}
+	var off []string
+	for _, st := range records {
+		switch {
+		case st.Off:
+			off = append(off, st.Name)
+		case st.Changed():
+			out.Names = append(out.Names, st.Name)
+		}
+	}
+	if len(off) > 0 {
+		return Selected{}, fmt.Errorf("--changed=%s can't say whether these deploys changed, since they keep no record (records: false): %s\nselect a target without them with --target, or deploy them by name", ChangedApplied, strings.Join(off, ", "))
+	}
 	return out, nil
 }
 
@@ -257,11 +289,21 @@ func PrintSelection(w io.Writer, names []string, asJSON bool) error {
 	return nil
 }
 
-// Notes are the lines a Changed selection reports before acting: removed deploys, and nothing having changed.
+// Notes are the lines a Changed selection reports before acting: removed deploys, why each deploy was selected against its record, and nothing having changed.
 func (s Selected) Notes() []string {
 	var notes []string
 	for _, name := range s.Removed {
 		notes = append(notes, fmt.Sprintf("note: deploy %q was removed from .kestconfig since %s; nothing deploys it now, and its objects are still on the cluster", name, shortRef(s.Ref)))
+	}
+	if s.Applied {
+		for _, st := range s.Records {
+			if st.Changed() {
+				notes = append(notes, fmt.Sprintf("%s: %s", st.Name, st.Reason))
+			}
+		}
+		if len(s.Names) == 0 {
+			notes = append(notes, "no deploys changed since they were last applied")
+		}
 	}
 	if s.Ref != "" && len(s.Names) == 0 {
 		notes = append(notes, fmt.Sprintf("no deploys changed since %s", shortRef(s.Ref)))

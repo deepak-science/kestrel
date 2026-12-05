@@ -413,7 +413,7 @@ func TestRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.Sources.Project = filepath.Join(dir, ".kestconfig")
-	rows := Rows(cfg, cfg.DeployNames())
+	rows := Rows(cfg, cfg.DeployNames(), nil)
 	var b bytes.Buffer
 	PrintRows(&b, rows)
 	got := b.String()
