@@ -56,6 +56,11 @@ func Select(cfg *config.Config, sel Selection) (Selected, error) {
 	if ref == "true" {
 		ref = ""
 	}
+	return changedSince(cfg, names, ref)
+}
+
+// changedSince narrows names to the deploys with an input, or a config entry, that differs between ref and the working tree. An empty ref is the merge-base with main.
+func changedSince(cfg *config.Config, names []string, ref string) (Selected, error) {
 	ch, err := swoop.ChangedFiles(cfg.ProjectDir(), ref)
 	if err != nil {
 		return Selected{}, fmt.Errorf("detecting changed deploys: %w", err)

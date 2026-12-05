@@ -367,6 +367,22 @@ func TestRows(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	config.SetGlobalConfigPath(filepath.Join(t.TempDir(), "none.yaml"))
+	t.Cleanup(func() { config.SetGlobalConfigPath("") })
+	const committed = `deploys:
+  web: {manifests: k8s/web, target: dev}
+  db: {manifests: k8s/db, target: dev}
+  cache: {manifests: k8s/cache, target: dev, namespace: cache}
+  grafana: {chart: grafana, repo: https://charts.example.com, version: "7.3.0", target: prod}
+  loki: {chart: loki, repo: https://charts.example.com, version: "6.0.0", target: prod}
+`
+	writeConfig := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, ".kestconfig"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeConfig(committed)
 	write("k8s/web/10-deployment.yaml")
 	write("k8s/db/10-statefulset.yaml")
 	git("init", "-q", "-b", "main")
@@ -375,16 +391,15 @@ func TestRows(t *testing.T) {
 	// Untracked, in a directory git would otherwise report as one entry; and a rename, dirty on both sides.
 	write("k8s/cache/10-deployment.yaml")
 	git("mv", "k8s/db/10-statefulset.yaml", "k8s/moved.yaml")
+	// An uncommitted version bump exists only in .kestconfig, and dirties that deploy alone.
+	edited := strings.Replace(committed, `"7.3.0"`, `"8.0.0"`, 1)
+	writeConfig(edited)
 
-	cfg := &config.Config{
-		Sources: config.Sources{Project: filepath.Join(dir, ".kestconfig")},
-		Deploys: map[string]config.Deploy{
-			"web":     {Target: "dev", Manifests: "k8s/web"},
-			"db":      {Target: "dev", Manifests: "k8s/db"},
-			"cache":   {Target: "dev", Manifests: "k8s/cache", Namespace: "cache"},
-			"grafana": {Target: "prod", Chart: "grafana", Repo: "https://charts.example.com", Version: "8.0.0"},
-		},
+	cfg, err := config.Parse([]byte(edited))
+	if err != nil {
+		t.Fatal(err)
 	}
+	cfg.Sources.Project = filepath.Join(dir, ".kestconfig")
 	rows := Rows(cfg, cfg.DeployNames())
 	var b bytes.Buffer
 	PrintRows(&b, rows)
@@ -393,9 +408,10 @@ func TestRows(t *testing.T) {
 		"NAME     KIND      TARGET  NAMESPACE  SOURCE     VERSION  DIRTY",
 		"cache    manifest  dev     cache      k8s/cache  -        *",
 		"db       manifest  dev     -          k8s/db     -        *",
-		"grafana  helm      prod    -          grafana    8.0.0    \n",
+		"grafana  helm      prod    -          grafana    8.0.0    *",
+		"loki     helm      prod    -          loki       6.0.0    \n",
 		"web      manifest  dev     -          k8s/web    -        \n",
-		"4 deploy(s)",
+		"5 deploy(s)",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("table missing %q:\n%s", want, got)

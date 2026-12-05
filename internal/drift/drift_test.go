@@ -157,9 +157,16 @@ func TestSweep_Init(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bad.AbsPath, "fake-init-fails"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	items := Sweep{Cfg: &config.Config{}, BaseDir: t.TempDir(), Init: true, Progress: &bytes.Buffer{}}.Run([]swoop.Root{ok, bad}, nil)
-	if items[0].Status != Clean {
-		t.Errorf("initialized root = %+v, want clean", items[0])
+	cfg := &config.Config{
+		Targets: map[string]config.TargetConfig{"dev": {}},
+		Roots:   map[string]config.RootConfig{"dev/dns": {Target: "dev"}},
+	}
+	items := Sweep{Cfg: cfg, BaseDir: t.TempDir(), Init: true, Progress: &bytes.Buffer{}}.Run([]swoop.Root{ok, bad}, nil)
+	if items[0].Status != Clean || items[0].Target != "" {
+		t.Errorf("initialized, unbound root = %+v, want clean with no target", items[0])
+	}
+	if items[1].Target != "dev" {
+		t.Errorf("failed init of a bound root has target %q, want dev", items[1].Target)
 	}
 	if items[1].Status != Error || !strings.Contains(items[1].Error, "Failed to query available provider packages") {
 		t.Errorf("failed init = %+v", items[1])

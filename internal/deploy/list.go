@@ -3,10 +3,10 @@ package deploy
 import (
 	"fmt"
 	"io"
+	"slices"
 	"text/tabwriter"
 
 	"github.com/deepak-science/kestrel/internal/config"
-	"github.com/deepak-science/kestrel/internal/swoop"
 )
 
 // Row is one deploy as `kest deploy list` shows it. Everything comes from config and git; no cluster is asked.
@@ -23,21 +23,16 @@ type Row struct {
 	Dirty bool
 }
 
-// Rows describes the named deploys. Outside a git repo nothing is dirty.
+// Rows describes the named deploys. Outside a git repo, or before the first commit, nothing is dirty.
 func Rows(cfg *config.Config, names []string) []Row {
-	dirty, _ := swoop.DirtyFiles(cfg.ProjectDir())
+	// Dirty is --changed against HEAD, so an uncommitted edit to a deploy's .kestconfig entry counts like one to its files.
+	dirty, _ := changedSince(cfg, names, "HEAD")
 	rows := make([]Row, 0, len(names))
 	for _, name := range names {
 		d := cfg.Deploys[name]
-		r := Row{Name: name, Kind: d.Kind(), Target: d.Target, Namespace: d.Namespace, Source: d.Manifests, Version: d.Version}
+		r := Row{Name: name, Kind: d.Kind(), Target: d.Target, Namespace: d.Namespace, Source: d.Manifests, Version: d.Version, Dirty: slices.Contains(dirty.Names, name)}
 		if d.Chart != "" {
 			r.Source = d.Chart
-		}
-		for _, f := range dirty {
-			if isInput(cfg, d, f) {
-				r.Dirty = true
-				break
-			}
 		}
 		rows = append(rows, r)
 	}

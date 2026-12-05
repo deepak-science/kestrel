@@ -189,22 +189,6 @@ func gitStatusFiles(dir string) ([]string, error) {
 	return files, nil
 }
 
-// DirtyFiles returns the absolute paths of files with uncommitted changes in the repo holding dir, untracked ones included.
-func DirtyFiles(dir string) ([]string, error) {
-	repoRoot, err := repoRootFrom(dir)
-	if err != nil {
-		return nil, err
-	}
-	files, err := gitStatusFiles(dir)
-	if err != nil {
-		return nil, err
-	}
-	for i, f := range files {
-		files[i] = filepath.Join(repoRoot, f)
-	}
-	return files, nil
-}
-
 // EnrichGitStatus sets GitDirty on each root that has uncommitted changes.
 func EnrichGitStatus(roots []Root, baseDir string) {
 	dirty := DirtyRoots(roots, baseDir)

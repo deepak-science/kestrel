@@ -97,7 +97,7 @@ func (s Sweep) Run(roots []swoop.Root, deploys []string) []Item {
 			defer func() { <-sem; wg.Done() }()
 			var it Item
 			if err, ok := failedInit[i]; ok {
-				it = Item{Kind: "root", Name: j.root.Path, Status: Error, Error: err.Error()}
+				it = Item{Kind: "root", Name: j.root.Path, Target: s.Cfg.RootTarget(j.root.Path), Status: Error, Error: err.Error()}
 			} else if j.root != nil {
 				it, plans[i] = s.checkRoot(*j.root)
 			} else {
