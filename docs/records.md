@@ -1,6 +1,6 @@
 # Deploy records — design
 
-Status: **proposed, not implemented.** The claims under "Spike results" were run against a disposable local cluster (Kubernetes 1.35, kubectl 1.37, helm 3.17.3 and 4.3.1). Open decisions are listed at the end.
+Status: **partly implemented.** Records are written (steps 1 and 2 under "Order of work"); nothing reads them yet, so `deploy list --records` and `--changed=applied` don't exist. The claims under "Spike results" were run against a disposable local cluster (Kubernetes 1.35, kubectl 1.37, helm 3.17.3 and 4.3.1). Open decisions are listed at the end.
 
 ## Problem
 

@@ -1,0 +1,482 @@
+package deploy
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/deepak-science/kestrel/internal/config"
+)
+
+func TestNormalizeRemote(t *testing.T) {
+	for remote, want := range map[string]string{
+		"git@github.com:example/platform.git":                "github.com/example/platform",
+		"https://github.com/example/platform":                "github.com/example/platform",
+		"https://user:token@github.com/example/platform.git": "github.com/example/platform",
+		"ssh://git@git.example.com:2222/team/platform.git/":  "git.example.com/team/platform",
+		"/srv/git/platform.git":                              "",
+		"":                                                   "",
+	} {
+		if got := normalizeRemote(remote); got != want {
+			t.Errorf("normalizeRemote(%q) = %q, want %q", remote, got, want)
+		}
+	}
+}
+
+func TestRecordName(t *testing.T) {
+	long := strings.Repeat("a", 60)
+	for key, want := range map[string]string{
+		"web":          "kest-record-web",
+		"Foo":          "kest-record-foo-" + shortHash("Foo", 8),
+		"team/web_api": "kest-record-teamwebapi-" + shortHash("team/web_api", 8),
+		long:           "kest-record-" + long[:42] + "-" + shortHash(long, 8),
+		"___":          "kest-record-" + shortHash("___", 8),
+	} {
+		got := recordName(key)
+		if got != want {
+			t.Errorf("recordName(%q) = %q, want %q", key, got, want)
+		}
+		if len(got) > 63 {
+			t.Errorf("recordName(%q) is %d characters", key, len(got))
+		}
+	}
+}
+
+func TestLabelValue(t *testing.T) {
+	for in, want := range map[string]string{
+		"1.6.0":                  "1.6.0",
+		"(devel)":                "devel",
+		"v1.0.0+dirty":           "v1.0.0_dirty",
+		strings.Repeat("a", 70):  strings.Repeat("a", 63),
+		"":                       "",
+		"github.com/example/app": "github.com_example_app",
+	} {
+		if got := labelValue(in); got != want {
+			t.Errorf("labelValue(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// fakeCluster stands in for kubectl: ConfigMaps by namespace/name, with resourceVersions, and helm release labels.
+type fakeCluster struct {
+	t        *testing.T
+	maps     map[string]*recordConfigMap
+	version  int
+	releases string
+	// deny fails any call whose arguments contain it.
+	deny  string
+	calls []string
+}
+
+func (f *fakeCluster) kubectl(args []string, stdin []byte) (string, string, error) {
+	f.calls = append(f.calls, strings.Join(args, " "))
+	if f.deny != "" && strings.Contains(strings.Join(args, " "), f.deny) {
+		return "", "Error from server (Forbidden): forbidden", errors.New("exit status 1")
+	}
+	switch {
+	case args[0] == "get" && args[1] == "secrets":
+		return f.releases, "", nil
+	case args[0] == "get" && args[1] == "configmap":
+		cm := f.maps[args[4]+"/"+args[2]]
+		if cm == nil {
+			return "", "", nil
+		}
+		out, _ := json.Marshal(cm)
+		return string(out), "", nil
+	case args[0] == "apply":
+		var in struct {
+			Metadata struct {
+				Name, Namespace, ResourceVersion string
+				Labels                           map[string]string
+			}
+			Data map[string]string
+		}
+		if err := json.Unmarshal(stdin, &in); err != nil {
+			f.t.Fatal(err)
+		}
+		key := in.Metadata.Namespace + "/" + in.Metadata.Name
+		if old := f.maps[key]; in.Metadata.ResourceVersion != "" && (old == nil || old.Metadata.ResourceVersion != in.Metadata.ResourceVersion) {
+			return "", "the object has been modified", errors.New("exit status 1")
+		}
+		f.version++
+		cm := &recordConfigMap{Data: in.Data}
+		cm.Metadata.Labels, cm.Metadata.ResourceVersion = in.Metadata.Labels, strconv.Itoa(f.version)
+		f.maps[key] = cm
+		out, _ := json.Marshal(cm)
+		return string(out), "", nil
+	}
+	f.t.Fatalf("unexpected kubectl %v", args)
+	return "", "", nil
+}
+
+func (f *fakeCluster) record(namespace, deploy string) *Record {
+	cm := f.maps[namespace+"/"+recordName(deploy)]
+	if cm == nil {
+		return nil
+	}
+	var rec Record
+	if err := json.Unmarshal([]byte(cm.Data[recordKey]), &rec); err != nil {
+		f.t.Fatal(err)
+	}
+	return &rec
+}
+
+func (f *fakeCluster) put(namespace string, rec Record) {
+	f.version++
+	body, _ := json.Marshal(rec)
+	cm := &recordConfigMap{Data: map[string]string{recordKey: string(body)}}
+	cm.Metadata.Labels, cm.Metadata.ResourceVersion = map[string]string{recordLabel: "true"}, strconv.Itoa(f.version)
+	f.maps[namespace+"/"+recordName(rec.Deploy)] = cm
+}
+
+func recordFixture(t *testing.T) (*config.Config, *fakeCluster) {
+	t.Helper()
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{
+		"k8s/web/10-deployment.yaml": "kind: Deployment\nmetadata:\n  name: web\n  namespace: web\n",
+		"k8s/two/a.yaml":             "kind: ConfigMap\nmetadata:\n  name: a\n  namespace: one\n",
+		"k8s/two/b.yaml":             "kind: ConfigMap\nmetadata:\n  name: b\n  namespace: two\n",
+		"k8s/taken/a.yaml":           "kind: ConfigMap\nmetadata:\n  name: kest-record-taken\n  namespace: web\n",
+	})
+	cfg := &config.Config{
+		Project: "github.com/example/platform",
+		Sources: config.Sources{Project: filepath.Join(dir, ".kestconfig")},
+		Targets: map[string]config.TargetConfig{"dev": {Cluster: "eks-dev"}},
+		Deploys: map[string]config.Deploy{
+			"web":   {Target: "dev", Manifests: "k8s/web"},
+			"two":   {Target: "dev", Manifests: "k8s/two"},
+			"taken": {Target: "dev", Manifests: "k8s/taken"},
+		},
+	}
+	return cfg, &fakeCluster{t: t, maps: map[string]*recordConfigMap{}}
+}
+
+func startManifest(cfg *config.Config, f *fakeCluster, name string, out *bytes.Buffer) (*Recorder, error) {
+	place, err := PlaceRecord(cfg, name)
+	if err != nil {
+		return nil, err
+	}
+	d := cfg.Deploys[name]
+	r := &Recorder{out: out, kubectl: f.kubectl, cluster: []string{"--context", "eks-dev"}}
+	r.rec = Record{Schema: RecordSchema, Project: cfg.Project, Deploy: name, Target: d.Target, Commit: "c0ffee", Fingerprint: "v1-new", By: "kest"}
+	return r, r.startManifest(cfg, name, d, place)
+}
+
+func TestRecord_FirstDeploy(t *testing.T) {
+	cfg, f := recordFixture(t)
+	var out bytes.Buffer
+	r, err := startManifest(cfg, f, "web", &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.maps) != 0 {
+		t.Error("a first deploy wrote before applying")
+	}
+	r.Finish(true)
+	got := f.record("web", "web")
+	if got == nil || got.Result != ResultOK || got.Fingerprint != "v1-new" || got.LastOK != nil {
+		t.Errorf("record after a first deploy = %+v", got)
+	}
+	if cm := f.maps["web/kest-record-web"]; cm.Metadata.Labels[recordLabel] != "true" {
+		t.Errorf("labels = %v", cm.Metadata.Labels)
+	}
+	if out.Len() != 0 {
+		t.Errorf("unexpected output: %s", out.String())
+	}
+	for _, call := range f.calls {
+		if !strings.HasSuffix(call, "--context eks-dev") {
+			t.Errorf("kubectl call without the target's context: %s", call)
+		}
+	}
+}
+
+func TestRecord_MarksThenFinishes(t *testing.T) {
+	cfg, f := recordFixture(t)
+	f.put("web", Record{Project: cfg.Project, Deploy: "web", Result: ResultOK, Fingerprint: "v1-old"})
+	var out bytes.Buffer
+	r, err := startManifest(cfg, f, "web", &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marked := f.record("web", "web")
+	if marked.Result != ResultAttempting || marked.Fingerprint != "v1-new" || marked.LastOK == nil || marked.LastOK.Fingerprint != "v1-old" {
+		t.Errorf("record while deploying = %+v", marked)
+	}
+
+	r.Finish(false)
+	failed := f.record("web", "web")
+	if failed.Result != ResultFailed || failed.LastOK == nil || failed.LastOK.Fingerprint != "v1-old" {
+		t.Errorf("record after a failed deploy = %+v", failed)
+	}
+
+	// The next attempt keeps the same last good record, not the failure.
+	r, err = startManifest(cfg, f, "web", &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.record("web", "web"); got.LastOK == nil || got.LastOK.Fingerprint != "v1-old" {
+		t.Errorf("last_ok after a failure then a new attempt = %+v", got.LastOK)
+	}
+	r.Finish(true)
+	if got := f.record("web", "web"); got.Result != ResultOK || got.LastOK != nil {
+		t.Errorf("record after success = %+v", got)
+	}
+}
+
+func TestRecord_StopsBeforeTheDeploy(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(cfg *config.Config, f *fakeCluster)
+		app   string
+		want  string
+	}{
+		{name: "lookup refused", app: "web", want: "can't read its record", setup: func(_ *config.Config, f *fakeCluster) { f.deny = "get configmap" }},
+		{name: "existing record can't be marked", app: "web", want: "can't be marked", setup: func(cfg *config.Config, f *fakeCluster) {
+			f.put("web", Record{Project: cfg.Project, Deploy: "web", Result: ResultOK})
+			f.deny = "apply"
+		}},
+		{name: "another project's record", app: "web", want: `written by project "github.com/example/other"`, setup: func(_ *config.Config, f *fakeCluster) {
+			f.put("web", Record{Project: "github.com/example/other", Deploy: "web", Result: ResultOK})
+		}},
+		{name: "another deploy's record under the same name", app: "web", want: `belongs to deploy "Web"`, setup: func(cfg *config.Config, f *fakeCluster) {
+			f.put("web", Record{Project: cfg.Project, Deploy: "web", Result: ResultOK})
+			var rec Record
+			cm := f.maps["web/kest-record-web"]
+			_ = json.Unmarshal([]byte(cm.Data[recordKey]), &rec)
+			rec.Deploy = "Web"
+			body, _ := json.Marshal(rec)
+			cm.Data[recordKey] = string(body)
+		}},
+		{name: "a ConfigMap of that name that isn't a record", app: "web", want: "isn't a kest record", setup: func(_ *config.Config, f *fakeCluster) {
+			f.maps["web/kest-record-web"] = &recordConfigMap{Data: map[string]string{"k": "v"}}
+		}},
+		{name: "the manifests define the record's name", app: "taken", want: "rename it", setup: func(*config.Config, *fakeCluster) {}},
+	} {
+		cfg, f := recordFixture(t)
+		tc.setup(cfg, f)
+		before := fmt.Sprint(f.maps)
+		var out bytes.Buffer
+		_, err := startManifest(cfg, f, tc.app, &out)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want it to mention %q", tc.name, err, tc.want)
+		}
+		if tc.name != "another deploy's record under the same name" && fmt.Sprint(f.maps) != before {
+			t.Errorf("%s: the cluster changed", tc.name)
+		}
+	}
+}
+
+func TestRecord_FirstWriteRefusedIsAWarning(t *testing.T) {
+	cfg, f := recordFixture(t)
+	var out bytes.Buffer
+	r, err := startManifest(cfg, f, "web", &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.deny = "apply"
+	r.Finish(true)
+	if !strings.Contains(out.String(), "warning: web: its record in namespace web wasn't written") || !strings.Contains(out.String(), "Forbidden") {
+		t.Errorf("output = %q", out.String())
+	}
+}
+
+func TestRecord_OvertakenDeployLosesTheWrite(t *testing.T) {
+	cfg, f := recordFixture(t)
+	f.put("web", Record{Project: cfg.Project, Deploy: "web", Result: ResultOK, Fingerprint: "v1-old"})
+	var out bytes.Buffer
+	slow, err := startManifest(cfg, f, "web", &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fast, err := startManifest(cfg, f, "web", &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fast.rec.Fingerprint = "v1-newer"
+	fast.Finish(true)
+	slow.Finish(true)
+	if got := f.record("web", "web"); got.Fingerprint != "v1-newer" {
+		t.Errorf("the overtaken deploy's record won: %+v", got)
+	}
+	if !strings.Contains(out.String(), "wasn't written") {
+		t.Errorf("no warning for the lost write: %q", out.String())
+	}
+}
+
+func TestRecord_UnplacedWritesNothing(t *testing.T) {
+	cfg, f := recordFixture(t)
+	var out bytes.Buffer
+	r, err := startManifest(cfg, f, "two", &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Finish(true)
+	if len(f.maps) != 0 {
+		t.Errorf("an unplaced deploy wrote %v", f.maps)
+	}
+}
+
+// A record left where the placement used to be would be believed again if the placement went back.
+func TestRecord_RetiresARecordLeftBehind(t *testing.T) {
+	cfg, f := recordFixture(t)
+	f.put("one", Record{Project: cfg.Project, Deploy: "two", Result: ResultOK, Fingerprint: "v1-old"})
+	// Not this project's, so not this deploy's to retire.
+	f.put("two", Record{Project: "github.com/example/other", Deploy: "two", Result: ResultOK})
+	cfg.RecordNamespace = "records"
+	var out bytes.Buffer
+	r, err := startManifest(cfg, f, "two", &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Finish(true)
+	if got := f.record("one", "two"); got.Result != ResultOff || got.Fingerprint != "v1-old" {
+		t.Errorf("record left behind = %+v", got)
+	}
+	if got := f.record("two", "two"); got.Result != ResultOK {
+		t.Errorf("another project's record was touched: %+v", got)
+	}
+	if got := f.record("records", "two"); got == nil || got.Result != ResultOK {
+		t.Errorf("record at the new placement = %+v", got)
+	}
+}
+
+func TestRecord_Off(t *testing.T) {
+	off := false
+	cfg, f := recordFixture(t)
+	f.put("web", Record{Project: cfg.Project, Deploy: "web", Result: ResultOK, Fingerprint: "v1-old"})
+	cfg.Records = &off
+	var out bytes.Buffer
+	r, err := startManifest(cfg, f, "web", &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Finish(true)
+	if got := f.record("web", "web"); got.Result != ResultOff || got.Fingerprint != "v1-old" {
+		t.Errorf("record after a deploy with records off = %+v", got)
+	}
+
+	// Already off: nothing more to write.
+	writes := len(f.calls)
+	if _, err := startManifest(cfg, f, "web", &out); err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(f.calls[writes:], func(c string) bool { return strings.HasPrefix(c, "apply") }) {
+		t.Error("a record already off was written again")
+	}
+
+	// A lookup that fails can't tell whether a record exists: warn and go on.
+	f.deny = "get configmap"
+	out.Reset()
+	if _, err := startManifest(cfg, f, "web", &out); err != nil {
+		t.Errorf("records off, lookup refused: %v", err)
+	}
+	if !strings.Contains(out.String(), "warning: couldn't check web") {
+		t.Errorf("output = %q", out.String())
+	}
+
+	// Found and can't be retired: stop.
+	cfg, f = recordFixture(t)
+	f.put("web", Record{Project: cfg.Project, Deploy: "web", Result: ResultOK})
+	cfg.Records = &off
+	f.deny = "apply"
+	if _, err := startManifest(cfg, f, "web", &out); err == nil || !strings.Contains(err.Error(), "can't be retired") {
+		t.Errorf("records off, record can't be retired: err = %v", err)
+	}
+}
+
+func startHelm(f *fakeCluster, name string, d config.Deploy, extra []string, out *bytes.Buffer) (*Recorder, error) {
+	r := &Recorder{out: out, kubectl: f.kubectl}
+	r.rec = Record{Project: "github.com/example/platform", Repo: "github.com/example/platform", Path: "apps", Deploy: name, Commit: "3f2a9c1e5b7d4a6c8e0f", Fingerprint: "v1-" + strings.Repeat("a", 64), By: "kestci", Version: "2.0.0", Flags: RecordFlags{ExtraArgs: len(extra) > 0}}
+	return r, r.startHelm(name, d, extra)
+}
+
+func TestRecord_HelmArgs(t *testing.T) {
+	f := &fakeCluster{t: t}
+	var out bytes.Buffer
+	r, err := startHelm(f, "Web", config.Deploy{Chart: "charts/app", Namespace: "web", ReleaseName: "web"}, nil, &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := r.HelmArgs()
+	if len(args) != 4 || args[0] != "--labels" || args[2] != "--description" {
+		t.Fatalf("args = %v", args)
+	}
+	labels := map[string]string{}
+	for _, kv := range strings.Split(args[1], ",") {
+		k, v, _ := strings.Cut(kv, "=")
+		labels[k] = v
+		if len(v) > 63 {
+			t.Errorf("label %s is %d characters", k, len(v))
+		}
+	}
+	for k, want := range map[string]string{
+		"kest/commit":      "3f2a9c1e5b7d4a6c8e0f",
+		"kest/fingerprint": "v1-" + strings.Repeat("a", 60),
+		"kest/by":          "kestci",
+		"kest/version":     "2.0.0",
+		"kest/dirty":       "false",
+		"kest/deploy":      "web-" + shortHash("Web", 8),
+		"kest/deploy-id":   shortHash("Web", 16),
+		"kest/project":     shortHash("github.com/example/platform", 16),
+		"kest/extra-args":  "false",
+	} {
+		if labels[k] != want {
+			t.Errorf("label %s = %q, want %q", k, labels[k], want)
+		}
+	}
+	if args[3] != "kest 3f2a9c1e5b7d github.com/example/platform github.com/example/platform/apps" {
+		t.Errorf("description = %q", args[3])
+	}
+	if !strings.Contains(f.calls[0], "owner=helm,name=web") || !strings.Contains(f.calls[0], "--namespace web") {
+		t.Errorf("release lookup = %q", f.calls[0])
+	}
+
+	// The passthrough flags the record needs are the user's when given.
+	r, err = startHelm(f, "web", config.Deploy{Chart: "charts/app"}, []string{"--description=mine"}, &out)
+	if err != nil || r.HelmArgs() != nil || !strings.Contains(out.String(), "isn't recorded") {
+		t.Errorf("with --description passed through: args %v, err %v, output %q", r.HelmArgs(), err, out.String())
+	}
+}
+
+func TestRecord_HelmRefusesAnotherOwner(t *testing.T) {
+	release := func(version int, deployID, project string) string {
+		labels, _ := json.Marshal(map[string]string{"owner": "helm", "version": strconv.Itoa(version), "kest/deploy": "x", "kest/deploy-id": deployID, "kest/project": project})
+		return string(labels) + "\n"
+	}
+	mine, here := shortHash("web", 16), shortHash("github.com/example/platform", 16)
+	var out bytes.Buffer
+	for _, tc := range []struct{ name, releases, want string }{
+		{"no release yet", "", ""},
+		{"a release made outside kest", `{"owner":"helm","version":"3"}` + "\n", ""},
+		{"this deploy's release", release(2, mine, here), ""},
+		{"another deploy's release", release(2, "ffff", here), "belongs to another kest deploy"},
+		{"another project's release", release(2, mine, "ffff"), "another project"},
+		// Only the newest revision speaks for the release.
+		{"an old revision was someone else's", release(1, "ffff", "ffff") + release(10, mine, here), ""},
+	} {
+		f := &fakeCluster{t: t, releases: tc.releases}
+		_, err := startHelm(f, "web", config.Deploy{Chart: "charts/app"}, nil, &out)
+		if (tc.want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: err = %v, want %q", tc.name, err, tc.want)
+		}
+	}
+
+	f := &fakeCluster{t: t, deny: "get secrets"}
+	if _, err := startHelm(f, "web", config.Deploy{Chart: "charts/app"}, nil, &out); err == nil {
+		t.Error("a refused release lookup didn't stop the deploy")
+	}
+}
+
+func TestHelmArgs_RecordGoesAheadOfPassthrough(t *testing.T) {
+	d := config.Deploy{Chart: "charts/app", Target: "dev"}
+	args := helmArgs("web", d, Resolution{}, ActionApply, append([]string{"--labels", "kest/by=kest"}, "--set", "a=b"))
+	if i, j := slices.Index(args, "--labels"), slices.Index(args, "--set"); i < 0 || j < i {
+		t.Errorf("args = %v", args)
+	}
+}

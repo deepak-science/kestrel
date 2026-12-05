@@ -46,6 +46,8 @@ type Config struct {
 
 	Guards GuardsConfig `yaml:"guards,omitempty"`
 
+	// Project names the project in deploy records, so two projects' records can be told apart (project config). Empty uses the origin remote.
+	Project string `yaml:"project,omitempty"`
 	// Records is whether a deploy writes a record of itself to the cluster (project config). nil is on; a target or a deploy can override it.
 	Records *bool `yaml:"records,omitempty"`
 	// RecordNamespace is where a manifest deploy's record goes when neither the deploy nor its target says and its manifests don't settle on one namespace (project config).
@@ -181,7 +183,7 @@ func (d Deploy) Validate(name string) error {
 		if d.Chart != "" {
 			return fmt.Errorf("deploy %q: record_namespace applies to manifests: deploys only; a helm deploy's record is its release", name)
 		}
-		if !isDNSLabel(d.RecordNamespace) {
+		if !IsDNSLabel(d.RecordNamespace) {
 			return fmt.Errorf("deploy %q: record_namespace %q is not a namespace name", name, d.RecordNamespace)
 		}
 	}
@@ -555,6 +557,7 @@ func compose(user, project *Config) *Config {
 	out.Coverage = project.Coverage
 	out.Snapshot = project.Snapshot
 	// Records are a property of the project's deploys: a machine's global config can't turn them off or move them.
+	out.Project = project.Project
 	out.Records = project.Records
 	out.RecordNamespace = project.RecordNamespace
 
@@ -678,19 +681,19 @@ func (c *Config) validateRoots() error {
 
 // validateRecords checks the record_namespace settings above the deploys; Deploy.Validate checks a deploy's own.
 func (c *Config) validateRecords() error {
-	if c.RecordNamespace != "" && !isDNSLabel(c.RecordNamespace) {
+	if c.RecordNamespace != "" && !IsDNSLabel(c.RecordNamespace) {
 		return fmt.Errorf("record_namespace %q is not a namespace name", c.RecordNamespace)
 	}
 	for _, name := range sortedKeys(c.Targets) {
-		if ns := c.Targets[name].RecordNamespace; ns != "" && !isDNSLabel(ns) {
+		if ns := c.Targets[name].RecordNamespace; ns != "" && !IsDNSLabel(ns) {
 			return fmt.Errorf("targets.%s: record_namespace %q is not a namespace name", name, ns)
 		}
 	}
 	return nil
 }
 
-// isDNSLabel reports whether s can name a namespace: at most 63 of [a-z0-9-], starting and ending alphanumeric.
-func isDNSLabel(s string) bool {
+// IsDNSLabel reports whether s can name a namespace: at most 63 of [a-z0-9-], starting and ending alphanumeric.
+func IsDNSLabel(s string) bool {
 	if s == "" || len(s) > 63 || s[0] == '-' || s[len(s)-1] == '-' {
 		return false
 	}

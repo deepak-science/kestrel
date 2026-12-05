@@ -93,22 +93,6 @@ func ciDeploySingleApp(name string, extra []string) error {
 		return err
 	}
 
-	snapshotted := action == deploy.ActionApply && snapshotOnDeploy(d)
-	if action == deploy.ActionApply {
-		// Before deploy scripts, which may run migrations.
-		if snapshotted {
-			if err := deploy.Snapshot(cfg, name, d, res, deploy.Policy{Ambient: true}, deploySnapTO); err != nil {
-				return fmt.Errorf("pre-deploy snapshot: %w", err)
-			}
-		}
-		for _, script := range cfg.EffectiveDeployScriptsForDeploy(d) {
-			fmt.Fprintf(os.Stderr, "info: running deploy script %s\n", script)
-			if err := runner.Run("bash", script); err != nil {
-				return fmt.Errorf("deploy script %s failed: %w", script, err)
-			}
-		}
-	}
-
 	pol := deploy.Policy{
 		Ambient:        true,
 		PrintContext:   true,
@@ -116,7 +100,34 @@ func ciDeploySingleApp(name string, extra []string) error {
 		WaitAll:        deployWaitAll,
 		ForceConflicts: deployForceConf,
 	}
-	result, err := deploy.Execute(cfg, name, d, res, action, pol, extra)
+	var rec *deploy.Recorder
+	if action == deploy.ActionApply {
+		// Before the snapshot and the scripts: a record that can't be kept honest stops the deploy while nothing has changed.
+		if rec, err = deploy.StartRecord(cfg, name, d, res, pol, extra, deploy.RecordWriter{By: "kestci", Version: buildVersion}); err != nil {
+			return err
+		}
+		pol.HelmRecord = rec.HelmArgs()
+	}
+
+	snapshotted := action == deploy.ActionApply && snapshotOnDeploy(d)
+	result, err := func() (*deploy.ExecResult, error) {
+		if action == deploy.ActionApply {
+			// Before deploy scripts, which may run migrations.
+			if snapshotted {
+				if err := deploy.Snapshot(cfg, name, d, res, deploy.Policy{Ambient: true}, deploySnapTO); err != nil {
+					return nil, fmt.Errorf("pre-deploy snapshot: %w", err)
+				}
+			}
+			for _, script := range cfg.EffectiveDeployScriptsForDeploy(d) {
+				fmt.Fprintf(os.Stderr, "info: running deploy script %s\n", script)
+				if err := runner.Run("bash", script); err != nil {
+					return nil, fmt.Errorf("deploy script %s failed: %w", script, err)
+				}
+			}
+		}
+		return deploy.Execute(cfg, name, d, res, action, pol, extra)
+	}()
+	rec.Finish(err == nil && len(result.Unready) == 0)
 	if err != nil {
 		return err
 	}

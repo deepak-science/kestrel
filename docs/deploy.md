@@ -128,16 +128,39 @@ A `--changed` batch deploys in name order and stops at the first failure, like `
 `kest deploy list` prints what `.kestconfig` defines, from config and git alone:
 
 ```
-NAME     KIND      TARGET  NAMESPACE  SOURCE              VERSION  DIRTY
-gitea    manifest  dev     -          k8s-manifests/gitea -        *
-grafana  helm      prod    monitoring grafana/grafana     8.0.0
+NAME     KIND      TARGET  NAMESPACE  SOURCE              VERSION  RECORD   DIRTY
+gitea    manifest  dev     -          k8s-manifests/gitea -        gitea    *
+grafana  helm      prod    monitoring grafana/grafana     8.0.0    release
 
 2 deploy(s)
 ```
 
+`RECORD` is where the deploy's [record](#deploy-records) is kept: a namespace, `release` for helm, `off`, or `unplaced`.
+
 `DIRTY` marks a deploy with uncommitted changes to one of its [inputs](#deploying-what-changed), staged or not, untracked files included. A `?` there means an input is a symlink, so kest can't tell. `--target` and `--changed[=<ref>]` narrow the table. It says nothing about the cluster; `kest drift` does that. For bare names in a script, use `kest deploy --list`.
 
 `kest doctor` warns about a manifest or chart directory that no `deploys:` entry uses, going by the directories `kest config init` would propose. List the ones meant to have none under `coverage.ignore_dirs`.
+
+### Deploy records
+
+Every real apply leaves a record of itself on the cluster: the commit, a fingerprint of the deploy's inputs, when, which binary and version, and whether it succeeded. `--diff`, a declined `--confirm` and a passthrough `--dry-run` write nothing. The design, and what isn't built yet, is in [records.md](records.md).
+
+- **Helm:** labels on the release (`kest/commit`, `kest/fingerprint`, …) and a description starting `kest`. `helm history` shows the description.
+- **Manifests:** a ConfigMap `kest-record-<deploy>`, labelled `kest/record=true`, in the one namespace the deploy's manifests name:
+
+  ```sh
+  kubectl get configmap -n gitea kest-record-gitea -o jsonpath='{.data.record}'
+  ```
+
+A manifest deploy whose objects span namespaces, or name none, needs to be told where: `record_namespace:` on the deploy, on its target, or at the top of `.kestconfig`. Without one it is `unplaced` and has no record. The identity deploying needs `get`, `create` and `patch` on ConfigMaps in that namespace; the built-in `edit` role has them. [records.md](records.md#permissions) has a Role for a namespace of its own.
+
+```yaml
+project: platform           # names the project in records; defaults to the origin remote
+record_namespace: kest-system
+records: false              # off for the project, a target, or one deploy; the narrowest wins
+```
+
+Before a manifest deploy changes anything it reads its record and marks it `attempting`. If the record can't be read, or exists and can't be marked, the deploy stops there: going on would leave a record that no longer matches the cluster. A record that can't be written the first time is only a warning. kest refuses to deploy over a record, or a helm release, that another project or another deploy wrote.
 
 ### Versions across deploys
 
