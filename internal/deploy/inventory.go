@@ -57,8 +57,11 @@ func mergeInventories(lists []string) string {
 	}
 	var all []ObjectRef
 	for _, l := range lists {
-		// A list that can't be read adds nothing.
-		objects, _ := decodeInventory(l)
+		objects, err := decodeInventory(l)
+		// A list that can't be read is handed back as it is: nothing may then be pruned by, or written over, what was found.
+		if err != nil {
+			return l
+		}
 		all = append(all, objects...)
 	}
 	merged, err := encodeInventory(all)

@@ -572,6 +572,10 @@ func (r *Recorder) startManifest(cfg *config.Config, name string, d config.Deplo
 	// A move that was never finished can leave more than one: together they are everything that may still be on the cluster.
 	if r.inventory && home != "" {
 		r.priorObjects = mergeInventories(append(live, stale...))
+		// With one of them unreadable, the copies left behind are all there is of the rest, so none is cleared.
+		if _, err := decodeInventory(r.priorObjects); err != nil {
+			r.retired = nil
+		}
 	}
 	return nil
 }
