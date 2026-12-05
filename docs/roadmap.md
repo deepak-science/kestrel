@@ -98,6 +98,8 @@ One selection for roots and deploys, on `kest` and `kestci`: a deploy is selecte
 
 What ran, where, from which commit. Roots have a local file with timestamps; deploys have nothing.
 
+**Proposed for deploys:** [records.md](records.md), with the permissions a record needs and what a spike on helm 3 and 4 showed.
+
 Deploys can write to the cluster, and [pruning.md](pruning.md) already proposes a ConfigMap per deploy holding commit and timestamp. Add an input fingerprint, kest version, binary (`kest` / `kestci`) and whether the worktree was dirty.
 
 - **Record and inventory want different defaults.** The inventory (object keys) is opt-in per deploy because pruning acts on it. A view needs the record for every deploy or it has holes. Either split them, or make the ConfigMap always-on with the object list optional.
