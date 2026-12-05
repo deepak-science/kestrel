@@ -134,7 +134,7 @@ grafana  helm      prod    monitoring grafana/grafana     8.0.0
 2 deploy(s)
 ```
 
-`DIRTY` marks a deploy with uncommitted changes to one of its [inputs](#deploying-what-changed), untracked files included. `--target` and `--changed[=<ref>]` narrow the table. It says nothing about the cluster; `kest drift` does that. For bare names in a script, use `kest deploy --list`.
+`DIRTY` marks a deploy with uncommitted changes to one of its [inputs](#deploying-what-changed), staged or not, untracked files included. A `?` there means an input is a symlink, so kest can't tell. `--target` and `--changed[=<ref>]` narrow the table. It says nothing about the cluster; `kest drift` does that. For bare names in a script, use `kest deploy --list`.
 
 `--diff` is the plan analog: `helm upgrade --dry-run` for charts, `kubectl diff`
 for manifests (a present diff exits non-zero — kest treats that as "there's a

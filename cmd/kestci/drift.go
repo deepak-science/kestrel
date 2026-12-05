@@ -65,7 +65,8 @@ func ciDrift() error {
 		Init:        driftInit,
 		Parallel:    driftParallel,
 	}.Run(sel.Roots, sel.Deploys)
-	return drift.Report(baseDir, append(items, sel.Skipped...), driftJSON)
+	// The project dir, not baseDir: a deploys-only sweep doesn't need iac_dir to exist.
+	return drift.Report(cfg.ProjectDir(), append(items, sel.Skipped...), driftJSON)
 }
 
 func init() {

@@ -375,6 +375,8 @@ func TestRows(t *testing.T) {
   cache: {manifests: k8s/cache, target: dev, namespace: cache}
   grafana: {chart: grafana, repo: https://charts.example.com, version: "7.3.0", target: prod}
   loki: {chart: loki, repo: https://charts.example.com, version: "6.0.0", target: prod}
+  api: {manifests: k8s/api, target: dev}
+  linked: {manifests: k8s/linked, target: dev}
 `
 	writeConfig := func(content string) {
 		t.Helper()
@@ -385,12 +387,23 @@ func TestRows(t *testing.T) {
 	writeConfig(committed)
 	write("k8s/web/10-deployment.yaml")
 	write("k8s/db/10-statefulset.yaml")
+	write("k8s/api/10-deployment.yaml")
+	write("shared/10-deployment.yaml")
+	if err := os.Symlink("../shared", filepath.Join(dir, "k8s/linked")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
 	git("init", "-q", "-b", "main")
 	git("add", ".")
 	git("commit", "-q", "-m", "one")
 	// Untracked, in a directory git would otherwise report as one entry; and a rename, dirty on both sides.
 	write("k8s/cache/10-deployment.yaml")
 	git("mv", "k8s/db/10-statefulset.yaml", "k8s/moved.yaml")
+	// Staged, then put back in the working tree only: still uncommitted.
+	if err := os.WriteFile(filepath.Join(dir, "k8s/api/10-deployment.yaml"), []byte("a: 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "k8s/api/10-deployment.yaml")
+	write("k8s/api/10-deployment.yaml")
 	// An uncommitted version bump exists only in .kestconfig, and dirties that deploy alone.
 	edited := strings.Replace(committed, `"7.3.0"`, `"8.0.0"`, 1)
 	writeConfig(edited)
@@ -405,13 +418,17 @@ func TestRows(t *testing.T) {
 	PrintRows(&b, rows)
 	got := b.String()
 	for _, want := range []string{
-		"NAME     KIND      TARGET  NAMESPACE  SOURCE     VERSION  DIRTY",
-		"cache    manifest  dev     cache      k8s/cache  -        *",
-		"db       manifest  dev     -          k8s/db     -        *",
-		"grafana  helm      prod    -          grafana    8.0.0    *",
-		"loki     helm      prod    -          loki       6.0.0    \n",
-		"web      manifest  dev     -          k8s/web    -        \n",
-		"5 deploy(s)",
+		"NAME     KIND      TARGET  NAMESPACE  SOURCE      VERSION  DIRTY",
+		"api      manifest  dev     -          k8s/api     -        *",
+		"cache    manifest  dev     cache      k8s/cache   -        *",
+		"db       manifest  dev     -          k8s/db      -        *",
+		"grafana  helm      prod    -          grafana     8.0.0    *",
+		// A change behind the symlink can't be seen, so this isn't reported clean.
+		"linked   manifest  dev     -          k8s/linked  -        ?",
+		"loki     helm      prod    -          loki        6.0.0    \n",
+		"web      manifest  dev     -          k8s/web     -        \n",
+		"7 deploy(s)",
+		"DON'T USE SYMLINKS",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("table missing %q:\n%s", want, got)
