@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"github.com/deepak-science/kestrel/internal/deploy"
 	"github.com/deepak-science/kestrel/internal/runner"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"golang.org/x/term"
 )
 
@@ -55,8 +57,19 @@ Args after -- are passed through to helm/kubectl.`,
 		deploySnapKeepSet = cmd.Flags().Changed("snapshot-keep")
 		deploySnapshotSet = cmd.Flags().Changed("snapshot")
 		if deployRemove {
-			if len(args) != 1 || deployTargetFltr == "" || deployAllApps || deployChanged != "" || deployList || deployDiff {
-				return fmt.Errorf("--remove takes one deploy name and --target, and nothing else: kest deploy --remove <app> --target <target>")
+			// A flag removal would ignore is refused: --snapshot beside a delete reads as a promise of one.
+			var stray []string
+			cmd.Flags().Visit(func(f *pflag.Flag) {
+				if f.Name != "remove" && f.Name != "target" && f.Name != "prune-protected" && cmd.InheritedFlags().Lookup(f.Name) == nil {
+					stray = append(stray, "--"+f.Name)
+				}
+			})
+			if len(args) != 1 || deployTargetFltr == "" || len(stray) > 0 {
+				msg := "--remove takes one deploy name, --target, and optionally --prune-protected: kest deploy --remove <app> --target <target>"
+				if len(stray) > 0 {
+					msg += "\nit doesn't take " + strings.Join(stray, ", ")
+				}
+				return errors.New(msg)
 			}
 			return removeDeploy(args[0], deployTargetFltr)
 		}

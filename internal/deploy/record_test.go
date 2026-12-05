@@ -245,9 +245,24 @@ func (f *fakeCluster) kubectl(args []string, stdin []byte) (string, string, erro
 		return f.live[liveKey(args)], "", nil
 	case args[0] == "api-resources":
 		return fakeAPIResources, "", nil
-	case args[0] == "delete" && args[1] == "configmap":
-		f.deleted = append(f.deleted, "record "+args[4]+"/"+args[2])
-		delete(f.maps, args[4]+"/"+args[2])
+	case args[0] == "delete" && strings.Contains(args[2], "/configmaps/kest-record-"):
+		// A record, deleted only at the resourceVersion the caller holds.
+		parts := strings.Split(args[2], "/")
+		key := parts[4] + "/" + parts[6]
+		var opts struct {
+			Preconditions struct{ ResourceVersion string }
+		}
+		if err := json.Unmarshal(stdin, &opts); err != nil {
+			f.t.Fatal(err)
+		}
+		switch cm := f.maps[key]; {
+		case cm == nil:
+			return "", "Error from server (NotFound): configmaps not found", errors.New("exit status 1")
+		case cm.Metadata.ResourceVersion != opts.Preconditions.ResourceVersion:
+			return "", "Error from server (Conflict): the ResourceVersion in the precondition does not match", errors.New("exit status 1")
+		}
+		f.deleted = append(f.deleted, "record "+key)
+		delete(f.maps, key)
 		return "", "", nil
 	case args[0] == "delete":
 		if f.beforeDelete != nil {

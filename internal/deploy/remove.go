@@ -1,9 +1,11 @@
 package deploy
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -83,6 +85,7 @@ func planRemove(cfg *config.Config, name, target string, protected []string, c t
 		for _, o := range found {
 			where = append(where, o.Namespace)
 		}
+		slices.Sort(where)
 		return nil, fmt.Errorf("%s left more than one record on target %s, in namespaces %s; delete the ones that are stale by hand, then run this again", name, target, strings.Join(where, ", "))
 	}
 
@@ -91,7 +94,7 @@ func planRemove(cfg *config.Config, name, target string, protected []string, c t
 		return rm, nil
 	}
 	if len(rm.Orphan.Objects) == 0 {
-		return nil, fmt.Errorf("%s kept no inventory, so kest can't tell which objects were its own; delete them by hand, then its record: kubectl delete configmap %s --namespace %s", name, recordName(name), rm.Orphan.Namespace)
+		return nil, fmt.Errorf("%s kept no inventory, so kest can't tell which objects were its own; delete them by hand, then its record: %s", name, shellJoin(append([]string{"kubectl", "delete", "configmap", recordName(name), "--namespace", rm.Orphan.Namespace}, c.args...)))
 	}
 	// What a deploy still in config applies is not this one's to delete.
 	claims, err := targetClaims(cfg, target)
@@ -102,6 +105,19 @@ func planRemove(cfg *config.Config, name, target string, protected []string, c t
 	rm.rec = &Recorder{kubectl: c.kubectl, cluster: c.args}
 	rm.Items = rm.p.plan(rm.Orphan.Objects)
 	return rm, nil
+}
+
+// shellJoin renders a command for pasting into a shell, quoting any argument that isn't plainly safe.
+func shellJoin(args []string) string {
+	out := make([]string, len(args))
+	for i, a := range args {
+		if a != "" && strings.Trim(a, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./:=@") == "" {
+			out[i] = a
+			continue
+		}
+		out[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
+	}
+	return strings.Join(out, " ")
 }
 
 // Print says what Run would do.
@@ -142,6 +158,15 @@ func (rm *Removal) Run(out io.Writer) error {
 		}
 		return rm.helm("uninstall", o.Release, "--namespace", o.Namespace)
 	}
+	// The plan may have sat at a prompt. Rewriting the record against the version it was read at fails if a deploy has touched it since, before anything is deleted.
+	listed, err := encodeInventory(o.Objects)
+	if err != nil {
+		return err
+	}
+	rv, err := rm.rec.write(o.Namespace, o.record, o.resourceVersion, listed)
+	if err != nil {
+		return fmt.Errorf("nothing removed: the record of %s changed since this plan was made, so it has been deployed again or removed; run this again to see where it stands\n%w", o.Deploy, err)
+	}
 	rm.p.delete(rm.Items)
 	printPrune(out, rm.Items, false)
 	var held []ObjectRef
@@ -155,14 +180,22 @@ func (rm *Removal) Run(out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if _, err := rm.rec.write(o.Namespace, o.record, o.resourceVersion, objects); err != nil {
+		if _, err := rm.rec.write(o.Namespace, o.record, rv, objects); err != nil {
 			return fmt.Errorf("%d object(s) of %s are left, and its record couldn't be brought up to date: %w", len(held), o.Deploy, err)
 		}
 		return fmt.Errorf("%d object(s) of %s are left on target %s; its record stays and lists them", len(held), o.Deploy, rm.Target)
 	}
-	args := append([]string{"delete", "configmap", recordName(o.Deploy), "--namespace", o.Namespace, "--ignore-not-found"}, rm.p.cluster...)
-	if _, stderr, err := rm.p.kubectl(args, nil); err != nil {
-		return fmt.Errorf("the objects of %s are gone, but its record couldn't be deleted: %s", o.Deploy, lastLine(stderr, err))
+	// Only the record as this removal last wrote it: one a deploy has written since is that deploy's.
+	body, _ := json.Marshal(map[string]any{
+		"kind": "DeleteOptions", "apiVersion": "v1",
+		"preconditions": map[string]string{"resourceVersion": rv},
+	})
+	path := "/api/v1/namespaces/" + url.PathEscape(o.Namespace) + "/configmaps/" + url.PathEscape(recordName(o.Deploy))
+	if _, stderr, err := rm.p.kubectl(append([]string{"delete", "--raw", path, "-f", "-"}, rm.p.cluster...), body); err != nil {
+		// Gone already, with its namespace say.
+		if msg := lastLine(stderr, err); !strings.Contains(msg, "(NotFound)") {
+			return fmt.Errorf("the objects of %s are gone, but its record wasn't deleted: %s", o.Deploy, msg)
+		}
 	}
 	_, _ = fmt.Fprintf(out, "record of %s deleted\n", o.Deploy)
 	return nil

@@ -99,7 +99,7 @@ func TestRemove_Refusals(t *testing.T) {
 	}{
 		{"web", nil, "web is still a deploy on target dev in .kestconfig"},
 		{"never", nil, "nothing of a deploy named never was found on target dev"},
-		{"bare", nil, "bare kept no inventory, so kest can't tell which objects were its own; delete them by hand, then its record: kubectl delete configmap kest-record-bare --namespace bare"},
+		{"bare", nil, "bare kept no inventory, so kest can't tell which objects were its own; delete them by hand, then its record: kubectl delete configmap kest-record-bare --namespace bare --context eks-dev"},
 		{"twice", nil, "twice left more than one record on target dev, in namespaces one, two"},
 		{"docs", []string{"Deployment"}, `"Deployment" is not a protected kind`},
 	} {
@@ -112,6 +112,50 @@ func TestRemove_Refusals(t *testing.T) {
 	c.fail = map[string]string{"--all-namespaces": "Error from server (Forbidden): forbidden"}
 	if _, err := planRemove(cfg, "docs", "dev", nil, cluster); err == nil || !strings.Contains(err.Error(), "only in the namespaces current deploys record in") {
 		t.Errorf("partial sweep: %v", err)
+	}
+}
+
+// A plan can sit at the prompt while the app is deployed again from another checkout.
+func TestRemove_StalePlanDeletesNothing(t *testing.T) {
+	svc := ref("v1", "Service", "docs", "docs")
+	cfg, _, f, cluster := removeFixture(t, svc)
+	rm, err := planRemove(cfg, "docs", "dev", nil, cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The record the plan read is not the one on the cluster any more.
+	rm.Orphan.resourceVersion = "41"
+	var out bytes.Buffer
+	if err := rm.Run(&out); err == nil || !strings.Contains(err.Error(), "nothing removed: the record of docs changed since this plan was made") {
+		t.Errorf("err = %v", err)
+	}
+	if len(f.deleted) != 0 {
+		t.Errorf("deleted = %v", f.deleted)
+	}
+}
+
+// A record a deploy wrote while the objects were being deleted is that deploy's, and stays.
+func TestRemove_RecordRewrittenMeanwhileIsKept(t *testing.T) {
+	svc := ref("v1", "Service", "docs", "docs")
+	cfg, _, f, cluster := removeFixture(t, svc)
+	rm, err := planRemove(cfg, "docs", "dev", nil, cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.beforeDelete = func() { f.put("docs", Record{Project: cfg.Project, Deploy: "docs", Result: ResultOK}) }
+	var out bytes.Buffer
+	if err := rm.Run(&out); err == nil || !strings.Contains(err.Error(), "its record wasn't deleted") {
+		t.Errorf("err = %v", err)
+	}
+	if f.maps["docs/kest-record-docs"] == nil {
+		t.Error("the newer record was deleted")
+	}
+}
+
+func TestShellJoin(t *testing.T) {
+	got := shellJoin([]string{"kubectl", "delete", "configmap", "kest-record-web", "--kubeconfig", "/home/me/my clusters/it's.yaml", "--context", "eks-dev"})
+	if want := `kubectl delete configmap kest-record-web --kubeconfig '/home/me/my clusters/it'\''s.yaml' --context eks-dev`; got != want {
+		t.Errorf("shellJoin = %s\nwant        %s", got, want)
 	}
 }
 

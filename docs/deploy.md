@@ -274,7 +274,9 @@ Delete 2 object(s) of docs from dev? [y/N]
 ```
 
 - It goes by the inventory in the deploy's record, with the guardrails of a prune: protected kinds need `--prune-protected Kind,…`, the keep annotation and the UID are honoured, and what a deploy still in `.kestconfig` applies is left.
-- The record is deleted once nothing it lists is left. If something was held back, the record stays, listing only that, and the command exits non-zero.
+- The record is deleted once nothing it lists is left. If something was held back, the record stays, listing only that, and the command exits non-zero. A Namespace is among what is held back while anything inside it is.
+- The plan can sit at the prompt, so before deleting anything the removal checks the record is still the one it read; if the app has been deployed again meanwhile, nothing is removed. The record itself is deleted only at the version the removal last wrote.
+- It takes no other deploy flags: `--snapshot` and the rest are refused, not ignored.
 - A helm deploy's orphan is its release, which is uninstalled with `helm uninstall`.
 - A deploy that kept no inventory can't be removed this way: kest doesn't know which objects were its own. The error gives the command that deletes its record once you have deleted the rest.
 - It finds the record the way `kest drift` does, with the same limits on how far it can see.
