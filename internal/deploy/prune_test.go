@@ -248,6 +248,47 @@ func TestPrune_NamespaceBlockerOutlastsTheDeploy(t *testing.T) {
 	}
 }
 
+// A kept object in a namespace that isn't opted in yet must still be listed when the namespace is opted in later.
+func TestPrune_BlockerOfAProtectedNamespaceSurvivesTheOptIn(t *testing.T) {
+	dep, ns, kept := ref("apps/v1", "Deployment", "web", "web"), ref("v1", "Namespace", "", "old"), ref("v1", "ConfigMap", "old", "kept")
+	cfg, f := pruneFixture(t, dep, ns, kept)
+	f.live["ConfigMap/old/kept"] = liveJSON(kept.UID, keepAnnotation, "keep")
+	d := cfg.Deploys["web"]
+	for _, optedIn := range [][]string{nil, {"Namespace"}} {
+		d.PruneProtected = optedIn
+		cfg.Deploys["web"] = d
+		r, err := startManifest(cfg, f, "web", &bytes.Buffer{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Close(cfg, d, &ExecResult{Applied: []ObjectRef{dep}}, nil, 0); err != nil {
+			t.Fatal(err)
+		}
+		if got := refNames(f.inventory("web", "web")); len(f.deleted) != 0 || got != "Deployment/web ConfigMap/kept Namespace/old" {
+			t.Fatalf("opted in %v: deleted = %v, inventory = %q", optedIn, f.deleted, got)
+		}
+	}
+}
+
+// Containers are deleted after what they hold, the record's namespace last of all.
+func TestPrunePlanOrder(t *testing.T) {
+	p := pruner{kubectl: (&fakeCluster{t: t, live: map[string]string{}}).kubectl, recordNamespace: "records"}
+	plan := p.plan([]ObjectRef{
+		ref("v1", "Namespace", "", "records"),
+		ref("apiextensions.k8s.io/v1", "CustomResourceDefinition", "", "gadgets.example.com"),
+		ref("v1", "Namespace", "", "old"),
+		ref("example.com/v1", "ClusterGadget", "", "everywhere"),
+		ref("v1", "ConfigMap", "old", "settings"),
+	})
+	var order []string
+	for _, item := range plan {
+		order = append(order, item.Object.Kind+"/"+item.Object.Name)
+	}
+	if got := strings.Join(order, " "); got != "ConfigMap/settings ClusterGadget/everywhere CustomResourceDefinition/gadgets.example.com Namespace/old Namespace/records" {
+		t.Errorf("order = %s", got)
+	}
+}
+
 // A manifest with no namespace lands wherever the kube context points, which could be the namespace being pruned.
 func TestPrune_NamespaceLeftWhileAnUnsettledObjectIsApplied(t *testing.T) {
 	dep, ns := ref("apps/v1", "Deployment", "web", "web"), ref("v1", "Namespace", "", "old")
