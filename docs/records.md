@@ -17,7 +17,7 @@ After every `deploy`, kest writes a small record next to the thing it deployed, 
 | Deploy kind | Record lives in | Written by | Extra permissions |
 |---|---|---|---|
 | helm | labels on the release, which helm keeps on its own Secret | `--labels` on the `helm upgrade --install` kest already runs | none |
-| manifest in one namespace | a ConfigMap in that namespace | `kubectl apply --server-side` after the apply | none for an identity that can already apply ConfigMaps there |
+| manifest in one namespace | a ConfigMap in that namespace | `kubectl apply --server-side` after the apply | none for an identity that can already get, list, create and patch ConfigMaps there, as the built-in `edit` role can |
 | manifest in several namespaces, or none | a ConfigMap in a `record_namespace`, once one is set | same | a Role in that namespace |
 
 The record is written after the apply, so a namespace the manifests create exists by then.
@@ -54,8 +54,10 @@ deploys:
     records: false      # this deploy only
 ```
 
-- With records off kest passes no `--labels` or `--description` to helm, writes no ConfigMap, and makes no record reads.
-- Turning records off leaves existing records in place. They are stale from then on, so reads ignore them: an opted-out deploy shows as `off` in `deploy list --records`, not as its last recorded state.
+- With records off kest passes no `--labels` or `--description` to helm and writes no new record.
+- A record left from before would be stale the moment an unrecorded deploy runs, and believed again if records were turned back on. So a manifest deploy with records off that finds a record marks it `result: off` before applying, which reads as unknown from then on. This is best effort: where the lookup or the mark fails, kest warns that a stale record remains and goes on.
+- Helm needs no mark: an upgrade with no kest description already reads as unknown.
+- An opted-out deploy shows as `off` in `deploy list --records`, not as its last recorded state.
 - `deploy --changed=applied` refuses a selection that includes an opted-out deploy and names it, since it can't say whether that deploy changed. `--changed=<ref>` works as before.
 - There is no per-run flag: a single unrecorded deploy would leave the previous record describing a cluster it no longer matches.
 - `records: false` with `inventory: true` or `prune: true` on the same deploy is a config error, since the inventory lives in the record's ConfigMap.
@@ -82,7 +84,8 @@ deploys:
 
 - A ConfigMap named `kest-record-<deploy>` holds this as one `record` key, labelled `app.kubernetes.io/managed-by=kest` and `kest/record=true`, applied with field manager `kest-record`.
 - Deploy keys aren't restricted to what an object name allows. A key that is a DNS label of at most 51 characters is used as written; any other is lowercased, stripped to `[a-z0-9-]`, cut to 42 characters and suffixed with `-` and 8 hex characters of its hash. The record's `deploy` field holds the real key, and kest refuses to read or overwrite a record whose `deploy` isn't the key it is working on: `Foo` and a deploy literally called `foo-1a2b3c4d` can produce one name.
-- A helm release carries the fields as labels, each value kept inside what a label allows (63 bytes of `[A-Za-z0-9_.-]`): `kest/commit`, `kest/fingerprint` (truncated), `kest/at` (Unix seconds), `kest/by`, `kest/version`, `kest/dirty`, and `kest/project` (a hash of the project, for comparing).
+- A helm release carries the fields as labels, each value kept inside what a label allows (63 bytes of `[A-Za-z0-9_.-]`): `kest/commit`, `kest/fingerprint` (truncated), `kest/at` (Unix seconds), `kest/by`, `kest/version`, `kest/dirty`, `kest/deploy` (the key in the name-safe form above) and `kest/project` (a hash of the project, for comparing).
+- Two deploys can name one helm release through `release_name:`. That is a config error when they share a target and namespace, and a release whose `kest/deploy` isn't the deploy being read is not that deploy's record.
 - The release description is `kest <short commit> <project>`, which is free text and carries the project in full.
 - `extra_args` is a boolean, carried on helm releases as `kest/extra-args`. The arguments themselves can hold secrets (`--set password=…`) and are never stored.
 - A record with `extra_args: true` describes a deploy the fingerprint doesn't cover (`-- --set image.tag=…` changes what is applied and no input), so `--changed=applied` reads it as unknown and selects the deploy.
@@ -116,7 +119,7 @@ A hash of what the deploy applies, so "changed since last deploy" is a compariso
 - **Failed means the command failed,** not only the apply: a rollout that times out or leaves a workload unready after a clean apply is recorded as failed too, so `--changed=applied` retries it. `ok` is written once `deploy` is about to exit 0.
 - **A process killed mid-apply** leaves the record at `attempting`, so the deploy is selected again.
 - **Helm needs no marking.** The labels are written with the release, so a record can't lag it. An upgrade by kest with records off passes no description and reads like one made outside kest, below.
-- **Two deploys of one app at once.** The final write carries the `resourceVersion` the `attempting` mark returned, so a deploy that was overtaken loses the write, warns, and leaves the newer record. A CI concurrency group per app is still the real guard, since the applies themselves interleave. To verify: that `kubectl apply --server-side` enforces a `resourceVersion` in the applied object.
+- **Two deploys of one app at once are the caller's to prevent,** with a CI concurrency group per app. kest doesn't serialise deploys today and two interleaved applies have no defined result, with or without records. Records don't add a lock. Where a record already exists, the final write carries the `resourceVersion` the `attempting` mark returned, so an overtaken deploy loses the write, warns, and leaves the newer record; a first deploy has nothing to carry and gets no such check. To verify: that `kubectl apply --server-side` enforces a `resourceVersion` in the applied object.
 - **A failed helm upgrade** needs nothing from kest: helm marks the revision failed with the attempt's labels, and a rollback revision carries the labels of the revision it restored.
 - **A `helm upgrade` run outside kest** carries kest's labels forward unchanged, so the labels alone would lie. The record is trusted only when the deployed revision's description is kest's, or is helm's `Rollback to N` and revision N's is.
 
