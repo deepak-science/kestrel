@@ -26,7 +26,7 @@ The inventory is an `objects` key in the deploy's record ConfigMap ([records.md]
 
 - **Contents:** the applied object keys (apiVersion, kind, namespace, name), as the cluster reported them after the apply. The commit and time are the record's. No manifests, no values, no revision history.
 - **Replaced only by a whole deploy:** a failed deploy, one whose rollout didn't finish, and one run with passthrough arguments (`-- -l app=web` applies part of the manifests) leave the last good list. A shorter list would make everything it left out a prune candidate.
-- **Follows the record:** when the record's placement moves, the list moves with it, and the old record keeps its copy until the new one is written. The old record is found only in a namespace the deploy's manifests name. Moving `record_namespace:` between two namespaces of their own leaves the old record, list included, where it was, and the new placement starts a list from the next successful deploy.
+- **Follows the record:** when the record's placement moves, the list moves with it, and the old record keeps its copy until the new one is written. A deploy left with nowhere to keep a record leaves the list with the old one. If a move was never finished and more than one list is found, they are joined, the one from the record still in use winning for an object in both. The old record is found only in a namespace the deploy's manifests name. Moving `record_namespace:` between two namespaces of their own leaves the old record, list included, where it was, and the new placement starts a list from the next successful deploy.
 - **A ConfigMap, not a Secret:** nothing in it is sensitive.
 
 ```yaml
