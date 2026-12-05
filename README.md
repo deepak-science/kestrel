@@ -216,7 +216,8 @@ terraform:
   # version for write_version.
   default_version: ""
   # What `kest swoop versions --check` fails on: skew, pin, lock.
-  # Empty means skew alone. Project overrides global.
+  # Empty means unset: the global list if there is one, else skew alone.
+  # A non-empty list here replaces the global one.
   version_checks: []
 
 # --- Targets ---

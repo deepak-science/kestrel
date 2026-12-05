@@ -213,13 +213,19 @@ func providerName(source string) string {
 
 // pinTool names the binary a root's pin file is for, with the pinned version.
 // .terraform-version pins whichever binary the project runs, so it takes command's name.
-func pinTool(dir, command string) (tool, version string) {
+func pinTool(dir, command string) (tool, version string, err error) {
 	for _, pin := range []struct{ file, tool string }{{".opentofu-version", "tofu"}, {".terraform-version", filepath.Base(command)}} {
-		if data, err := os.ReadFile(filepath.Join(dir, pin.file)); err == nil {
-			return pin.tool, strings.TrimSpace(string(data))
+		data, err := os.ReadFile(filepath.Join(dir, pin.file))
+		if os.IsNotExist(err) {
+			continue
 		}
+		// A pin that exists but can't be read must not fall through to the other file or to "no pin".
+		if err != nil {
+			return "", "", fmt.Errorf("reading %s: %w", pin.file, err)
+		}
+		return pin.tool, strings.TrimSpace(string(data)), nil
 	}
-	return "", ""
+	return "", "", nil
 }
 
 // Versions collects the pin and locked provider versions of roots.
@@ -237,7 +243,11 @@ func Versions(roots []Root, command string) (VersionReport, error) {
 	}
 
 	for _, root := range roots {
-		if tool, version := pinTool(root.AbsPath, command); version != "" {
+		tool, version, err := pinTool(root.AbsPath, command)
+		if err != nil {
+			return report, fmt.Errorf("%s: %w", root.Path, err)
+		}
+		if version != "" {
 			add("tool", tool, version, root.Path)
 		} else {
 			report.Unpinned = append(report.Unpinned, root.Path)

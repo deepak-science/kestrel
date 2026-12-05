@@ -161,6 +161,17 @@ func TestVersions_UnreadableLock(t *testing.T) {
 	}
 }
 
+func TestVersions_UnreadablePin(t *testing.T) {
+	base := t.TempDir()
+	root := versionRoot(t, base, "a", map[string]string{".terraform-version": "1.9.0\n"})
+	if err := os.Mkdir(filepath.Join(root.AbsPath, ".opentofu-version"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Versions([]Root{root}, "tofu"); err == nil || !strings.Contains(err.Error(), "a: reading .opentofu-version") {
+		t.Errorf("err = %v, want a read error naming the root and pin file", err)
+	}
+}
+
 func TestCompareVersions(t *testing.T) {
 	// Oldest to newest; every later one must compare greater than every earlier one.
 	order := []string{"latest", "~> 1.9", "1.9.9", "1.10.0-alpha", "1.10.0-rc.2", "1.10.0-rc.10", "1.10.0-rc1", "1.10.0", "1.10.1", "2", "2.0.1", "2026.8.2"}

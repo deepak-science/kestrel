@@ -273,7 +273,7 @@ type TerraformConfig struct {
 	AutoInstallPinned bool `yaml:"auto_install_pinned,omitempty"`
 
 	// VersionChecks names the findings `swoop versions --check` fails on: "skew", "pin", "lock".
-	// Empty means skew alone.
+	// Empty means unset: skew alone, or the global list when this is the project's.
 	VersionChecks []string `yaml:"version_checks,omitempty"`
 }
 
@@ -493,8 +493,7 @@ func compose(user, project *Config) *Config {
 	if project.Terraform.DefaultVersion != "" {
 		out.Terraform.DefaultVersion = project.Terraform.DefaultVersion
 	}
-	// Non-nil, not non-empty: a project's explicit [] resets a global list to the default.
-	if project.Terraform.VersionChecks != nil {
+	if len(project.Terraform.VersionChecks) > 0 {
 		out.Terraform.VersionChecks = project.Terraform.VersionChecks
 	}
 
