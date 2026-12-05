@@ -275,8 +275,12 @@ func TestMergeInventories(t *testing.T) {
 	if got := mergeInventories([]string{"", one, ""}); got != one {
 		t.Errorf("one list = %q", got)
 	}
-	if got := mergeInventories([]string{one, "not json", two}); got != two {
+	if got := mergeInventories([]string{one, two}); got != two {
 		t.Errorf("merged = %q, want %q", got, two)
+	}
+	// One that can't be read comes back as it is, so nothing is pruned by or written over the rest.
+	if got := mergeInventories([]string{one, "not json", two}); got != "not json" {
+		t.Errorf("merged with an unreadable list = %q", got)
 	}
 }
 
