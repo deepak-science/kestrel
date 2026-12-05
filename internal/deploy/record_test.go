@@ -100,6 +100,9 @@ func TestDestinationFlag(t *testing.T) {
 		{[]string{"-n", "web"}, "-n"},
 		{[]string{"-nweb"}, "-n"},
 		{[]string{"-n=web"}, "-n"},
+		{[]string{"-shttps://other.example"}, "-s"},
+		{[]string{"--server=https://other.example"}, "--server"},
+		{[]string{"--set-string", "a=b", "--skip-crds"}, ""},
 		{[]string{"--no-hooks"}, ""},
 	} {
 		if got := destinationFlag(tc.extra); got != tc.want {
@@ -151,6 +154,7 @@ func TestCheckReservedName(t *testing.T) {
 		"k8s/bare.yaml":      "kind: ConfigMap\nmetadata:\n  name: kest-record-app\n",
 		"k8s/elsewhere.yaml": "kind: ConfigMap\nmetadata:\n  name: kest-record-app\n  namespace: other\n",
 		"k8s/list.yaml":      "kind: List\nitems:\n- kind: ConfigMap\n  metadata:\n    name: kest-record-app\n    namespace: records\n",
+		"k8s/typed.yaml":     "kind: ConfigMapList\nitems:\n- metadata:\n    name: kest-record-app\n    namespace: records\n",
 		"k8s/late.yaml":      "kind: Service\nmetadata:\n  name: a\n  namespace: records\n--- # second\nkind: ConfigMap\nmetadata:\n  name: kest-record-app\n  namespace: records\n",
 	})
 	cfg := &config.Config{Sources: config.Sources{Project: filepath.Join(dir, ".kestconfig")}}
@@ -159,7 +163,9 @@ func TestCheckReservedName(t *testing.T) {
 		"k8s/bare.yaml":      true,
 		"k8s/elsewhere.yaml": false,
 		"k8s/list.yaml":      true,
-		"k8s/late.yaml":      true,
+		// Items of a typed list may leave their kind to the list's.
+		"k8s/typed.yaml": true,
+		"k8s/late.yaml":  true,
 	} {
 		err := checkReservedName(cfg, "app", config.Deploy{Target: "dev", Manifests: file}, "records")
 		if (err != nil) != refused {
@@ -414,6 +420,36 @@ func TestRecord_OvertakenDeployLosesTheWrite(t *testing.T) {
 	}
 }
 
+// With no record at the start there is no resourceVersion to carry, so one that appeared meanwhile is checked before the final write.
+func TestRecord_FirstDeployFindsARecordAtTheEnd(t *testing.T) {
+	cfg, f := recordFixture(t)
+	var out bytes.Buffer
+	r, err := startManifest(cfg, f, "web", &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.put("web", Record{Project: "github.com/example/other", Deploy: "web", Result: ResultOK, Fingerprint: "v1-theirs"})
+	r.Finish(true)
+	if got := f.record("web", "web"); got.Fingerprint != "v1-theirs" {
+		t.Errorf("another project's record was written over: %+v", got)
+	}
+	if !strings.Contains(out.String(), "something else created ConfigMap kest-record-web") {
+		t.Errorf("output = %q", out.String())
+	}
+
+	// This deploy's own, from a run that finished first: written over, with its resourceVersion.
+	cfg, f = recordFixture(t)
+	r, err = startManifest(cfg, f, "web", &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.put("web", Record{Project: cfg.Project, Deploy: "web", Result: ResultOK, Fingerprint: "v1-earlier"})
+	r.Finish(true)
+	if got := f.record("web", "web"); got.Fingerprint != "v1-new" {
+		t.Errorf("record = %+v", got)
+	}
+}
+
 func TestRecord_UnplacedWritesNothing(t *testing.T) {
 	cfg, f := recordFixture(t)
 	var out bytes.Buffer
@@ -596,6 +632,40 @@ func TestRecord_HelmRefusesAnotherOwner(t *testing.T) {
 	t.Setenv("HELM_DRIVER", "sql")
 	if _, err := startHelm(f, "web", config.Deploy{Chart: "charts/app"}, nil, &out); err == nil || !strings.Contains(err.Error(), "HELM_DRIVER=sql") {
 		t.Errorf("HELM_DRIVER=sql: err = %v", err)
+	}
+	t.Setenv("HELM_DRIVER", "")
+
+	// Helm follows these to another cluster; kubectl, which does the lookup, doesn't.
+	t.Setenv("HELM_KUBECONTEXT", "eks-dev")
+	if _, err := startHelm(f, "web", config.Deploy{Chart: "charts/app"}, nil, &out); err == nil || !strings.Contains(err.Error(), "HELM_KUBECONTEXT") {
+		t.Errorf("HELM_KUBECONTEXT with no context from config: err = %v", err)
+	}
+	// An explicit --kube-context from config beats the variable.
+	r := &Recorder{out: &out, kubectl: f.kubectl, cluster: []string{"--context", "my-cluster"}}
+	r.rec = Record{Project: "p", Deploy: "web"}
+	if err := r.startHelm("web", config.Deploy{Chart: "charts/app"}, nil); err != nil {
+		t.Errorf("HELM_KUBECONTEXT with a context from config: %v", err)
+	}
+	t.Setenv("HELM_KUBEAPISERVER", "https://other.example")
+	if err := r.startHelm("web", config.Deploy{Chart: "charts/app"}, nil); err == nil || !strings.Contains(err.Error(), "HELM_KUBEAPISERVER") {
+		t.Errorf("HELM_KUBEAPISERVER: err = %v", err)
+	}
+}
+
+// A project with no name yet writes no project label, so naming it later isn't read as a different project.
+func TestRecord_HelmUnnamedProject(t *testing.T) {
+	var out bytes.Buffer
+	f := &fakeCluster{t: t}
+	r := &Recorder{out: &out, kubectl: f.kubectl}
+	r.rec = Record{Deploy: "web", Commit: "c0ffee"}
+	if err := r.startHelm("web", config.Deploy{Chart: "charts/app"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(r.HelmArgs()[1], "kest/project") {
+		t.Errorf("labels = %s", r.HelmArgs()[1])
+	}
+	if r.HelmArgs()[3] != "kest c0ffee" {
+		t.Errorf("description = %q", r.HelmArgs()[3])
 	}
 }
 

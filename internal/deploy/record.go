@@ -251,9 +251,11 @@ func destinationFlag(extra []string) string {
 		case "--context", "--kube-context", "--kubeconfig", "--cluster", "--server", "-s", "--kube-apiserver", "--namespace", "-n":
 			return name
 		}
-		// -nweb, the short flag with its value attached.
-		if strings.HasPrefix(a, "-n") && !strings.HasPrefix(a, "--") && len(a) > 2 {
-			return "-n"
+		// -nweb and -shttps://…, a short flag with its value attached.
+		for _, short := range []string{"-n", "-s"} {
+			if strings.HasPrefix(a, short) && len(a) > 2 {
+				return short
+			}
 		}
 	}
 	return ""
@@ -284,6 +286,12 @@ func (r *Recorder) startHelm(name string, d config.Deploy, extra []string) error
 	deployID, project := shortHash(name, 16), shortHash(r.rec.Project, 16)
 
 	// helm upgrade --install would take over another deploy's or another project's release and replace its labels without complaint.
+	// Helm reads these and kubectl doesn't, so the lookup below would ask one cluster about a release in another.
+	for _, env := range []string{"HELM_KUBEAPISERVER", "HELM_KUBECONTEXT"} {
+		if os.Getenv(env) != "" && (env == "HELM_KUBEAPISERVER" || !slices.Contains(r.cluster, "--context")) {
+			return fmt.Errorf("%s: %s sends helm to a cluster .kestconfig doesn't name, and the record's checks couldn't follow; unset it, or set records: false on this deploy", name, env)
+		}
+	}
 	// Helm keeps releases where HELM_DRIVER says, and with no --namespace goes where HELM_NAMESPACE says.
 	kind := "secrets"
 	switch driver := os.Getenv("HELM_DRIVER"); driver {
@@ -327,8 +335,11 @@ func (r *Recorder) startHelm(name string, d config.Deploy, extra []string) error
 		"kest/dirty=" + strconv.FormatBool(r.rec.Dirty),
 		"kest/deploy=" + nameSafe(name),
 		"kest/deploy-id=" + deployID,
-		"kest/project=" + project,
 		"kest/extra-args=" + strconv.FormatBool(r.rec.Flags.ExtraArgs),
+	}
+	// No label for a project with no name yet, so naming it later doesn't read as another project's release.
+	if r.rec.Project != "" {
+		labels = append(labels, "kest/project="+project)
 	}
 	r.helmArgs = []string{"--labels", strings.Join(labels, ","), "--description", helmDescription(r.rec)}
 	return nil
@@ -557,6 +568,21 @@ func (r *Recorder) Finish(ok bool) {
 	rec.Result = ResultOK
 	if !ok {
 		rec.Result, rec.LastOK = ResultFailed, r.lastOK
+	}
+	// There was no record when the deploy started. One written since is checked like any other before it is written over.
+	if r.resourceVersion == "" {
+		cm, err := r.get(r.namespace)
+		if err != nil {
+			_, _ = fmt.Fprintf(r.out, "warning: %s: its record in namespace %s wasn't written: it couldn't be read back first\n%v\n", rec.Deploy, r.namespace, err)
+			return
+		}
+		if cm != nil {
+			if _, mine := r.mine(cm); !mine {
+				_, _ = fmt.Fprintf(r.out, "warning: %s: its record in namespace %s wasn't written: something else created ConfigMap %s while this deploy ran\n", rec.Deploy, r.namespace, recordName(rec.Deploy))
+				return
+			}
+			r.resourceVersion = cm.Metadata.ResourceVersion
+		}
 	}
 	if _, err := r.write(r.namespace, rec, r.resourceVersion); err != nil {
 		_, _ = fmt.Fprintf(r.out, "warning: %s: its record in namespace %s wasn't written, so it will read as unknown and be selected by --changed=applied every time (permissions: %s)\n%v\n", rec.Deploy, r.namespace, recordDocs, err)

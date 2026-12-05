@@ -163,6 +163,10 @@ func deployObjects(cfg *config.Config, d config.Deploy) ([]manifestObject, error
 			}
 			if strings.HasSuffix(doc.Kind, "List") && len(doc.Items) > 0 {
 				for _, item := range doc.Items {
+					// A typed list's items may leave their kind to the list's.
+					if item.Kind == "" {
+						item.Kind = strings.TrimSuffix(doc.Kind, "List")
+					}
 					add(item, true)
 				}
 				continue
