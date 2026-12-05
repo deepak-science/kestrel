@@ -148,10 +148,18 @@ type Deploy struct {
 	Prune bool `yaml:"prune,omitempty"`
 	// PruneProtected names the protected kinds (ProtectedKinds) this deploy's pruning may delete.
 	PruneProtected []string `yaml:"prune_protected,omitempty"`
+	// PruneLimit is the most objects one deploy may prune. nil is DefaultPruneLimit.
+	PruneLimit *int `yaml:"prune_limit,omitempty"`
 }
 
-// ProtectedKinds are reported by pruning and not deleted unless the deploy lists them in prune_protected: deleting one takes data, or everything inside it, along.
-var ProtectedKinds = []string{"Namespace", "PersistentVolumeClaim", "PersistentVolume", "CustomResourceDefinition"}
+// ProtectedKinds are reported by pruning and not deleted unless the deploy lists them in prune_protected: deleting one takes data along.
+var ProtectedKinds = []string{"PersistentVolumeClaim", "PersistentVolume"}
+
+// UnprunedKinds are never pruned: deleting one deletes everything inside it, or every object of its kind, whoever applied those.
+var UnprunedKinds = []string{"Namespace", "CustomResourceDefinition"}
+
+// DefaultPruneLimit is the most objects one deploy prunes when it sets no prune_limit. A plan over the limit deletes nothing.
+const DefaultPruneLimit = 10
 
 // Deploy executor kinds.
 const (
@@ -209,8 +217,15 @@ func (d Deploy) Validate(name string) error {
 		return fmt.Errorf("deploy %q: prune: true goes by the inventory, and inventory: false turns it off", name)
 	case len(d.PruneProtected) > 0 && !d.Prune:
 		return fmt.Errorf("deploy %q: prune_protected does nothing without prune: true", name)
+	case d.PruneLimit != nil && !d.Prune:
+		return fmt.Errorf("deploy %q: prune_limit does nothing without prune: true", name)
+	case d.PruneLimit != nil && *d.PruneLimit < 1:
+		return fmt.Errorf("deploy %q: prune_limit must be at least 1; take prune: true off to prune nothing", name)
 	}
 	for _, kind := range d.PruneProtected {
+		if slices.Contains(UnprunedKinds, kind) {
+			return fmt.Errorf("deploy %q: prune_protected: a %s is never pruned, since deleting one deletes what others put in it or made of it; delete it by hand", name, kind)
+		}
 		if !slices.Contains(ProtectedKinds, kind) {
 			return fmt.Errorf("deploy %q: prune_protected: %q is not a protected kind (%s); every other kind is pruned already", name, kind, strings.Join(ProtectedKinds, ", "))
 		}
@@ -589,7 +604,7 @@ func compose(user, project *Config) *Config {
 		out.Deploys = make(map[string]Deploy, len(user.Deploys))
 		for name, d := range user.Deploys {
 			d.Records, d.RecordNamespace, d.Inventory = nil, "", nil
-			d.Prune, d.PruneProtected = false, nil
+			d.Prune, d.PruneProtected, d.PruneLimit = false, nil, nil
 			out.Deploys[name] = d
 		}
 	}
@@ -782,6 +797,14 @@ func (c *Config) InventoryOn(d Deploy) bool {
 // PruneOn is whether the deploy deletes what it stopped applying: prune: true on a manifest deploy with records on.
 func (c *Config) PruneOn(d Deploy) bool {
 	return d.Prune && d.Kind() == DeployManifest && c.RecordsOn(d)
+}
+
+// MaxPrune is the most objects one deploy of d may prune.
+func (d Deploy) MaxPrune() int {
+	if d.PruneLimit != nil {
+		return *d.PruneLimit
+	}
+	return DefaultPruneLimit
 }
 
 // RootTarget returns the target bound to a root path, from the longest `roots:` key equal to the path or a directory above it.

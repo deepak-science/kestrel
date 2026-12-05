@@ -17,24 +17,25 @@ import (
 
 // What pruning does with an object the deploy applied before and no longer does.
 const (
-	// PruneDelete: deleted, or would be.
+	// PruneDelete: deleted.
 	PruneDelete = "pruned"
-	// PruneKept: annotated to be kept. Stays in the inventory, so that it goes on blocking the deletion of whatever holds it.
+	// PruneWaiting: would be deleted, in a preview or in a run that deletes nothing. Stays in the inventory.
+	PruneWaiting = "waiting"
+	// PruneKept: annotated to be kept. It leaves the inventory: the annotation hands it over.
 	PruneKept = "kept"
 	// PruneProtected: a protected kind the deploy hasn't opted in. Stays in the inventory.
 	PruneProtected = "protected"
+	// PruneManual: a kind that is never pruned. Stays in the inventory.
+	PruneManual = "manual"
 	// PruneClaimed: a deploy on the target still applies it.
 	PruneClaimed = "claimed"
-	// PruneForeign: the live object isn't the one the deploy applied, going by its UID. Stays in the inventory while it exists, so it goes on blocking the deletion of whatever holds it.
-	PruneForeign = "foreign"
+	// PruneUnsure: it can't be told that this is the deploy's to delete. Stays in the inventory, and holds the whole run back.
+	PruneUnsure = "unsure"
 	// PruneGone: not on the cluster.
 	PruneGone = "gone"
-	// PruneFailed: couldn't be read or deleted. Stays in the inventory.
+	// PruneFailed: the cluster refused the delete. Stays in the inventory, and fails the deploy.
 	PruneFailed = "failed"
 )
-
-// UnattendedPruneLimit is the most objects one kestci deploy may prune. A plan over it deletes nothing and fails the run, for someone to prune with kest.
-const UnattendedPruneLimit = 10
 
 // The annotations that hold an object back from pruning, read from the live object: its file is already gone from git.
 const (
@@ -48,47 +49,69 @@ type PruneItem struct {
 	Action string
 	// Why says what held it back.
 	Why string
+	// Fix says what someone can do about it.
+	Fix string
 	// self is that the deploy's own manifests still hold it, by the loose match claims use: listed under another API group, say. It is left alone and not mentioned.
 	self bool
-	// crdGroup and crdKind are what a CustomResourceDefinition defines.
-	crdGroup, crdKind string
-	// blocks is that this object, being left, is why a Namespace or CustomResourceDefinition holding it wasn't deleted.
-	blocks bool
-	// owners are the UIDs of the objects that own this one: deleting an owner has the cluster delete it too.
-	owners []string
-	// unread is that the live object couldn't be read, so what owns it isn't known.
+	// unread is that the cluster couldn't be asked about it, so it may or may not be there.
 	unread bool
-	// replaced is that the object turned out, at its delete, to have been replaced since the plan read it.
-	replaced bool
 }
 
 // held reports whether the object stays in the inventory, to be looked at again by the next deploy.
-// A kept object stays, and so does one that blocks its container's deletion: forgotten, neither could block a later deploy's.
 func (i PruneItem) held() bool {
-	return i.Action == PruneProtected || i.Action == PruneFailed || i.Action == PruneKept || i.Action == PruneForeign || i.blocks
+	return i.Action == PruneWaiting || i.Action == PruneProtected || i.Action == PruneManual || i.Action == PruneUnsure || i.Action == PruneFailed
 }
 
-// contains reports whether deleting this object would delete o: a Namespace and what is in it, a CustomResourceDefinition and the objects of its kind.
-func (i PruneItem) contains(o ObjectRef) bool {
-	switch i.Object.Kind {
-	case "Namespace":
-		return o.Namespace == i.Object.Name
-	case "CustomResourceDefinition":
-		group, _, _ := strings.Cut(o.id(), "|")
-		return i.crdKind != "" && o.Kind == i.crdKind && group == i.crdGroup
-	}
-	return false
+// Pruning is what a deploy does with the objects it stopped applying.
+type Pruning struct {
+	Items []PruneItem
+	// Held says why this run deletes nothing. Empty when it deletes what it can.
+	Held string
 }
 
-// Deletions counts the objects a plan deletes.
-func Deletions(items []PruneItem) int {
+func (p Pruning) count(action string) int {
 	n := 0
-	for _, i := range items {
-		if i.Action == PruneDelete {
+	for _, i := range p.Items {
+		if i.Action == action {
 			n++
 		}
 	}
 	return n
+}
+
+// Pending counts the objects a preview says a deploy would delete.
+func (p Pruning) Pending() int {
+	if p.Held != "" {
+		return 0
+	}
+	return p.count(PruneWaiting)
+}
+
+// wait marks every delete as one that isn't carried out.
+func (p *Pruning) wait() {
+	for i := range p.Items {
+		if p.Items[i].Action == PruneDelete {
+			p.Items[i].Action = PruneWaiting
+		}
+	}
+}
+
+// hold turns the plan into one that deletes nothing when anything about it is out of the ordinary: an object that may not be the deploy's, or more deletes than the deploy allows.
+// Pruning is for the plain case. Anything else is left for someone to look at.
+func (p *Pruning) hold(name string, limit int) {
+	n := p.count(PruneDelete)
+	unsure := slices.IndexFunc(p.Items, func(i PruneItem) bool { return i.Action == PruneUnsure })
+	switch {
+	case n == 0:
+		return
+	case unsure >= 0:
+		p.Held = fmt.Sprintf("%s: nothing pruned: %s %s (see above)", name, p.Items[unsure].Object.ref(), p.Items[unsure].Why)
+	case n > limit:
+		p.Held = fmt.Sprintf("%s: nothing pruned: %d objects would be deleted, and prune_limit is %d\n    if they should all go, set prune_limit: %d on the deploy and deploy again", name, n, limit, n)
+	default:
+		return
+	}
+	p.wait()
 }
 
 // ref renders the object the way kubectl names it, with its namespace.
@@ -152,29 +175,6 @@ func targetClaims(cfg *config.Config, target string) ([]claim, error) {
 	return out, nil
 }
 
-// targetRecords maps each namespace a manifest deploy on the target keeps its record in to that deploy.
-// A deploy whose placement can't be worked out is left out: its files failing to read stops a prune elsewhere.
-func targetRecords(cfg *config.Config, target string) map[string]string {
-	out := map[string]string{}
-	for _, name := range cfg.DeploysForTarget(target) {
-		if place, err := PlaceRecord(cfg, name); err == nil && place.Namespace != "" {
-			out[place.Namespace] = name
-		}
-	}
-	return out
-}
-
-// targetHelmNamespaces maps each namespace a helm deploy on the target releases into to that deploy: a chart's objects aren't in any manifest files, so its namespace stands for them.
-func targetHelmNamespaces(cfg *config.Config, target string) map[string]string {
-	out := map[string]string{}
-	for _, name := range cfg.DeploysForTarget(target) {
-		if d := cfg.Deploys[name]; d.Kind() == config.DeployHelm {
-			out[helmNamespace(d)] = name
-		}
-	}
-	return out
-}
-
 // claimedBy names a deploy whose files hold the object, or "".
 // The match is loose on purpose, by kind and name with no API group: a wrong match leaves an object running, and a missed one deletes something a deploy still applies.
 func claimedBy(o ObjectRef, claims []claim) string {
@@ -191,12 +191,7 @@ type liveObject struct {
 		UID               string            `json:"uid"`
 		DeletionTimestamp string            `json:"deletionTimestamp"`
 		Annotations       map[string]string `json:"annotations"`
-		OwnerReferences   []struct {
-			UID string `json:"uid"`
-		} `json:"ownerReferences"`
 	} `json:"metadata"`
-	// Spec is read only for a CustomResourceDefinition; any other kind's can have any shape.
-	Spec json.RawMessage `json:"spec"`
 }
 
 // pruner reads and deletes pruning candidates on one cluster.
@@ -208,14 +203,6 @@ type pruner struct {
 	// protected are the protected kinds the deploy lets pruning delete.
 	protected []string
 	claims    []claim
-	// recordNamespace holds the deploy's own record, which a deleted namespace would take along.
-	recordNamespace string
-	// records maps a namespace to a deploy on the target that keeps its record there.
-	records map[string]string
-	// helm maps a namespace to a helm deploy on the target that releases into it. The empty key is one that sets no namespace, and could release into any.
-	helm map[string]string
-	// appliedOwners are the UIDs that own something the deploy just applied.
-	appliedOwners map[string]bool
 }
 
 func (p pruner) objectArgs(verb string, o ObjectRef) []string {
@@ -226,129 +213,52 @@ func (p pruner) objectArgs(verb string, o ObjectRef) []string {
 	return args
 }
 
-// plan decides what happens to each candidate. Nothing is deleted.
-func (p pruner) plan(candidates []ObjectRef) []PruneItem {
-	var out []PruneItem
-	for _, o := range candidates {
-		out = append(out, p.judge(o))
-	}
-	// Whatever can hold other objects goes after them, so each one's own delete has reported before its container's could take it along.
-	// The namespace of the record goes last of all: the record has to outlast every other outcome.
-	rank := func(i PruneItem) int {
-		switch o := i.Object; {
-		case o.Kind == "Namespace" && o.Name == p.recordNamespace:
-			return 4
-		case o.Kind == "Namespace":
-			return 3
-		case o.Kind == "CustomResourceDefinition":
-			return 2
-		case o.Namespace == "":
-			return 1
+// byHand is the command that deletes the object, for someone to run.
+func (p pruner) byHand(o ObjectRef) string {
+	return "kubectl " + shellJoin(append(p.objectArgs("delete", o), p.cluster...))
+}
+
+// handOver is the command that has pruning leave the object and forget it.
+func (p pruner) handOver(o ObjectRef) string {
+	return "kubectl " + shellJoin(append(append(p.objectArgs("annotate", o), keepAnnotation+"=keep"), p.cluster...))
+}
+
+// settle says how someone gets an object pruning won't touch out of the inventory, either way.
+func (p pruner) settle(o ObjectRef) string {
+	return "to delete it: " + p.byHand(o) + "\n    to keep it: " + p.handOver(o)
+}
+
+// shellJoin renders a command for pasting into a shell, quoting any argument that isn't plainly safe.
+func shellJoin(args []string) string {
+	out := make([]string, len(args))
+	for i, a := range args {
+		if a != "" && strings.Trim(a, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./:=@") == "" {
+			out[i] = a
+			continue
 		}
-		return 0
+		out[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
 	}
-	slices.SortStableFunc(out, func(a, b PruneItem) int { return cmp.Compare(rank(a), rank(b)) })
-	// Holding one object back can leave another's deletion unsafe in turn, so the guards run until nothing more is held.
-	for deletions := -1; deletions != Deletions(out); {
-		deletions = Deletions(out)
-		p.guardOwners(out)
-		p.guardContainers(out)
+	return strings.Join(out, " ")
+}
+
+// plan decides what happens to each candidate. Nothing is deleted.
+func (p pruner) plan(candidates []ObjectRef) Pruning {
+	var out Pruning
+	for _, o := range candidates {
+		out.Items = append(out.Items, p.judge(o))
 	}
 	return out
 }
 
-// guardOwners holds back an object that owns something which is staying: a delete has the cluster delete what the object owns.
-// What is staying is anything in the plan that isn't being deleted, and everything the deploy just applied.
-// Dependents the deploy never listed, what a controller made from the owner say, are the owner's to take along.
-func (p pruner) guardOwners(items []PruneItem) {
-	// Something that couldn't be read may be owned by anything here.
-	if unread := slices.IndexFunc(items, func(i PruneItem) bool { return i.unread }); unread >= 0 {
-		for i, item := range items {
-			if item.Action == PruneDelete {
-				items[i].Action, items[i].Why = PruneFailed, items[unread].Object.ref()+" couldn't be read, and this may own it"
-			}
-		}
-		return
-	}
-	for i, item := range items {
-		if item.Action != PruneDelete {
-			continue
-		}
-		if p.appliedOwners[item.Object.UID] {
-			items[i].Action, items[i].Why = PruneProtected, "deleting it would delete an object the deploy still applies, which it owns"
-			continue
-		}
-		for j, other := range items {
-			if j != i && other.Action != PruneDelete && other.Action != PruneGone && slices.Contains(other.owners, item.Object.UID) {
-				// A claimed object needs no listing: the claim is read from the files each time.
-				items[j].blocks = items[j].blocks || other.Action != PruneClaimed
-				items[i].Action, items[i].Why = PruneProtected, "deleting it would delete "+other.Object.ref()+", which it owns and is being left"
-			}
-		}
-	}
-}
-
-// guardContainers holds back a Namespace or CustomResourceDefinition whose deletion would take along something that is staying: deleting one deletes everything in it, or every object of its kind.
-// Whatever in the plan blocks one is marked, so it stays in the inventory and blocks the next deploy's plan too.
-func (p pruner) guardContainers(items []PruneItem) {
-	for i, item := range items {
-		kind := item.Object.Kind
-		// One protected already, for want of an opt-in, has its blockers marked all the same: they must still be listed when it is opted in.
-		if (item.Action != PruneDelete && item.Action != PruneProtected) || (kind != "Namespace" && kind != "CustomResourceDefinition") {
-			continue
-		}
-		why := ""
-		for j, other := range items {
-			if j != i && item.contains(other.Object) && other.Action != PruneDelete && other.Action != PruneGone {
-				// A claimed object needs no listing: the claim is read from the files each time.
-				items[j].blocks = items[j].blocks || other.Action != PruneClaimed
-				why = cmp.Or(why, other.Object.ref()+" is being left")
-			}
-		}
-		for _, c := range p.claims {
-			switch {
-			case why != "":
-			case kind == "Namespace" && c.namespace == item.Object.Name:
-				why = fmt.Sprintf("deploy %q applies objects in it", c.deploy)
-			// Where an object with no namespace in its files lands depends on the kube context, and could be here.
-			case kind == "Namespace" && c.namespace == "" && !clusterScoped[c.kind]:
-				why = fmt.Sprintf("deploy %q applies %s %s, whose namespace its files don't settle", c.deploy, c.kind, c.name)
-			// A claim carries no API group, so any object of the kind counts.
-			case kind == "CustomResourceDefinition" && c.kind == item.crdKind:
-				why = fmt.Sprintf("deploy %q applies %s %s", c.deploy, c.kind, c.name)
-			}
-		}
-		switch {
-		case kind == "CustomResourceDefinition" && item.crdKind == "":
-			why = "the kind it defines couldn't be read"
-		case kind == "Namespace" && item.Object.Name == p.recordNamespace:
-			why = "it holds this deploy's record; move the record with record_namespace: first"
-		case kind == "Namespace" && p.records[item.Object.Name] != "":
-			why = fmt.Sprintf("it holds the record of deploy %q", p.records[item.Object.Name])
-		case kind == "Namespace" && p.helm[item.Object.Name] != "":
-			why = fmt.Sprintf("helm deploy %q releases into it", p.helm[item.Object.Name])
-		case kind == "Namespace" && p.helm[""] != "":
-			why = fmt.Sprintf("helm deploy %q sets no namespace, and could release into it", p.helm[""])
-		}
-		if why != "" && item.Action == PruneDelete {
-			what := "what is in it"
-			if kind == "CustomResourceDefinition" {
-				what = "every object of its kind"
-			}
-			items[i].Action, items[i].Why = PruneProtected, "deleting it would delete "+what+", and "+why
-		}
-	}
-}
-
 func (p pruner) judge(o ObjectRef) PruneItem {
 	item := PruneItem{Object: o}
-	// A claimed object is read too: it stays, and what it says owns it must then stay with it.
-	claimed := func() bool {
-		by := claimedBy(o, p.claims)
-		if by != "" {
-			item.Action, item.Why, item.self = PruneClaimed, fmt.Sprintf("deploy %q applies it", by), by == p.self
-		}
-		return by != ""
+	if by := claimedBy(o, p.claims); by != "" {
+		item.Action, item.Why, item.self = PruneClaimed, fmt.Sprintf("deploy %q applies it", by), by == p.self
+		return item
+	}
+	unsure := func(why string) PruneItem {
+		item.Action, item.Why, item.Fix = PruneUnsure, why, p.settle(o)
+		return item
 	}
 	args := append(p.objectArgs("get", o), "--ignore-not-found", "-o", "json")
 	stdout, stderr, err := p.kubectl(append(args, p.cluster...), nil)
@@ -358,41 +268,16 @@ func (p pruner) judge(o ObjectRef) PruneItem {
 		item.Action = PruneGone
 		return item
 	case err != nil:
-		item.unread, item.blocks = true, true
-		if !claimed() {
-			item.Action, item.Why = PruneFailed, "can't read it: "+lastLine(stderr, err)
-		}
-		return item
+		item.unread = true
+		return unsure("couldn't be read: " + lastLine(stderr, err))
 	case strings.TrimSpace(stdout) == "":
 		item.Action = PruneGone
 		return item
 	}
 	var live liveObject
 	if err := json.Unmarshal([]byte(stdout), &live); err != nil {
-		item.unread, item.blocks = true, true
-		if !claimed() {
-			item.Action, item.Why = PruneFailed, "can't read it: "+err.Error()
-		}
-		return item
-	}
-	for _, owner := range live.Metadata.OwnerReferences {
-		item.owners = append(item.owners, owner.UID)
-	}
-	if claimed() {
-		// The files that claim it say nothing of what owns it, so one that is owned stays listed for later plans to read again.
-		item.blocks = len(item.owners) > 0
-		return item
-	}
-	if o.Kind == "CustomResourceDefinition" {
-		var spec struct {
-			Group string `json:"group"`
-			Names struct {
-				Kind string `json:"kind"`
-			} `json:"names"`
-		}
-		if json.Unmarshal(live.Spec, &spec) == nil {
-			item.crdGroup, item.crdKind = spec.Group, spec.Names.Kind
-		}
+		item.unread = true
+		return unsure("couldn't be read: " + err.Error())
 	}
 	keep := func(annotation string) bool { return live.Metadata.Annotations[annotation] == "keep" }
 	switch {
@@ -402,13 +287,22 @@ func (p pruner) judge(o ObjectRef) PruneItem {
 		item.Action, item.Why = PruneKept, keepAnnotation+": keep"
 	case keep(helmKeepAnnotation):
 		item.Action, item.Why = PruneKept, helmKeepAnnotation+": keep"
+	// What is never deleted needs no proof of whose it is.
+	case slices.Contains(config.UnprunedKinds, o.Kind):
+		takes := "everything in it, whoever put it there"
+		if o.Kind == "CustomResourceDefinition" {
+			takes = "every object of its kind, whoever applied it"
+		}
+		item.Action, item.Why = PruneManual, fmt.Sprintf("a %s is never pruned, since deleting one deletes %s", o.Kind, takes)
+		item.Fix = "once nothing else needs it: " + p.byHand(o) + "\n    to keep it: " + p.handOver(o)
+	case slices.Contains(config.ProtectedKinds, o.Kind) && !slices.Contains(p.protected, o.Kind):
+		item.Action, item.Why = PruneProtected, fmt.Sprintf("a %s is pruned only with prune_protected: [%s] on the deploy", o.Kind, o.Kind)
+		item.Fix = "to keep it: " + p.handOver(o)
 	// Without a UID the inventory can't say this is the object the deploy applied, and a name alone isn't ownership.
 	case o.UID == "":
-		item.Action, item.Why = PruneForeign, "the inventory doesn't say which object of that name this deploy applied"
+		return unsure("is listed without the UID of the object this deploy applied")
 	case live.Metadata.UID != o.UID:
-		item.Action, item.Why = PruneForeign, "it isn't the object this deploy applied: that one was deleted, and something made another of the same name"
-	case slices.Contains(config.ProtectedKinds, o.Kind) && !slices.Contains(p.protected, o.Kind):
-		item.Action, item.Why = PruneProtected, fmt.Sprintf("a %s is deleted only with prune_protected: [%s]", o.Kind, o.Kind)
+		return unsure("isn't the object this deploy applied: that one was deleted, and something made another of the same name")
 	default:
 		item.Action = PruneDelete
 	}
@@ -456,96 +350,48 @@ func (p pruner) apiResources() (map[string]apiResource, error) {
 	return out, nil
 }
 
-// delete removes the plan's deletions and marks any that fail.
+// delete removes the plan's deletions and marks any the cluster refuses.
 // Each delete names the UID the plan read, which the server checks: an object replaced since then is left.
 func (p pruner) delete(items []PruneItem) {
-	if Deletions(items) == 0 {
-		return
-	}
-	resources, err := p.apiResources()
-	// An owner waits for what it owns: its delete would take a dependent along before the dependent's own delete could report.
-	done := make([]bool, len(items))
-	defer func() {
-		for i, item := range items {
-			if item.Action == PruneDelete && !done[i] {
-				items[i].Action, items[i].Why = PruneFailed, "not deleted: what it was waiting on never finished, as when objects own each other"
-			}
+	resources, listErr := p.apiResources()
+	for i, item := range items {
+		if item.Action != PruneDelete {
+			continue
 		}
-	}()
-	for progress := true; progress; {
-		progress = false
-		for i := range items {
-			if items[i].Action != PruneDelete || done[i] {
-				continue
-			}
-			// It waits on what it owns, on what it holds, and, for the namespace of the record, on everything: each of those has to have its own outcome first.
-			waits := false
-			last := items[i].Object.Kind == "Namespace" && items[i].Object.Name == p.recordNamespace
-			for j, other := range items {
-				pending := j != i && other.Action == PruneDelete && !done[j]
-				waits = waits || (pending && (last || items[i].contains(other.Object) || slices.Contains(other.owners, items[i].Object.UID)))
-			}
-			if waits {
-				continue
-			}
-			done[i], progress = true, true
-			p.deleteOne(items, i, resources, err)
+		o := item.Object
+		failed := func(why, fix string) {
+			items[i].Action, items[i].Why, items[i].Fix = PruneFailed, why, fix
 		}
-	}
-}
-
-// deleteOne deletes items[i], unless what has happened to the objects it holds or owns says it must stay.
-func (p pruner) deleteOne(items []PruneItem, i int, resources map[string]apiResource, err error) {
-	item := items[i]
-	o := item.Object
-	// An object replaced since the plan read it has owners the plan never saw, and this could be one of them.
-	if replaced := slices.IndexFunc(items, func(other PruneItem) bool { return other.replaced }); replaced >= 0 {
-		items[i].Action, items[i].Why = PruneFailed, "not deleted, since "+items[replaced].Object.ref()+" was replaced while this ran, and what owns the new one isn't known"
-		return
-	}
-	// Something it owns couldn't be deleted, or turned out to be someone else's: deleting the owner would take it along.
-	if left := slices.IndexFunc(items, func(other PruneItem) bool {
-		return slices.Contains(other.owners, o.UID) && (other.Action == PruneFailed || other.Action == PruneForeign)
-	}); left >= 0 {
-		items[left].blocks = true
-		items[i].Action, items[i].Why = PruneFailed, "not deleted, since "+items[left].Object.ref()+", which it owns, is still there"
-		return
-	}
-	// Cluster-scoped objects come last, so what happened to the objects a Namespace or CustomResourceDefinition holds is known: one that couldn't be deleted, or turned out to be someone else's, keeps its container.
-	if left := slices.IndexFunc(items, func(other PruneItem) bool {
-		return item.contains(other.Object) && (other.Action == PruneFailed || other.Action == PruneForeign)
-	}); left >= 0 {
-		items[left].blocks = true
-		items[i].Action, items[i].Why = PruneFailed, "not deleted, since "+items[left].Object.ref()+" is still there"
-		return
-	}
-	group, _, _ := strings.Cut(o.id(), "|")
-	res, ok := resources[group+"|"+o.Kind]
-	switch {
-	case err != nil:
-		items[i].Action, items[i].Why = PruneFailed, "can't delete it: "+err.Error()
-		return
-	case !ok:
-		items[i].Action, items[i].Why = PruneFailed, "can't delete it: the cluster doesn't list its kind"
-		return
-	}
-	// Background: the server removes what the object owns, and a finalizer can't hold the deploy open.
-	body, _ := json.Marshal(map[string]any{
-		"kind": "DeleteOptions", "apiVersion": "v1",
-		"preconditions":     map[string]string{"uid": o.UID},
-		"propagationPolicy": "Background",
-	})
-	_, stderr, err := p.kubectl(append([]string{"delete", "--raw", res.path(o), "-f", "-"}, p.cluster...), body)
-	if err == nil {
-		return
-	}
-	switch msg := lastLine(stderr, err); {
-	case strings.Contains(msg, "(NotFound)"):
-		items[i].Action = PruneGone
-	case strings.Contains(msg, "(Conflict)") && strings.Contains(msg, "precondition"):
-		items[i].Action, items[i].Why, items[i].replaced = PruneForeign, "it was replaced by another object of the same name while this deploy ran", true
-	default:
-		items[i].Action, items[i].Why = PruneFailed, "can't delete it: "+msg
+		group, _, _ := strings.Cut(o.id(), "|")
+		res, ok := resources[group+"|"+o.Kind]
+		switch {
+		case listErr != nil:
+			failed("the cluster's API resources couldn't be listed, which a delete needs: "+listErr.Error(), "let the deploying identity run `kubectl api-resources`, or delete it by hand: "+p.byHand(o))
+			continue
+		case !ok:
+			failed("the cluster doesn't list its kind", p.settle(o))
+			continue
+		}
+		// Background: the server removes what the object owns, and a finalizer can't hold the deploy open.
+		body, _ := json.Marshal(map[string]any{
+			"kind": "DeleteOptions", "apiVersion": "v1",
+			"preconditions":     map[string]string{"uid": o.UID},
+			"propagationPolicy": "Background",
+		})
+		_, stderr, err := p.kubectl(append([]string{"delete", "--raw", res.path(o), "-f", "-"}, p.cluster...), body)
+		if err == nil {
+			continue
+		}
+		switch msg := lastLine(stderr, err); {
+		case strings.Contains(msg, "(NotFound)"):
+			items[i].Action = PruneGone
+		case strings.Contains(msg, "(Conflict)") && strings.Contains(msg, "precondition"):
+			items[i].Action, items[i].Why, items[i].Fix = PruneUnsure, "was replaced by another object of the same name while this deploy ran", p.settle(o)
+		case strings.Contains(msg, "(Forbidden)"):
+			failed("the delete was refused: "+msg, fmt.Sprintf("let the deploying identity `delete` %s, or delete it by hand: %s", res.plural, p.byHand(o)))
+		default:
+			failed("the delete was refused: "+msg, p.settle(o))
+		}
 	}
 }
 
@@ -557,8 +403,8 @@ func lastLine(stderr string, err error) string {
 	return err.Error()
 }
 
-// printPrune writes one line per object pruning acted on or held back. would is for a plan nothing has carried out.
-func printPrune(out io.Writer, items []PruneItem, would bool) {
+// printPrune writes one line per object pruning acted on or held back, and under it what someone can do about one that was held.
+func printPrune(out io.Writer, items []PruneItem) {
 	for _, item := range items {
 		var line string
 		switch item.Action {
@@ -571,23 +417,28 @@ func printPrune(out io.Writer, items []PruneItem, would bool) {
 			line = "left: " + item.Why
 		case PruneDelete:
 			line = "pruned"
-			if would {
-				line = "would be pruned"
-			}
+		case PruneWaiting:
+			line = "would be pruned"
+		case PruneKept:
+			line = "kept, and no longer tracked: " + item.Why
 		case PruneFailed:
 			line = "not pruned: " + item.Why
-		case PruneForeign:
-			line = "left: " + item.Why
+		case PruneUnsure:
+			line = "left: it " + item.Why
 		default:
-			line = item.Action + ": " + item.Why
+			line = "left: " + item.Why
 		}
 		_, _ = fmt.Fprintf(out, "%s %s\n", item.Object.ref(), line)
+		if item.Fix != "" {
+			_, _ = fmt.Fprintf(out, "    %s\n", item.Fix)
+		}
 	}
 }
 
 // Prune deletes the objects the deploy applied before and no longer does, and returns the inventory to keep: applied, plus what was held back for the next deploy to look at again.
-// It runs only after a whole, successful apply whose objects were read back. limit, when positive, is the most objects one run may delete; a plan over it deletes nothing.
-func (r *Recorder) Prune(cfg *config.Config, d config.Deploy, applied []ObjectRef, limit int) ([]ObjectRef, error) {
+// It runs only after a whole, successful apply whose objects were read back.
+// A run with anything out of the ordinary deletes nothing and warns. Only a delete the cluster refuses is an error.
+func (r *Recorder) Prune(cfg *config.Config, d config.Deploy, applied []ObjectRef) ([]ObjectRef, error) {
 	if r == nil || !r.prune {
 		return applied, nil
 	}
@@ -608,37 +459,35 @@ func (r *Recorder) Prune(cfg *config.Config, d config.Deploy, applied []ObjectRe
 	if len(candidates) == 0 {
 		return applied, nil
 	}
+	all := slices.Concat(applied, candidates)
+	_, _ = fmt.Fprintln(r.out)
 	claims, err := targetClaims(cfg, d.Target)
 	if err != nil {
-		return append(applied, candidates...), fmt.Errorf("%s: nothing pruned: %w", name, err)
+		_, _ = fmt.Fprintf(r.out, "warning: %s: nothing pruned: what the target's other deploys still apply couldn't be worked out: %v\n", name, err)
+		return all, nil
 	}
-	p := pruner{kubectl: r.kubectl, cluster: r.cluster, self: name, protected: d.PruneProtected, claims: claims, recordNamespace: r.namespace, records: targetRecords(cfg, d.Target), helm: targetHelmNamespaces(cfg, d.Target), appliedOwners: r.appliedOwners}
-	items := p.plan(candidates)
-
-	_, _ = fmt.Fprintln(r.out)
-	if n := Deletions(items); limit > 0 && n > limit {
-		printPrune(r.out, items, true)
-		return append(applied, candidates...), fmt.Errorf("%s: nothing pruned: %d objects would be deleted, and one unattended run deletes at most %d; run `kest deploy %s` to prune them", name, n, limit, name)
-	}
-	if Deletions(items) > 0 {
+	p := pruner{kubectl: r.kubectl, cluster: r.cluster, self: name, protected: d.PruneProtected, claims: claims}
+	plan := p.plan(candidates)
+	plan.hold(name, d.MaxPrune())
+	if plan.count(PruneDelete) > 0 {
 		if err := r.fence(); err != nil {
-			return append(applied, candidates...), err
+			return all, err
 		}
+		p.delete(plan.Items)
 	}
-	p.delete(items)
-	printPrune(r.out, items, false)
+	printPrune(r.out, plan.Items)
+	if plan.Held != "" {
+		_, _ = fmt.Fprintf(r.out, "warning: %s\n", plan.Held)
+	}
 
-	keep, failed := applied, 0
-	for _, item := range items {
+	keep := slices.Clone(applied)
+	for _, item := range plan.Items {
 		if item.held() {
 			keep = append(keep, item.Object)
 		}
-		if item.Action == PruneFailed {
-			failed++
-		}
 	}
-	if failed > 0 {
-		return keep, fmt.Errorf("%s: %d object(s) couldn't be pruned; they stay in the inventory for the next deploy", name, failed)
+	if failed := plan.count(PruneFailed); failed > 0 {
+		return keep, fmt.Errorf("%s: %d object(s) couldn't be pruned; what to do about each is above. They stay in the inventory, and the next deploy tries again", name, failed)
 	}
 	return keep, nil
 }
@@ -709,19 +558,13 @@ func (r *Recorder) storedInventory(cfg *config.Config, d config.Deploy, home str
 
 // Close ends a deploy: it prunes, when the deploy succeeded and has prune on, then writes the record.
 // deployErr is the deploy's own error and comes back first; after it, whatever went wrong pruning or writing the inventory.
-// A deploy that applied and then couldn't prune is recorded as failed, so --changed=applied selects it again.
-func (r *Recorder) Close(cfg *config.Config, d config.Deploy, result *ExecResult, deployErr error, pruneLimit int) error {
+// A deploy that applied and then had a delete refused is recorded as failed, so --changed=applied selects it again.
+func (r *Recorder) Close(cfg *config.Config, d config.Deploy, result *ExecResult, deployErr error) error {
 	ok := deployErr == nil && result != nil && len(result.Unready) == 0
 	applied := result.Inventory()
 	var pruneErr error
-	if ok && r != nil {
-		r.appliedOwners = map[string]bool{}
-		for _, uid := range result.AppliedOwners {
-			r.appliedOwners[uid] = true
-		}
-	}
 	if ok {
-		applied, pruneErr = r.Prune(cfg, d, applied, pruneLimit)
+		applied, pruneErr = r.Prune(cfg, d, applied)
 		ok = pruneErr == nil
 	}
 	// The record is another deploy's now: this attempt writes nothing over it.
@@ -734,63 +577,69 @@ func (r *Recorder) Close(cfg *config.Config, d config.Deploy, result *ExecResult
 
 // PrunePlan says what a deploy of d would prune as the manifests stand, deleting nothing: a preview for --diff.
 // It goes by the files, where the apply goes by what the cluster reported, so an object whose namespace the files don't settle is left out here.
-func PrunePlan(cfg *config.Config, name string, d config.Deploy, res Resolution, pol Policy) ([]PruneItem, error) {
+func PrunePlan(cfg *config.Config, name string, d config.Deploy, res Resolution, pol Policy) (Pruning, error) {
 	if !cfg.PruneOn(d) {
-		return nil, nil
+		return Pruning{}, nil
 	}
 	opts := runner.Options{Dir: projectRoot(cfg), Env: deployEnv(res, pol)}
 	return prunePlan(cfg, name, d, &Recorder{kubectl: runnerKubectl(opts), cluster: clusterArgs(res), rec: Record{Deploy: name, Project: recordProject(cfg)}})
 }
 
-func prunePlan(cfg *config.Config, name string, d config.Deploy, r *Recorder) ([]PruneItem, error) {
+func prunePlan(cfg *config.Config, name string, d config.Deploy, r *Recorder) (Pruning, error) {
 	place, err := PlaceRecord(cfg, name)
 	if err != nil {
-		return nil, err
+		return Pruning{}, err
 	}
 	if place.Namespace == "" {
-		return nil, fmt.Errorf("%s has prune: true and nowhere to keep its inventory (set record_namespace:)", name)
+		return Pruning{}, fmt.Errorf("%s has prune: true and nowhere to keep its inventory (set record_namespace:)", name)
 	}
 	return prunePlanFrom(cfg, name, d, r, place.Namespace)
 }
 
 // prunePlanFrom plans from the inventory found with the record at home and with any record left in a namespace the manifests name. home may be empty, for a deploy with nowhere to keep a record now.
-func prunePlanFrom(cfg *config.Config, name string, d config.Deploy, r *Recorder, home string) ([]PruneItem, error) {
+func prunePlanFrom(cfg *config.Config, name string, d config.Deploy, r *Recorder, home string) (Pruning, error) {
 	own, err := deployObjects(cfg, d)
 	if err != nil {
-		return nil, err
+		return Pruning{}, err
 	}
 	if len(own) == 0 {
-		return nil, fmt.Errorf("%s holds no objects, so nothing is pruned: an empty path would delete everything", d.Manifests)
+		return Pruning{}, fmt.Errorf("%s holds no objects, so nothing is pruned: an empty path would delete everything", d.Manifests)
 	}
 	stored, err := r.storedInventory(cfg, d, home)
 	if err != nil {
-		return nil, err
+		return Pruning{}, err
 	}
 	prior, err := decodeInventory(stored)
 	if err != nil {
-		return nil, fmt.Errorf("the inventory of %s can't be read: %w", name, err)
+		return Pruning{}, fmt.Errorf("the inventory of %s can't be read: %w", name, err)
 	}
 	// Nothing listed, nothing to plan: other deploys' files aren't read for it.
 	if len(prior) == 0 {
-		return nil, nil
+		return Pruning{}, nil
 	}
 	claims, err := targetClaims(cfg, d.Target)
 	if err != nil {
-		return nil, err
+		return Pruning{}, err
 	}
 	// What the deploy's own files still hold isn't a candidate, and isn't read: a preview of a deploy that dropped nothing asks the cluster nothing more.
 	mine := slices.DeleteFunc(slices.Clone(claims), func(c claim) bool { return c.deploy != name })
 	candidates := slices.DeleteFunc(slices.Clone(prior), func(o ObjectRef) bool { return claimedBy(o, mine) != "" })
-	p := pruner{kubectl: r.kubectl, cluster: r.cluster, self: name, protected: d.PruneProtected, claims: claims, recordNamespace: home, records: targetRecords(cfg, d.Target), helm: targetHelmNamespaces(cfg, d.Target)}
-	return slices.DeleteFunc(p.plan(candidates), func(i PruneItem) bool { return i.self }), nil
+	p := pruner{kubectl: r.kubectl, cluster: r.cluster, self: name, protected: d.PruneProtected, claims: claims}
+	plan := p.plan(candidates)
+	plan.hold(name, d.MaxPrune())
+	plan.wait()
+	return plan, nil
 }
 
 // PrintPrunePlan prints a preview, under a line saying it is one. It prints nothing for a plan that would touch nothing.
-func PrintPrunePlan(out io.Writer, items []PruneItem) {
-	items = slices.DeleteFunc(slices.Clone(items), func(i PruneItem) bool { return i.Action == PruneGone })
+func PrintPrunePlan(out io.Writer, plan Pruning) {
+	items := slices.DeleteFunc(slices.Clone(plan.Items), func(i PruneItem) bool { return i.Action == PruneGone || i.self })
 	if len(items) == 0 {
 		return
 	}
 	_, _ = fmt.Fprintln(out, "\nno longer in the manifests:")
-	printPrune(out, items, true)
+	printPrune(out, items)
+	if plan.Held != "" {
+		_, _ = fmt.Fprintf(out, "warning: %s\n", plan.Held)
+	}
 }

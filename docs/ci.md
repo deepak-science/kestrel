@@ -167,7 +167,11 @@ jobs:
 
 ### Pruning in CI
 
-A deploy with [`prune: true`](deploy.md#pruning) prunes under `kestci` too, with one limit: a deploy that would delete more than 10 objects deletes none and fails, so a bad merge can't empty a namespace unattended. Run `kest deploy <app>` from a terminal to carry out a larger one. Protected kinds are never deleted without `prune_protected:`, in CI or out.
+A deploy with [`prune: true`](deploy.md#pruning) prunes under `kestci` exactly as it does under `kest`: what is deleted follows from `.kestconfig` alone.
+
+- A deploy that would delete more than its `prune_limit` (default 10) deletes nothing and warns, so a bad merge can't empty a namespace unattended. Raise `prune_limit:` on the deploy to carry out a larger one.
+- Anything pruning isn't sure of holds that run back with a warning; the job still passes. A scheduled [`kestci drift`](drift.md) is what keeps those from going unseen, since it reports every object that is out of git and still on the cluster.
+- A delete the cluster refuses fails the job. The identity deploying needs `delete` on the kinds it prunes.
 
 ## Current limitations (CI ergonomics)
 

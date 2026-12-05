@@ -266,8 +266,11 @@ func TestDroppedFrom(t *testing.T) {
 	kept := ref("v1", "ConfigMap", "web", "kept")
 	claimed := ref("v1", "ConfigMap", "one", "a")
 	gone := ref("v1", "ConfigMap", "web", "gone")
+	// What pruning leaves for someone to settle is reported too: a kind it never deletes, and an object it can't tell is the deploy's.
+	never, remade := ref("v1", "Namespace", "", "old"), ref("v1", "Secret", "web", "remade")
 	for _, prune := range []bool{false, true} {
-		cfg, f := pruneFixture(t, dep, dropped, protected, kept, claimed, gone)
+		cfg, f := pruneFixture(t, dep, dropped, protected, kept, claimed, gone, never, remade)
+		f.live["Secret/web/remade"] = liveJSON("someone-elses")
 		f.live["ConfigMap/web/kept"] = liveJSON(kept.UID, keepAnnotation, "keep")
 		delete(f.live, "ConfigMap/web/gone")
 		d := cfg.Deploys["web"]
@@ -280,7 +283,8 @@ func TestDroppedFrom(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := []string{"persistentvolumeclaim/data in web", "service/web in web"}; !slices.Equal(got, want) {
+		slices.Sort(got)
+		if want := []string{"namespace/old", "persistentvolumeclaim/data in web", "secret/remade in web", "service/web in web"}; !slices.Equal(got, want) {
 			t.Errorf("prune %v: dropped = %q, want %q", prune, got, want)
 		}
 		if len(f.deleted) != 0 {
@@ -289,7 +293,7 @@ func TestDroppedFrom(t *testing.T) {
 
 		// An object that can't be read may still be there.
 		f.deny = "get Service"
-		if _, err := droppedFrom(cfg, "web", d, r); err == nil || !strings.Contains(err.Error(), "service/web in web: can't read it") {
+		if _, err := droppedFrom(cfg, "web", d, r); err == nil || !strings.Contains(err.Error(), "service/web in web couldn't be read") {
 			t.Errorf("prune %v: unreadable object: %v", prune, err)
 		}
 	}

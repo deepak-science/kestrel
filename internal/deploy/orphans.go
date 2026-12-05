@@ -289,7 +289,7 @@ func lastDeployed(at, commit, by string) string {
 	return strings.Join(parts, " ")
 }
 
-// droppedObjects lists the objects a deploy's inventory holds that its manifests no longer do and that are still on the cluster: what a deploy with prune on would delete, or hold back as a protected kind.
+// droppedObjects lists the objects a deploy's inventory holds that its manifests no longer do and that are still on the cluster: what a deploy with prune on would delete, or leave for someone to settle.
 func droppedObjects(cfg *config.Config, name string, d config.Deploy, res Resolution, opts runner.Options) ([]string, error) {
 	if !cfg.InventoryOn(d) {
 		return nil, nil
@@ -303,18 +303,18 @@ func droppedFrom(cfg *config.Config, name string, d config.Deploy, r *Recorder) 
 		return nil, err
 	}
 	// A deploy with nowhere to keep a record now may have left a list where it used to: what that names is still on the cluster.
-	items, err := prunePlanFrom(cfg, name, d, r, place.Namespace)
+	plan, err := prunePlanFrom(cfg, name, d, r, place.Namespace)
 	if err != nil {
 		return nil, err
 	}
 	var out []string
-	for _, item := range items {
-		switch item.Action {
-		case PruneDelete, PruneProtected:
+	for _, item := range plan.Items {
+		switch {
+		// An object that couldn't be read may still be there: the check is incomplete, not clean.
+		case item.unread:
+			return nil, fmt.Errorf("%s %s", item.Object.ref(), item.Why)
+		case item.held():
 			out = append(out, item.Object.ref())
-		case PruneFailed:
-			// An object that couldn't be read may still be there: the check is incomplete, not clean.
-			return nil, fmt.Errorf("%s: %s", item.Object.ref(), item.Why)
 		}
 	}
 	return out, nil
