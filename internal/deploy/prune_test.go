@@ -219,6 +219,109 @@ func TestPrune_NamespaceHoldingSomethingIsLeft(t *testing.T) {
 	}
 }
 
+// What blocks a namespace's deletion has to go on blocking it: forgotten after one deploy, it would be deleted with the namespace by the next.
+func TestPrune_NamespaceBlockerOutlastsTheDeploy(t *testing.T) {
+	dep, ns, kept := ref("apps/v1", "Deployment", "web", "web"), ref("v1", "Namespace", "", "old"), ref("v1", "PersistentVolumeClaim", "old", "data")
+	cfg, f := pruneFixture(t, dep, ns, kept)
+	f.live["PersistentVolumeClaim/old/data"] = liveJSON(kept.UID, keepAnnotation, "keep")
+	d := cfg.Deploys["web"]
+	d.PruneProtected = []string{"Namespace", "PersistentVolumeClaim"}
+	cfg.Deploys["web"] = d
+	for deploy := 1; deploy <= 2; deploy++ {
+		var out bytes.Buffer
+		r, err := startManifest(cfg, f, "web", &out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Close(cfg, d, &ExecResult{Applied: []ObjectRef{dep}}, nil, 0); err != nil {
+			t.Fatal(err)
+		}
+		if len(f.deleted) != 0 {
+			t.Fatalf("deploy %d deleted %v", deploy, f.deleted)
+		}
+		if got := refNames(f.inventory("web", "web")); got != "Deployment/web Namespace/old PersistentVolumeClaim/data" {
+			t.Errorf("deploy %d: inventory = %q", deploy, got)
+		}
+		if !strings.Contains(out.String(), "namespace/old protected: deleting it would delete what is in it, and persistentvolumeclaim/data in old is being left") {
+			t.Errorf("deploy %d output:\n%s", deploy, out.String())
+		}
+	}
+}
+
+// A manifest with no namespace lands wherever the kube context points, which could be the namespace being pruned.
+func TestPrune_NamespaceLeftWhileAnUnsettledObjectIsApplied(t *testing.T) {
+	dep, ns := ref("apps/v1", "Deployment", "web", "web"), ref("v1", "Namespace", "", "old")
+	cfg, f := pruneFixture(t, dep, ns)
+	writeTree(t, cfg.ProjectDir(), map[string]string{
+		"k8s/loose/a.yaml": "kind: ConfigMap\nmetadata:\n  name: anywhere\n",
+		// A cluster-scoped kind lands in no namespace, so it doesn't count.
+		"k8s/loose/b.yaml": "kind: ClusterRole\nmetadata:\n  name: reader\n",
+	})
+	d := cfg.Deploys["web"]
+	d.PruneProtected = []string{"Namespace"}
+	cfg.Deploys["web"] = d
+	cfg.Deploys["cluster"] = config.Deploy{Target: "dev", Manifests: "k8s/loose/b.yaml"}
+	var out bytes.Buffer
+	r, _ := startManifest(cfg, f, "web", &out)
+	if _, err := r.Prune(cfg, d, []ObjectRef{dep}, 0); err != nil || strings.Join(f.deleted, " ") != "Namespace//old" {
+		t.Fatalf("with only a cluster-scoped object unsettled: err = %v, deleted = %v", err, f.deleted)
+	}
+
+	cfg, f = pruneFixture(t, dep, ns)
+	writeTree(t, cfg.ProjectDir(), map[string]string{"k8s/loose/a.yaml": "kind: ConfigMap\nmetadata:\n  name: anywhere\n"})
+	cfg.Deploys["web"] = d
+	cfg.Deploys["loose"] = config.Deploy{Target: "dev", Manifests: "k8s/loose/a.yaml"}
+	r, _ = startManifest(cfg, f, "web", &out)
+	if _, err := r.Prune(cfg, d, []ObjectRef{dep}, 0); err != nil || len(f.deleted) != 0 {
+		t.Errorf("err = %v, deleted = %v", err, f.deleted)
+	}
+	if !strings.Contains(out.String(), `namespace/old protected: deleting it would delete what is in it, and deploy "loose" applies ConfigMap anywhere, whose namespace its files don't settle`) {
+		t.Errorf("output:\n%s", out.String())
+	}
+}
+
+// Deleting a CustomResourceDefinition deletes every object of its kind.
+func TestPrune_CRDLeftWhileItsObjectsStay(t *testing.T) {
+	dep := ref("apps/v1", "Deployment", "web", "web")
+	crd := ref("apiextensions.k8s.io/v1", "CustomResourceDefinition", "", "gadgets.example.com")
+	const crdJSON = `{"metadata":{"uid":"uid-CustomResourceDefinition-gadgets.example.com"},"spec":{"group":"example.com","names":{"kind":"Gadget"}}}`
+	plan := func(t *testing.T, more map[string]string, prior ...ObjectRef) (string, []string) {
+		cfg, f := pruneFixture(t, append([]ObjectRef{dep, crd}, prior...)...)
+		f.live["CustomResourceDefinition.apiextensions.k8s.io//gadgets.example.com"] = crdJSON
+		for key, live := range more {
+			f.live[key] = live
+		}
+		writeTree(t, cfg.ProjectDir(), map[string]string{"k8s/gadgets/a.yaml": "apiVersion: example.com/v1\nkind: Gadget\nmetadata:\n  name: mine\n  namespace: web\n"})
+		d := cfg.Deploys["web"]
+		d.PruneProtected = []string{"CustomResourceDefinition"}
+		cfg.Deploys["web"] = d
+		if more["claim"] != "" {
+			cfg.Deploys["gadgets"] = config.Deploy{Target: "dev", Manifests: "k8s/gadgets"}
+		}
+		var out bytes.Buffer
+		r, _ := startManifest(cfg, f, "web", &out)
+		if _, err := r.Prune(cfg, d, []ObjectRef{dep}, 0); err != nil {
+			t.Fatal(err)
+		}
+		return out.String(), f.deleted
+	}
+
+	// Nothing of its kind is staying.
+	if out, deleted := plan(t, nil); strings.Join(deleted, " ") != "CustomResourceDefinition.apiextensions.k8s.io//gadgets.example.com" {
+		t.Errorf("deleted = %v\n%s", deleted, out)
+	}
+	// A deploy still applies one.
+	if out, deleted := plan(t, map[string]string{"claim": "yes"}); len(deleted) != 0 || !strings.Contains(out, `deleting it would delete every object of its kind, and deploy "gadgets" applies Gadget mine`) {
+		t.Errorf("claimed instance: deleted = %v\n%s", deleted, out)
+	}
+	// One this deploy dropped is annotated to be kept.
+	gadget := ref("example.com/v1", "Gadget", "web", "old")
+	out, deleted := plan(t, map[string]string{"Gadget.example.com/web/old": liveJSON(gadget.UID, keepAnnotation, "keep")}, gadget)
+	if len(deleted) != 0 || !strings.Contains(out, "deleting it would delete every object of its kind, and gadget.example.com/old in web is being left") {
+		t.Errorf("kept instance: deleted = %v\n%s", deleted, out)
+	}
+}
+
 // An object in a namespace that turns out undeletable keeps the namespace.
 func TestPrune_NamespaceKeptWhenAChildDeleteFails(t *testing.T) {
 	dep, ns, inside := ref("apps/v1", "Deployment", "web", "web"), ref("v1", "Namespace", "", "old"), ref("v1", "ConfigMap", "old", "settings")
@@ -233,7 +336,7 @@ func TestPrune_NamespaceKeptWhenAChildDeleteFails(t *testing.T) {
 	if err == nil || len(f.deleted) != 0 || refNames(keep) != "Deployment/web ConfigMap/settings Namespace/old" {
 		t.Errorf("err = %v, deleted = %v, keep = %q", err, f.deleted, refNames(keep))
 	}
-	if !strings.Contains(out.String(), "namespace/old not pruned: not deleted, since configmap/settings in old is still in it") {
+	if !strings.Contains(out.String(), "namespace/old not pruned: not deleted, since configmap/settings in old is still there") {
 		t.Errorf("output:\n%s", out.String())
 	}
 }
