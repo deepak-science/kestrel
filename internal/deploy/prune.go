@@ -357,7 +357,7 @@ func (p pruner) judge(o ObjectRef) PruneItem {
 		item.Action = PruneGone
 		return item
 	case err != nil:
-		item.unread = true
+		item.unread, item.blocks = true, true
 		if !claimed() {
 			item.Action, item.Why = PruneFailed, "can't read it: "+lastLine(stderr, err)
 		}
@@ -368,7 +368,7 @@ func (p pruner) judge(o ObjectRef) PruneItem {
 	}
 	var live liveObject
 	if err := json.Unmarshal([]byte(stdout), &live); err != nil {
-		item.unread = true
+		item.unread, item.blocks = true, true
 		if !claimed() {
 			item.Action, item.Why = PruneFailed, "can't read it: "+err.Error()
 		}
@@ -378,6 +378,8 @@ func (p pruner) judge(o ObjectRef) PruneItem {
 		item.owners = append(item.owners, owner.UID)
 	}
 	if claimed() {
+		// The files that claim it say nothing of what owns it, so one that is owned stays listed for later plans to read again.
+		item.blocks = len(item.owners) > 0
 		return item
 	}
 	if o.Kind == "CustomResourceDefinition" {
@@ -465,7 +467,7 @@ func (p pruner) delete(items []PruneItem) {
 	defer func() {
 		for i, item := range items {
 			if item.Action == PruneDelete && !done[i] {
-				items[i].Action, items[i].Why = PruneFailed, "not deleted: it and what it owns own each other"
+				items[i].Action, items[i].Why = PruneFailed, "not deleted: what it was waiting on never finished, as when objects own each other"
 			}
 		}
 	}()
@@ -475,9 +477,12 @@ func (p pruner) delete(items []PruneItem) {
 			if items[i].Action != PruneDelete || done[i] {
 				continue
 			}
+			// It waits on what it owns, on what it holds, and, for the namespace of the record, on everything: each of those has to have its own outcome first.
 			waits := false
+			last := items[i].Object.Kind == "Namespace" && items[i].Object.Name == p.recordNamespace
 			for j, other := range items {
-				waits = waits || (other.Action == PruneDelete && !done[j] && slices.Contains(other.owners, items[i].Object.UID))
+				pending := j != i && other.Action == PruneDelete && !done[j]
+				waits = waits || (pending && (last || items[i].contains(other.Object) || slices.Contains(other.owners, items[i].Object.UID)))
 			}
 			if waits {
 				continue

@@ -376,6 +376,73 @@ func TestPrune_OwnershipChains(t *testing.T) {
 	})
 }
 
+// A dependent now applied by another deploy protects its owner on every later deploy too, not just the first.
+func TestPrune_ClaimedDependentKeepsProtectingItsOwner(t *testing.T) {
+	dep, owner := ref("apps/v1", "Deployment", "web", "web"), ref("v1", "ConfigMap", "web", "owner")
+	moved := ref("v1", "ConfigMap", "one", "a")
+	cfg, f := pruneFixture(t, dep, owner, moved)
+	f.live["ConfigMap/one/a"] = `{"metadata":{"uid":"` + moved.UID + `","ownerReferences":[{"uid":"` + owner.UID + `"}]}}`
+	for deploy := 1; deploy <= 2; deploy++ {
+		r, err := startManifest(cfg, f, "web", &bytes.Buffer{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Close(cfg, cfg.Deploys["web"], &ExecResult{Applied: []ObjectRef{dep}}, nil, 0); err != nil {
+			t.Fatal(err)
+		}
+		if got := refNames(f.inventory("web", "web")); len(f.deleted) != 0 || got != "Deployment/web ConfigMap/a ConfigMap/owner" {
+			t.Fatalf("deploy %d: deleted = %v, inventory = %q", deploy, f.deleted, got)
+		}
+	}
+}
+
+// A namespace waits for everything in it to have had its own delete, an owner held up by its dependent included.
+func TestPrune_NamespaceWaitsForADeferredOwner(t *testing.T) {
+	dep, ns := ref("apps/v1", "Deployment", "web", "web"), ref("v1", "Namespace", "", "old")
+	owner, dependent := ref("v1", "ConfigMap", "old", "a"), ref("v1", "ConfigMap", "old", "z")
+	cfg, f := pruneFixture(t, dep, ns, owner, dependent)
+	f.live["ConfigMap/old/z"] = `{"metadata":{"uid":"` + dependent.UID + `","ownerReferences":[{"uid":"` + owner.UID + `"}]}}`
+	d := cfg.Deploys["web"]
+	d.PruneProtected = []string{"Namespace"}
+	cfg.Deploys["web"] = d
+	r, _ := startManifest(cfg, f, "web", &bytes.Buffer{})
+	// The owner's delete, which comes after its dependent's, is refused.
+	f.deny = "configmaps/a"
+	keep, err := r.Prune(cfg, d, []ObjectRef{dep}, 0)
+	if err == nil || strings.Join(f.deleted, " ") != "ConfigMap/old/z" || refNames(keep) != "Deployment/web ConfigMap/a Namespace/old" {
+		t.Errorf("err = %v, deleted = %v, keep = %q", err, f.deleted, refNames(keep))
+	}
+}
+
+// A placement move can leave more than one list. If one can't be read, none is pruned by, written over or cleared.
+func TestPrune_UnreadableListAmongSeveralStopsEverything(t *testing.T) {
+	cfg, f := recordFixture(t)
+	f.live = map[string]string{}
+	d := cfg.Deploys["two"]
+	d.Prune, d.RecordNamespace = true, "records"
+	cfg.Deploys["two"] = d
+	good, _ := encodeInventory([]ObjectRef{ref("v1", "ConfigMap", "one", "old")})
+	f.put("one", Record{Project: cfg.Project, Deploy: "two", Result: ResultOK})
+	f.maps["one/kest-record-two"].Data[inventoryKey] = good
+	f.put("two", Record{Project: cfg.Project, Deploy: "two", Result: ResultOK})
+	f.maps["two/kest-record-two"].Data[inventoryKey] = "not json"
+
+	r, err := startManifest(cfg, f, "two", &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied := []ObjectRef{ref("v1", "ConfigMap", "one", "a")}
+	if err := r.Close(cfg, d, &ExecResult{Applied: applied}, nil, 0); err == nil || !strings.Contains(err.Error(), "its inventory can't be read") {
+		t.Errorf("err = %v", err)
+	}
+	if len(f.deleted) != 0 || f.maps["one/kest-record-two"].Data[inventoryKey] != good || f.maps["two/kest-record-two"].Data[inventoryKey] != "not json" {
+		t.Errorf("deleted = %v, lists left: %q and %q", f.deleted, f.maps["one/kest-record-two"].Data[inventoryKey], f.maps["two/kest-record-two"].Data[inventoryKey])
+	}
+	if got := f.maps["records/kest-record-two"].Data[inventoryKey]; got != "not json" {
+		t.Errorf("the new placement holds %q", got)
+	}
+}
+
 // A deploy's record lives in a namespace another deploy is pruning.
 func TestPrune_NamespaceHoldingAnotherDeploysRecordIsLeft(t *testing.T) {
 	dep, ns := ref("apps/v1", "Deployment", "web", "web"), ref("v1", "Namespace", "", "records")
