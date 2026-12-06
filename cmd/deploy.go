@@ -61,10 +61,28 @@ Args after -- are passed through to helm/kubectl.`,
 		if len(args) == 0 {
 			return fmt.Errorf("app name required (or use --all)\navailable: %v", cfg.DeployNames())
 		}
-		return deploySingleApp(args[0], args[1:])
+		return deployNamedApp(args[0], args[1:], deploySingleApp, removeEntries)
 	},
 	ValidArgsFunction: completeDeployNames,
 	GroupID:           "deploy",
+}
+
+// deployNamedApp deploys an app by name, then carries out a removed: entry of that name: a deploy moved to another target has both.
+// It is how a pipeline that deploys each name --list prints gets a removal run.
+func deployNamedApp(name string, extra []string, deployOne func(string, []string) error, remove func([]config.Removed) error) error {
+	if err := deployOne(name, extra); err != nil {
+		return err
+	}
+	if _, ok := cfg.Deploys[name]; !ok {
+		// deployOne found no deploy of that name, so the removal was the run.
+		return nil
+	}
+	entries := cfg.RemovedFor(name, deployTargetFltr)
+	if len(entries) > 0 && len(extra) > 0 {
+		fmt.Fprintf(os.Stderr, "note: %s is also under removed: in .kestconfig, and a removal takes no arguments; run it without them\n", name)
+		return nil
+	}
+	return remove(entries)
 }
 
 func deploySingleApp(name string, extra []string) error {
@@ -223,7 +241,7 @@ func deployAllAppsRun(extra []string) error {
 	}
 	names := sel.Names
 	if deployList {
-		return deploy.PrintSelection(os.Stdout, names, deployJSON)
+		return deploy.PrintSelection(os.Stdout, sel.Listed(), deployJSON)
 	}
 	if len(names) > 0 {
 		slog.Info("batch deploying apps", "count", len(names), "apps", names)

@@ -156,6 +156,8 @@ jobs:
       - run: kestci deploy "${{ matrix.app }}"
 ```
 
+A [`removed:` entry](deploy.md#removing-a-deploy) is listed by the push that adds it, so the same matrix carries the removal out.
+
 `github.event.before` is all zeros on a branch's first push; fall back to `HEAD~1` or deploy everything. A push that follows a failed deploy only diffs from that push, so the failed app isn't retried unless it changed again: re-run the failed job.
 
 `kestci deploy --changed=applied` avoids both: it compares each app with the [record](deploy.md#deploy-records) its last deploy left on the cluster, so it needs no ref and no history, and an app whose last deploy failed is selected again ([what selects a deploy](deploy.md#since-the-last-deploy---changedapplied)). The job needs cluster credentials before it runs, `--list` included.

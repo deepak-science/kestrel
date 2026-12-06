@@ -257,6 +257,47 @@ deploys:
 	if _, err := Select(load(empty), Selection{}); err == nil {
 		t.Error("no deploys at all wasn't an error without --changed")
 	}
+
+	// A removed: entry is listed like a deploy, so a pipeline that deploys each listed name carries it out.
+	const removing = empty + "removed:\n  - {deploy: web, target: dev}\n"
+	write(".kestconfig", removing)
+	sel, err = Select(load(removing), Selection{Changed: "HEAD"})
+	if err != nil || len(sel.Names) != 0 || strings.Join(sel.Removals, ",") != "web" || strings.Join(sel.Listed(), ",") != "web" {
+		t.Errorf("a new removed: entry = %+v, %v; want no names, removal web", sel, err)
+	}
+	notes := strings.Join(sel.Notes(), "\n")
+	if !strings.Contains(notes, `deploy "web" was removed from .kestconfig since `) || !strings.Contains(notes, "a removed: entry has a deploy run delete what it left") {
+		t.Errorf("notes for a covered removal = %q", notes)
+	}
+	if strings.Contains(notes, `deploy "web" was removed from .kestconfig since HEAD; nothing deploys it now`) || !strings.Contains(notes, `deploy "db" was removed`) {
+		t.Errorf("notes = %q; want web covered and db not", notes)
+	}
+	if sel, err = Select(load(removing), Selection{}); err != nil || strings.Join(sel.Listed(), ",") != "web" {
+		t.Errorf("removals alone = %v, %v; want web listed", sel.Listed(), err)
+	}
+	if sel, err = Select(load(removing), Selection{Target: "dev"}); err != nil || strings.Join(sel.Listed(), ",") != "web" {
+		t.Errorf("removals on a target = %v, %v; want web listed", sel.Listed(), err)
+	}
+	if _, err := Select(load(removing), Selection{Target: "prod"}); err == nil {
+		t.Error("a target with no deploys and no removals wasn't an error")
+	}
+
+	// Under a ref only the entries it didn't have are listed; without one, every entry still in config is.
+	git("commit", "-q", "-am", "three")
+	const removingTwo = removing + "  - {deploy: db, target: dev}\n"
+	write(".kestconfig", removingTwo)
+	if sel, err = Select(load(removingTwo), Selection{Changed: "HEAD"}); err != nil || strings.Join(sel.Removals, ",") != "db" {
+		t.Errorf("a second removed: entry = %v, %v; want db alone", sel.Removals, err)
+	}
+	if sel, err = Select(load(removingTwo), Selection{}); err != nil || strings.Join(sel.Listed(), ",") != "db,web" {
+		t.Errorf("every removal = %v, %v; want db,web", sel.Listed(), err)
+	}
+	// An entry whose settings changed is carried out again.
+	const removingMore = empty + "removed:\n  - {deploy: web, target: dev, prune_limit: 25}\n"
+	write(".kestconfig", removingMore)
+	if sel, err = Select(load(removingMore), Selection{Changed: "HEAD"}); err != nil || strings.Join(sel.Removals, ",") != "web" {
+		t.Errorf("a changed removed: entry = %v, %v; want web", sel.Removals, err)
+	}
 }
 
 func TestCheckSymlinks(t *testing.T) {

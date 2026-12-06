@@ -38,6 +38,13 @@ type Selected struct {
 	Ref string
 	// Removed are deploys .kestconfig had at Ref and no longer has. Nothing deploys them; their objects are still on the cluster.
 	Removed []string
+	// Removals are the removed: entries' deploys a run of this selection should carry out: all of them, or under a git ref those added or changed since it.
+	// They are listed with Names, so a pipeline that deploys each listed name runs them; a batch runs every entry after its deploys, whatever is listed.
+	Removals []string
+	// removals are the removed: entries, on any target, that the config at Ref didn't have as they are now.
+	removals []config.Removed
+	// covered are the Removed deploys a removed: entry accounts for.
+	covered []string
 	// removedRecord says where one of Removed left its record. It reads git, so it runs only when asked.
 	removedRecord func(name string) string
 	// Applied is set for a ChangedApplied selection, with the record of every deploy considered, selected or not.
@@ -48,20 +55,26 @@ type Selected struct {
 // Select applies a Selection to the configured deploys.
 func Select(cfg *config.Config, sel Selection) (Selected, error) {
 	names := cfg.DeployNames()
+	removals := removalNames(cfg.RemovedFor("", sel.Target))
 	if sel.Target != "" {
-		if names = cfg.DeploysForTarget(sel.Target); len(names) == 0 {
+		if names = cfg.DeploysForTarget(sel.Target); len(names) == 0 && len(removals) == 0 {
 			return Selected{}, fmt.Errorf("no deploys found for target %q", sel.Target)
 		}
 	}
 	if sel.Changed == "" {
-		if len(names) == 0 {
+		if len(names) == 0 && len(removals) == 0 {
 			return Selected{}, errors.New("no deploys found")
 		}
-		return Selected{Names: names}, nil
+		return Selected{Names: names, Removals: removals}, nil
 	}
 
 	if sel.Changed == ChangedApplied {
-		return changedSinceApplied(names, ReadRecords(cfg, names, Policy{Ambient: sel.Ambient}))
+		// A removal leaves no record to compare with, and an entry still in config is one not yet finished.
+		out, err := changedSinceApplied(names, ReadRecords(cfg, names, Policy{Ambient: sel.Ambient}))
+		if err == nil {
+			out.Removals = removals
+		}
+		return out, err
 	}
 
 	if err := checkSymlinks(cfg, names); err != nil {
@@ -71,7 +84,42 @@ func Select(cfg *config.Config, sel Selection) (Selected, error) {
 	if ref == "true" {
 		ref = ""
 	}
-	return changedSince(cfg, names, ref)
+	out, err := changedSince(cfg, names, ref)
+	if err != nil {
+		return Selected{}, err
+	}
+	for _, e := range out.removals {
+		if sel.Target == "" || e.Target == sel.Target {
+			out.Removals = append(out.Removals, e.Deploy)
+		}
+	}
+	slices.Sort(out.Removals)
+	out.Removals = slices.Compact(out.Removals)
+	return out, nil
+}
+
+// removalNames are the deploys a list of removed: entries names, sorted, each once.
+func removalNames(entries []config.Removed) []string {
+	var out []string
+	for _, e := range entries {
+		out = append(out, e.Deploy)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// changedRemovals are the removed: entries the config at the ref didn't have as they are now.
+func changedRemovals(entries []config.Removed, old *config.Config) []config.Removed {
+	if old == nil {
+		return entries
+	}
+	var out []config.Removed
+	for _, e := range entries {
+		if !slices.ContainsFunc(old.Removed, func(was config.Removed) bool { return reflect.DeepEqual(was, e) }) {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 // changedSince narrows names to the deploys with an input, or a config entry, that differs between ref and the working tree. An empty ref is the merge-base with main.
@@ -106,8 +154,16 @@ func changedSince(cfg *config.Config, names []string, ref string) (Selected, err
 				}
 			}
 			slices.Sort(out.Removed)
+			for _, name := range out.Removed {
+				if len(now.RemovedFor(name, "")) > 0 {
+					out.covered = append(out.covered, name)
+				}
+			}
 			out.removedRecord = func(name string) string { return removedRecord(old, cfg.ProjectDir(), ch.Ref, name) }
 		}
+	}
+	if configChanged {
+		out.removals = changedRemovals(now.Removed, old)
 	}
 	out.Names = changedDeploys(cfg, now, old, configChanged, names, files)
 	return out, nil
@@ -292,6 +348,13 @@ func PrintSelection(w io.Writer, names []string, asJSON bool) error {
 	return nil
 }
 
+// Listed is what --list prints: the selected deploys and the removals, sorted, a name in both once.
+func (s Selected) Listed() []string {
+	out := append(slices.Clone(s.Names), s.Removals...)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
 // RemovedRecord says where a deploy in Removed left its record, or "" for any other name.
 func (s Selected) RemovedRecord(name string) string {
 	if s.removedRecord == nil || !slices.Contains(s.Removed, name) {
@@ -305,6 +368,9 @@ func (s Selected) Notes() []string {
 	var notes []string
 	for _, name := range s.Removed {
 		note := fmt.Sprintf("note: deploy %q was removed from .kestconfig since %s; nothing deploys it now, and its objects are still on the cluster", name, shortRef(s.Ref))
+		if slices.Contains(s.covered, name) {
+			note = fmt.Sprintf("note: deploy %q was removed from .kestconfig since %s; a removed: entry has a deploy run delete what it left on the cluster", name, shortRef(s.Ref))
+		}
 		if where := s.RemovedRecord(name); where != "" {
 			note += "; " + where
 		}

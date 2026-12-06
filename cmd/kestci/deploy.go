@@ -53,8 +53,26 @@ the environment (ambient). Guards are always enforced — there is no --force.`,
 		if len(args) == 0 {
 			return fmt.Errorf("app name required (or use --all)\navailable: %v", cfg.DeployNames())
 		}
-		return ciDeploySingleApp(args[0], args[1:])
+		return ciDeployNamedApp(args[0], args[1:])
 	},
+}
+
+// ciDeployNamedApp deploys an app by name, then carries out a removed: entry of that name: a deploy moved to another target has both.
+// It is how a matrix over `deploy --list` gets a removal run.
+func ciDeployNamedApp(name string, extra []string) error {
+	if err := ciDeploySingleApp(name, extra); err != nil {
+		return err
+	}
+	if _, ok := cfg.Deploys[name]; !ok {
+		// No deploy of that name, so the removal was the run.
+		return nil
+	}
+	entries := cfg.RemovedFor(name, deployTargetFltr)
+	if len(entries) > 0 && len(extra) > 0 {
+		fmt.Fprintf(os.Stderr, "note: %s is also under removed: in .kestconfig, and a removal takes no arguments; run it without them\n", name)
+		return nil
+	}
+	return ciRemoveEntries(entries)
 }
 
 func ciDeploySingleApp(name string, extra []string) error {
@@ -157,7 +175,7 @@ func ciDeployAllApps(extra []string) error {
 	}
 	names := sel.Names
 	if deployList {
-		return deploy.PrintSelection(os.Stdout, names, deployJSON)
+		return deploy.PrintSelection(os.Stdout, sel.Listed(), deployJSON)
 	}
 	if len(names) > 0 {
 		fmt.Fprintf(os.Stderr, "info: deploying %d app(s): %v\n", len(names), names)
