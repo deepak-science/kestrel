@@ -125,9 +125,11 @@ Nothing changed is not an error: kest says so and exits 0. A `deploys:` entry re
 note: deploy "gitea" was removed from .kestconfig since 3f2a9c1e4b5d; nothing deploys it now, and its objects are still on the cluster; its record is ConfigMap kest-record-gitea in namespace gitea, on target dev
 ```
 
-For a helm deploy that is the release and its namespace. A deploy that had records off, or nowhere to keep one, is reported as such, with a reminder that a record from before may remain. The record is the last thing left that says what the deploy was; delete it with the rest.
+For a helm deploy that is the release and its namespace. A deploy that had records off, or nowhere to keep one, is reported as such, with a reminder that a record from before may remain. The record is the last thing left that says what the deploy was; delete it with the rest, or have kest do it with a [`removed:` entry](#removing-a-deploy), in which case the note says that instead.
 
 `--list` prints the selection, one name per line, and deploys nothing. It works with `--target` and `--changed`, or alone for every deploy. `--list --json` prints a JSON array.
+
+The list names `removed:` entries too, since deploying one by name carries it out: every entry without `--changed` or with `--changed=applied`, and with a ref the entries added or changed since it.
 
 A `--changed` batch deploys in name order and stops at the first failure, like `--all`.
 
@@ -304,6 +306,8 @@ removed:
 ```
 
 A removal runs wherever a deploy to that target would: `kest deploy docs` (the name now finds the `removed:` entry), and after the deploys of any `--all` or `--changed` run, under `kestci` too. `--diff` previews it and `--confirm` asks first.
+
+A pipeline that deploys each name from `deploy --list` gets removals the same way, since the list names them. With `--changed=<ref>` an entry is listed only by the change that adds or edits it, so a removal that needs a second run, after a Namespace is deleted by hand, is run by name. A deploy moved to another target has its name under both `deploys:` and `removed:`; deploying it by name deploys it, then removes it from the old target.
 
 ```
 info: removing docs from target dev (removed: in .kestconfig)
