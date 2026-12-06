@@ -155,7 +155,8 @@ func changedSince(cfg *config.Config, names []string, ref string) (Selected, err
 			}
 			slices.Sort(out.Removed)
 			for _, name := range out.Removed {
-				if len(now.RemovedFor(name, "")) > 0 {
+				// An entry for another target leaves this one's objects where they are.
+				if target := old.Deploys[name].Target; target != "" && len(now.RemovedFor(name, target)) > 0 {
 					out.covered = append(out.covered, name)
 				}
 			}

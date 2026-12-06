@@ -282,6 +282,14 @@ deploys:
 		t.Error("a target with no deploys and no removals wasn't an error")
 	}
 
+	// An entry for another target doesn't cover the deploy: its objects on dev stay.
+	const elsewhere = "targets:\n  dev: {cluster: eks-dev}\n  prod: {cluster: eks-prod}\nremoved:\n  - {deploy: web, target: prod}\n"
+	write(".kestconfig", elsewhere)
+	if sel, err = Select(load(elsewhere), Selection{Changed: "HEAD"}); err != nil || !strings.Contains(strings.Join(sel.Notes(), "\n"), `deploy "web" was removed from .kestconfig since HEAD; nothing deploys it now`) {
+		t.Errorf("a removed: entry on another target = %q, %v; want web reported as left behind", sel.Notes(), err)
+	}
+	write(".kestconfig", removing)
+
 	// Under a ref only the entries it didn't have are listed; without one, every entry still in config is.
 	git("commit", "-q", "-am", "three")
 	const removingTwo = removing + "  - {deploy: db, target: dev}\n"
