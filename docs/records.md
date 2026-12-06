@@ -1,6 +1,6 @@
 # Deploy records — design
 
-Status: **partly implemented.** Records are written and read back: `deploy list --records` and `deploy --changed=applied` exist (steps 1 to 4 under "Order of work"), and roots keep a local record of their last apply (step 5). A deleted deploy is reported from git with where its record was (the first half of step 6); the lists in `kest drift` wait on pruning. The claims under "Spike results" were run against a disposable local cluster (Kubernetes 1.35, kubectl 1.37, helm 3.17.3 and 4.3.1). Open decisions are listed at the end.
+Status: **mostly implemented.** Records are written and read back: `deploy list --records` and `deploy --changed=applied` exist (steps 1 to 4 under "Order of work"), and roots keep a local record of their last apply (step 5). A deleted deploy is reported from git with where its record was, and `kest drift` lists orphaned objects and deploys (step 6). The claims under "Spike results" were run against a disposable local cluster (Kubernetes 1.35, kubectl 1.37, helm 3.17.3 and 4.3.1). Open decisions are listed at the end.
 
 ## Problem
 
@@ -121,7 +121,7 @@ Once a `deploys:` entry and its manifests are gone, config no longer says which 
 - **From git, as the entry goes.** A run given a ref (`deploy --changed=<ref>`, on either binary) compares the config at that ref with the tree's. An entry present then and absent now is reported with where its record was, placed by the rules above from the old config and the old manifests. This is the one that catches an app in its own namespace, at the moment the deletion merges.
 - Helm records are release Secrets, and kest never lists Secrets across namespaces. A deleted helm deploy is found in the namespaces current helm deploys use, or from git.
 - All three only report. Removing what a deleted deploy left is pruning.md's verb, run by an operator.
-- Built so far: the report from git. It reads the old manifests with `git show` and asks no cluster, so it says where the record was kept, not whether it is still there. Manifests outside the project, or never committed, leave it unable to say. The two lists in `kest drift` are not built.
+- Built so far: the report from git. It reads the old manifests with `git show` and asks no cluster, so it says where the record was kept, not whether it is still there. Manifests outside the project, or never committed, leave it unable to say. Also built: the two lists in `kest drift` ([drift.md](drift.md#objects-and-deploys-that-left-git)). A record counts as this project's when its `project` matches, or either side has none; a helm release only when the project is named. A record whose `target` isn't the one being searched is passed over, so two target names for one cluster don't report each other's deploys.
 
 ### Failures
 
@@ -276,7 +276,7 @@ Out of scope here beyond the cheap half: the local state file gains the commit, 
 3. `deploy list --records`.
 4. `deploy --changed=applied`, on both binaries.
 5. Local root records.
-6. Deleted deploys: the report from git, then the lists in `kest drift` once pruning lands.
+6. Deleted deploys: the report from git, then the lists in `kest drift`.
 
 ## Open decisions
 
@@ -286,7 +286,7 @@ Out of scope here beyond the cheap half: the local state file gains the commit, 
 - **Foreign helm upgrades.** The description rule above costs one `helm status` per helm deploy on a read. A cheaper signal would be better.
 - **`--changed=applied` with opted-out deploys.** Refuse, as above, or select them every time as it does for a missing record.
 - **More than one repo.** Everything here compares one checkout with one cluster. The other side of a fleet may be many repos, an org's worth. From the cluster that view needs only the `repo` field. From git it needs a list of projects, which would be a file naming repos or a call to the forge, and is left until records exist to show what the cluster side already answers. A record's repo would also let an orphan be checked against that repo's default branch from any checkout.
-- **Removing a deploy explicitly.** Deleted deploys are reported, and a report can be ignored. If that proves too easy, an entry could be marked for removal (`state: absent`) and kept until kest has removed it, so nothing has to be discovered. Keeping every inventory in one `record_namespace` would also do it, and brings the Role back for everyone who prunes.
+- **Removing a deploy explicitly.** Built as a [`removed:` list](deploy.md#removing-a-deploy): an entry naming the deploy and its target, kept until kest has removed what it left. The record still has to be discovered, so an identity that can't list ConfigMaps across namespaces may not find it. Keeping every inventory in one `record_namespace` would settle that, and brings the Role back for everyone who prunes.
 - **Records off, and a lookup that fails.** A stale record the deploy can't see survives, and would be believed if records were turned back on. Stopping the deploy there is safe and would fail pipelines that opted out for want of access; the other way is a rule that a re-enabled deploy starts as unknown, which needs somewhere to remember that.
 - **Strict mode.** Whether a pipeline can ask for a failed final record write to fail the deploy.
 - **The record under drift and pruning.** A ConfigMap in the app's namespace that git doesn't contain has to be exempt, by label, from orphan reporting.

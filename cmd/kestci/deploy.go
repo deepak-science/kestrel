@@ -60,6 +60,12 @@ the environment (ambient). Guards are always enforced — there is no --force.`,
 func ciDeploySingleApp(name string, extra []string) error {
 	d, ok := cfg.Deploys[name]
 	if !ok {
+		if entries := cfg.RemovedFor(name, deployTargetFltr); len(entries) > 0 {
+			if len(extra) > 0 {
+				return fmt.Errorf("%s is under removed: in .kestconfig, and a removal takes no arguments", name)
+			}
+			return ciRemoveEntries(entries)
+		}
 		return fmt.Errorf("deploy %q not found in .kestconfig\navailable: %v", name, cfg.DeployNames())
 	}
 	if err := d.Validate(name); err != nil {
@@ -127,8 +133,7 @@ func ciDeploySingleApp(name string, extra []string) error {
 		}
 		return deploy.Execute(cfg, name, d, res, action, pol, extra)
 	}()
-	rec.Finish(err == nil && len(result.Unready) == 0, result.Inventory())
-	if err != nil {
+	if err = rec.Close(cfg, d, result, err); err != nil {
 		return err
 	}
 	// Only after a successful apply, so retries of a failing deploy can't rotate out the last good snapshots.
@@ -154,14 +159,32 @@ func ciDeployAllApps(extra []string) error {
 	if deployList {
 		return deploy.PrintSelection(os.Stdout, names, deployJSON)
 	}
-	if len(names) == 0 {
-		return nil
+	if len(names) > 0 {
+		fmt.Fprintf(os.Stderr, "info: deploying %d app(s): %v\n", len(names), names)
 	}
-
-	fmt.Fprintf(os.Stderr, "info: deploying %d app(s): %v\n", len(names), names)
 	for _, name := range names {
 		if err := ciDeploySingleApp(name, extra); err != nil {
 			return fmt.Errorf("deploy %s: %w", name, err)
+		}
+	}
+	// After the deploys: an object a deploy has just taken over is then in its files, and is left.
+	return ciRemoveEntries(cfg.RemovedFor("", deployTargetFltr))
+}
+
+// ciRemoveEntries carries out removed: entries under the guards a deploy to the same target gets. --diff previews.
+func ciRemoveEntries(entries []config.Removed) error {
+	for _, entry := range entries {
+		fmt.Fprintf(os.Stderr, "info: removing %s from target %s (removed: in .kestconfig)\n", entry.Deploy, entry.Target)
+		if !deployDiff {
+			if err := guard.CheckCleanWorktree(); err != nil {
+				return err
+			}
+			if err := guard.CheckBranch(entry.Target); err != nil {
+				return err
+			}
+		}
+		if err := deploy.Remove(cfg, entry, deploy.Policy{Ambient: true}, deployDiff); err != nil {
+			return fmt.Errorf("remove %s: %w", entry.Deploy, err)
 		}
 	}
 	return nil

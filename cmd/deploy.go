@@ -70,6 +70,12 @@ Args after -- are passed through to helm/kubectl.`,
 func deploySingleApp(name string, extra []string) error {
 	d, ok := cfg.Deploys[name]
 	if !ok {
+		if entries := cfg.RemovedFor(name, deployTargetFltr); len(entries) > 0 {
+			if len(extra) > 0 {
+				return fmt.Errorf("%s is under removed: in .kestconfig, and a removal takes no arguments", name)
+			}
+			return removeEntries(entries)
+		}
 		return fmt.Errorf("deploy %q not found in .kestconfig\navailable: %v", name, cfg.DeployNames())
 	}
 	if err := d.Validate(name); err != nil {
@@ -136,8 +142,7 @@ func deploySingleApp(name string, extra []string) error {
 		slog.Info("deploying app", "app", name, "kind", d.Kind(), "target", d.Target, "action", action)
 		return deploy.Execute(cfg, name, d, res, action, pol, extra)
 	}()
-	rec.Finish(err == nil && len(result.Unready) == 0, result.Inventory())
-	if err != nil {
+	if err = rec.Close(cfg, d, result, err); err != nil {
 		return err
 	}
 	// Only after a successful apply, so retries of a failing deploy can't rotate out the last good snapshots.
@@ -161,7 +166,7 @@ func diffAndConfirm(name string, d config.Deploy, res deploy.Resolution, extra [
 	if err != nil {
 		return false, err
 	}
-	if d.Kind() == config.DeployManifest && out.ExitCode == 0 {
+	if d.Kind() == config.DeployManifest && out.ExitCode == 0 && out.Prune.Pending() == 0 {
 		fmt.Fprintf(os.Stderr, "%s: no changes, nothing to apply\n", name)
 		return false, nil
 	}
@@ -220,16 +225,55 @@ func deployAllAppsRun(extra []string) error {
 	if deployList {
 		return deploy.PrintSelection(os.Stdout, names, deployJSON)
 	}
-	if len(names) == 0 {
-		return nil
+	if len(names) > 0 {
+		slog.Info("batch deploying apps", "count", len(names), "apps", names)
+		fmt.Fprintf(os.Stderr, "info: deploying %d app(s): %v\n", len(names), names)
 	}
-
-	slog.Info("batch deploying apps", "count", len(names), "apps", names)
-	fmt.Fprintf(os.Stderr, "info: deploying %d app(s): %v\n", len(names), names)
-
 	for _, name := range names {
 		if err := deploySingleApp(name, extra); err != nil {
 			return fmt.Errorf("deploy %s: %w", name, err)
+		}
+	}
+	// After the deploys: an object a deploy has just taken over is then in its files, and is left.
+	return removeEntries(cfg.RemovedFor("", deployTargetFltr))
+}
+
+// removeEntries carries out removed: entries, each as a deploy would be: guarded, previewed under --diff, asked about under --confirm.
+func removeEntries(entries []config.Removed) error {
+	for _, entry := range entries {
+		res, err := deploy.Resolve(cfg, entry.Target)
+		if err != nil {
+			return err
+		}
+		if err := ensureSSOSession(res.AwsProfile); err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "info: removing %s from target %s (removed: in .kestconfig)\n", entry.Deploy, entry.Target)
+		if deployDiff || deployConfirm {
+			if err := deploy.Remove(cfg, entry, deploy.Policy{PrintContext: true}, true); err != nil {
+				return fmt.Errorf("remove %s: %w", entry.Deploy, err)
+			}
+		}
+		if deployDiff && !deployConfirm {
+			continue
+		}
+		if deployConfirm {
+			if !term.IsTerminal(int(os.Stdin.Fd())) {
+				return fmt.Errorf("--confirm needs a terminal to ask; run --diff, then deploy without it")
+			}
+			fmt.Fprintf(os.Stderr, "\nRemove %s from %s? [y/N] ", entry.Deploy, entry.Target)
+			var answer string
+			_, _ = fmt.Scanln(&answer)
+			if answer = strings.TrimSpace(strings.ToLower(answer)); answer != "y" && answer != "yes" {
+				fmt.Fprintf(os.Stderr, "%s: not removed\n", entry.Deploy)
+				continue
+			}
+		}
+		if err := applyGuards(entry.Target); err != nil {
+			return err
+		}
+		if err := deploy.Remove(cfg, entry, deploy.Policy{}, false); err != nil {
+			return fmt.Errorf("remove %s: %w", entry.Deploy, err)
 		}
 	}
 	return nil

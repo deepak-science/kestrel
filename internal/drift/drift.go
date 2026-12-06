@@ -51,6 +51,8 @@ type Sweep struct {
 	Parallel int
 	// Progress gets a line per finished check. Defaults to os.Stderr.
 	Progress io.Writer
+	// Orphans finds a target's orphaned records. Defaults to deploy.Orphans.
+	Orphans func(target string) (deploy.OrphanReport, error)
 }
 
 type job struct {
@@ -117,6 +119,43 @@ func (s Sweep) Run(roots []swoop.Root, deploys []string) []Item {
 		if p != nil {
 			swoop.RecordAction(s.BaseDir, jobs[i].root.Path, "plan", &swoop.ExecResult{ExitCode: p.ExitCode, PlanSummary: p.Summary, Changes: p.Changes})
 		}
+	}
+	return append(items, s.orphaned(deploys, progress)...)
+}
+
+// orphaned sweeps each target the checked deploys name for records no deploy accounts for.
+// A target left with no deploys at all isn't swept: nothing says it holds any.
+func (s Sweep) orphaned(deploys []string, progress io.Writer) []Item {
+	find := s.Orphans
+	if find == nil {
+		find = func(target string) (deploy.OrphanReport, error) {
+			return deploy.Orphans(s.Cfg, target, deploy.Policy{Ambient: s.Ambient})
+		}
+	}
+	seen := map[string]bool{}
+	var targets []string
+	for _, name := range deploys {
+		if t := s.Cfg.Deploys[name].Target; t != "" && !seen[t] {
+			seen[t] = true
+			targets = append(targets, t)
+		}
+	}
+	slices.Sort(targets)
+	var items []Item
+	for _, target := range targets {
+		rep, err := find(target)
+		if err != nil {
+			items = append(items, Item{Kind: "deploy", Name: "(orphans)", Target: target, Status: Error, Error: err.Error()})
+			_, _ = fmt.Fprintf(progress, "orphans on %s: %s\n", target, Error)
+			continue
+		}
+		if rep.Partial != "" {
+			_, _ = fmt.Fprintf(progress, "note: orphans on %s: %s\n", target, rep.Partial)
+		}
+		for _, o := range rep.Orphans {
+			items = append(items, Item{Kind: "deploy", Name: o.Deploy, Target: target, Status: Drift, Details: o.Details})
+		}
+		_, _ = fmt.Fprintf(progress, "orphans on %s: %d\n", target, len(rep.Orphans))
 	}
 	return items
 }

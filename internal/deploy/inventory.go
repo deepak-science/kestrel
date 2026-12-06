@@ -16,6 +16,8 @@ type ObjectRef struct {
 	Kind       string `json:"kind"`
 	Namespace  string `json:"namespace,omitempty"`
 	Name       string `json:"name"`
+	// UID is the object as applied: one of the same name made later by something else has another.
+	UID string `json:"uid,omitempty"`
 }
 
 // id identifies the object by API group and kind, not version: an object served at v1beta1 and v1 is one object.
@@ -30,7 +32,7 @@ func (o ObjectRef) id() string {
 func objectRefs(objects []kubeObject) []ObjectRef {
 	var out []ObjectRef
 	for _, o := range objects {
-		out = append(out, ObjectRef{APIVersion: o.APIVersion, Kind: o.Kind, Namespace: o.Metadata.Namespace, Name: o.Metadata.Name})
+		out = append(out, ObjectRef{APIVersion: o.APIVersion, Kind: o.Kind, Namespace: o.Metadata.Namespace, Name: o.Metadata.Name, UID: o.Metadata.UID})
 	}
 	return out
 }
@@ -55,8 +57,11 @@ func mergeInventories(lists []string) string {
 	}
 	var all []ObjectRef
 	for _, l := range lists {
-		// A list that can't be read adds nothing.
-		objects, _ := decodeInventory(l)
+		objects, err := decodeInventory(l)
+		// A list that can't be read is handed back as it is: nothing may then be pruned by, or written over, what was found.
+		if err != nil {
+			return l
+		}
 		all = append(all, objects...)
 	}
 	merged, err := encodeInventory(all)

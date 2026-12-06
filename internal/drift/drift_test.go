@@ -14,6 +14,7 @@ import (
 
 	"github.com/adrg/xdg"
 	"github.com/deepak-science/kestrel/internal/config"
+	"github.com/deepak-science/kestrel/internal/deploy"
 	"github.com/deepak-science/kestrel/internal/swoop"
 	"github.com/deepak-science/kestrel/internal/testutil"
 )
@@ -86,7 +87,13 @@ func TestSweep(t *testing.T) {
 	}
 	base := t.TempDir()
 	var progress bytes.Buffer
-	items := Sweep{Cfg: cfg, BaseDir: base, Parallel: 3, Progress: &progress}.Run(roots, []string{"web", "gone"})
+	orphans := func(target string) (deploy.OrphanReport, error) {
+		if target != "dev" {
+			t.Errorf("orphans looked for on target %q", target)
+		}
+		return deploy.OrphanReport{Orphans: []deploy.Orphan{{Deploy: "retired", Details: []string{"orphaned: it is no longer in .kestconfig"}}}, Partial: "only some namespaces"}, nil
+	}
+	items := Sweep{Cfg: cfg, BaseDir: base, Parallel: 3, Progress: &progress, Orphans: orphans}.Run(roots, []string{"web", "gone"})
 
 	want := []struct{ name, status, text string }{
 		{"dev/vpc", Clean, "no changes"},
@@ -95,6 +102,8 @@ func TestSweep(t *testing.T) {
 		{"prd/new", Error, "not initialized"},
 		{"web", Drift, "differs from git: apps.v1.Deployment.media.web"},
 		{"gone", Error, "not found in .kestconfig"},
+		// What a removed deploy left on the one target the checked deploys name.
+		{"retired", Drift, "orphaned: it is no longer in .kestconfig"},
 	}
 	if len(items) != len(want) {
 		t.Fatalf("got %d items, want %d", len(items), len(want))
@@ -106,7 +115,11 @@ func TestSweep(t *testing.T) {
 			t.Errorf("item %d = %+v, want %s %s containing %q", i, it, w.name, w.status, w.text)
 		}
 	}
-	if n := strings.Count(progress.String(), "\n"); n != len(want) {
+	if !strings.Contains(progress.String(), "note: orphans on dev: only some namespaces\norphans on dev: 1\n") {
+		t.Errorf("progress lacks the orphan sweep:\n%s", progress.String())
+	}
+	// A line per check, and two for the target's orphan sweep in place of the orphan's own.
+	if n := strings.Count(progress.String(), "\n"); n != len(want)+1 {
 		t.Errorf("progress has %d lines, want %d:\n%s", n, len(want), progress.String())
 	}
 

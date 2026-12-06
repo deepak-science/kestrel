@@ -173,31 +173,36 @@ func parseManifestObjects(file string, data []byte) ([]manifestObject, error) {
 	var out []manifestObject
 	// A decoder, not a split on `---`: a separator can carry a comment or a document-start tag.
 	dec := yaml.NewDecoder(bytes.NewReader(data))
-	for {
-		var doc struct {
-			objectHeader `yaml:",inline"`
-			Items        []objectHeader `yaml:"items"`
+	// A List can hold Lists: each is opened, however deep.
+	var add func(d listedDoc, inList bool)
+	add = func(d listedDoc, inList bool) {
+		if strings.HasSuffix(d.Kind, "List") && len(d.Items) > 0 {
+			for _, item := range d.Items {
+				// A typed list's items may leave their kind to the list's.
+				if item.Kind == "" {
+					item.Kind = strings.TrimSuffix(d.Kind, "List")
+				}
+				add(item, true)
+			}
+			return
 		}
+		if d.Kind != "" {
+			out = append(out, manifestObject{file: file, kind: d.Kind, name: d.Metadata.Name, namespace: d.Metadata.Namespace, inList: inList})
+		}
+	}
+	for {
+		var doc listedDoc
 		if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
 			return out, nil
 		} else if err != nil {
 			return nil, fmt.Errorf("%s: %w", file, err)
 		}
-		add := func(h objectHeader, inList bool) {
-			if h.Kind != "" {
-				out = append(out, manifestObject{file: file, kind: h.Kind, name: h.Metadata.Name, namespace: h.Metadata.Namespace, inList: inList})
-			}
-		}
-		if strings.HasSuffix(doc.Kind, "List") && len(doc.Items) > 0 {
-			for _, item := range doc.Items {
-				// A typed list's items may leave their kind to the list's.
-				if item.Kind == "" {
-					item.Kind = strings.TrimSuffix(doc.Kind, "List")
-				}
-				add(item, true)
-			}
-			continue
-		}
-		add(doc.objectHeader, false)
+		add(doc, false)
 	}
+}
+
+// listedDoc is one object of a manifest file, or a List of them.
+type listedDoc struct {
+	objectHeader `yaml:",inline"`
+	Items        []listedDoc `yaml:"items"`
 }

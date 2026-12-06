@@ -830,6 +830,89 @@ func TestInventoryOn(t *testing.T) {
 	}
 }
 
+func TestRemoved(t *testing.T) {
+	zero := 0
+	base := func(removed ...Removed) *Config {
+		return &Config{
+			Deploys: map[string]Deploy{"web": {Target: "dev", Manifests: "k8s/web"}},
+			Removed: removed,
+		}
+	}
+	if err := base(Removed{Deploy: "docs", Target: "dev", PruneProtected: []string{"PersistentVolumeClaim"}}, Removed{Deploy: "docs", Target: "prd"}, Removed{Deploy: "web", Target: "prd"}).validateRecords(); err != nil {
+		t.Errorf("valid entries: %v", err)
+	}
+	for want, r := range map[string][]Removed{
+		"needs both a deploy: and a target: key":  {{Deploy: "docs"}},
+		`"docs" on target "dev" is listed twice`:  {{Deploy: "docs", Target: "dev"}, {Deploy: "docs", Target: "dev"}},
+		`"web" is still under deploys: on target`: {{Deploy: "web", Target: "dev"}},
+		"prune_limit must be at least 1":          {{Deploy: "docs", Target: "dev", PruneLimit: &zero}},
+		`"Namespace" is not a protected kind`:     {{Deploy: "docs", Target: "dev", PruneProtected: []string{"Namespace"}}},
+	} {
+		if err := base(r...).validateRecords(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("want %q, got %v", want, err)
+		}
+	}
+
+	cfg := base(Removed{Deploy: "docs", Target: "dev"}, Removed{Deploy: "docs", Target: "prd"}, Removed{Deploy: "old", Target: "dev"})
+	if got := cfg.RemovedFor("docs", ""); len(got) != 2 {
+		t.Errorf("by name: %+v", got)
+	}
+	if got := cfg.RemovedFor("", "dev"); len(got) != 2 || got[1].Deploy != "old" {
+		t.Errorf("by target: %+v", got)
+	}
+	if got := (Removed{}).MaxPrune(); got != DefaultPruneLimit {
+		t.Errorf("default limit = %d", got)
+	}
+
+	// Only the project says what gets deleted.
+	if out := compose(base(Removed{Deploy: "docs", Target: "dev"}), &Config{}); len(out.Removed) != 0 {
+		t.Errorf("removed came from global config: %+v", out.Removed)
+	}
+}
+
+func TestPruneOn(t *testing.T) {
+	on, off, zero := true, false, 0
+	cfg := &Config{
+		Targets: map[string]TargetConfig{"dev": {Cluster: "eks-dev"}, "quiet": {Cluster: "eks-dev", Records: &off}},
+		Deploys: map[string]Deploy{
+			"web":    {Target: "dev", Manifests: "k8s/web", Prune: true, PruneProtected: []string{"PersistentVolume"}},
+			"silent": {Target: "quiet", Manifests: "k8s/web", Prune: true},
+		},
+	}
+	// prune goes by the inventory, so it turns it on.
+	if web := cfg.Deploys["web"]; !cfg.PruneOn(web) || !cfg.InventoryOn(web) || web.Validate("web") != nil {
+		t.Errorf("prune: true: prune %v, inventory %v, %v", cfg.PruneOn(web), cfg.InventoryOn(web), web.Validate("web"))
+	}
+	if err := cfg.validateRecords(); err == nil || !strings.Contains(err.Error(), `deploy "silent": prune: true needs records on`) {
+		t.Errorf("prune with records off: %v", err)
+	}
+	for want, d := range map[string]Deploy{
+		"manifests: deploys only":                 {Target: "dev", Chart: "grafana", Prune: true},
+		"inventory: false turns it off":           {Target: "dev", Manifests: "k8s/web", Prune: true, Inventory: &off},
+		"prune_protected does nothing without":    {Target: "dev", Manifests: "k8s/web", PruneProtected: []string{"PersistentVolume"}},
+		`"Deployment" is not a protected kind`:    {Target: "dev", Manifests: "k8s/web", Prune: true, PruneProtected: []string{"Deployment"}},
+		`"persistentvolume" is not a protected k`: {Target: "dev", Manifests: "k8s/web", Prune: true, PruneProtected: []string{"persistentvolume"}},
+		"a Namespace is never pruned":             {Target: "dev", Manifests: "k8s/web", Prune: true, PruneProtected: []string{"Namespace"}},
+		"a CustomResourceDefinition is never pru": {Target: "dev", Manifests: "k8s/web", Prune: true, PruneProtected: []string{"CustomResourceDefinition"}},
+		"prune_limit does nothing without":        {Target: "dev", Manifests: "k8s/web", PruneLimit: &zero},
+		"prune_limit must be at least 1":          {Target: "dev", Manifests: "k8s/web", Prune: true, PruneLimit: &zero},
+	} {
+		if err := d.Validate("web"); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("want %q, got %v", want, err)
+		}
+	}
+	if err := (Deploy{Target: "dev", Manifests: "k8s/web", Prune: true, Inventory: &on, PruneProtected: ProtectedKinds}).Validate("web"); err != nil {
+		t.Errorf("every protected kind opted in: %v", err)
+	}
+
+	// A machine's global config can't turn it on.
+	limit := 500
+	user := &Config{Deploys: map[string]Deploy{"web": {Target: "dev", Manifests: "k8s/web", Prune: true, PruneProtected: []string{"PersistentVolume"}, PruneLimit: &limit}}}
+	if d := compose(user, &Config{}).Deploys["web"]; d.Prune || d.PruneProtected != nil || d.PruneLimit != nil {
+		t.Errorf("prune came from global config: %+v", d)
+	}
+}
+
 func TestCompose_ProjectOverridesCommand(t *testing.T) {
 	user := &Config{Terraform: TerraformConfig{Command: "terraform"}}
 	project := &Config{Terraform: TerraformConfig{Command: "tofu"}}

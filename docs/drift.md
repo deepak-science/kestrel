@@ -28,6 +28,8 @@ check failed, the same contract as `plan -detailed-exitcode`.
 | helm deploy | `helm status` | the release is missing, not `deployed`, or on a different chart `version:` |
 | | `helm upgrade --install --dry-run=server`, then the two manifest checks on its output | live objects differ from the rendered chart, or a hand-run kubectl command owns a field the chart doesn't set |
 | | `helm get manifest` | the release has an object the chart no longer renders |
+| manifest deploy with an inventory | the deploy's record, and a `kubectl get` per object it no longer holds | an object it applied is gone from git and still on the cluster |
+| each target | `kubectl get configmaps -A -l kest/record=true`, and helm release labels in the namespaces helm deploys use | a record has no deploy in `.kestconfig` behind it |
 
 Plans skip the state lock, so a sweep never blocks a real apply. Their output
 is captured, not printed. A drifted root lists each changed resource with its
@@ -69,6 +71,29 @@ Hooks aren't part of the rendered manifest and aren't compared. A chart that
 generates a value on every render (a random password, a self-signed
 certificate) reports drift on every sweep. A release that is mid-operation
 (`pending-*`) reports only its status.
+
+### Objects and deploys that left git
+
+`kubectl diff` only sees what is still in git, so two more checks go by what
+kest recorded on the cluster ([deploy records](deploy.md#deploy-records)):
+
+```
+deploy  web   DRIFT   no longer in git, still on the cluster: configmap/old-settings in web
+deploy  docs  DRIFT   orphaned: it is no longer in .kestconfig; its record is ConfigMap kest-record-docs in namespace docs, last deployed 2026-01-15T10:04:05Z at commit 3f2a9c1e5b7d by kestci
+                      it applied 3 object(s): deployment.apps/docs in docs, service/docs in docs, namespace/docs
+```
+
+- **A dropped object.** A manifest deploy with an [inventory](deploy.md#inventory) reports the objects it applied, no longer has in its files, and that are still on the cluster. With `prune: true` the next deploy deletes the plain ones and leaves the rest: a Namespace or CustomResourceDefinition, a protected kind that isn't opted in, an object that isn't the one the deploy applied. Those stay reported here until someone [settles them](deploy.md#pruning), which makes this row the place a prune that was held back shows up. Without `prune` they are all yours to delete. An object annotated to be kept, or one another deploy on the target applies, isn't reported.
+- **An orphaned deploy.** After the per-deploy checks, each target the checked deploys name is searched for this project's records that no deploy in `.kestconfig` accounts for: the entry was removed, moved to another target, or turned into a chart. It gets a row of its own, under the name the record carries. A [`removed:` entry](deploy.md#removing-a-deploy) in `.kestconfig` has the next deploy run delete what it left; the row stays until that is done.
+
+How far the orphan search reaches depends on what the identity may read:
+
+- Record ConfigMaps are listed across namespaces (`kubectl get configmaps -A -l kest/record=true`) where that is allowed. Where it isn't, they are listed in the namespaces current deploys keep records in, and the sweep says so on stderr. A removed deploy that had a namespace to itself isn't found that way; `deploy --changed=<ref>` reports it [from git](deploy.md#deploying-what-changed) as the entry goes.
+- Helm releases are looked at only in the namespaces current helm deploys use, the kube context's included when a deploy sets none. kest never lists Secrets across namespaces, and a namespace it may not list is named on stderr. A release is accounted for when a helm deploy on the same cluster has its name, namespace and deploy; one left by a changed `release_name:`, or by a failed or interrupted upgrade, is reported. Only a finished uninstall is passed over.
+- A dropped object that can't be read fails the deploy's check; it isn't taken for gone.
+- A target that no deploy names any more isn't searched.
+
+Both checks only report. Nothing in a sweep deletes anything.
 
 ## Narrowing a sweep
 

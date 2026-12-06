@@ -83,6 +83,8 @@ type ExecResult struct {
 	Unready []string
 	// Applied lists the objects a manifest apply left on the cluster, when Policy.Inventory asked. Nil when they couldn't be read.
 	Applied []ObjectRef
+	// Prune is what a manifest diff found the deploy would prune.
+	Prune Pruning
 }
 
 // Inventory is Applied, or nil for a deploy that ended before it produced a result.
@@ -175,7 +177,15 @@ func Execute(cfg *config.Config, name string, d config.Deploy, res Resolution, a
 	out := &ExecResult{ExitCode: result.ExitCode}
 
 	// kubectl diff exits 1 when differences exist; higher codes are real errors.
-	if d.Kind() == config.DeployManifest && action == ActionDiff && result.ExitCode == 1 {
+	if d.Kind() == config.DeployManifest && action == ActionDiff && (err == nil || result.ExitCode == 1) {
+		// kubectl diff can't show an object the manifests dropped. A deploy with passthrough arguments prunes nothing.
+		if cfg.PruneOn(d) && len(extra) == 0 {
+			var planErr error
+			if out.Prune, planErr = PrunePlan(cfg, name, d, res, pol); planErr != nil {
+				return out, fmt.Errorf("working out what would be pruned: %w", planErr)
+			}
+			PrintPrunePlan(pol.stdout(), out.Prune)
+		}
 		return out, nil
 	}
 	if err != nil {
