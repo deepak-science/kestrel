@@ -204,6 +204,31 @@ Open:
 - `KUBECONFIG` isn't set, so a `local-exec` running `kubectl` still uses the current-context.
 - `roots:` is the natural home for declared dependency order (see the fleet section).
 
+## Apply scripts for terraform roots
+
+Scripts around `terraform apply` on a root, as `deploy_scripts` run before a deploy. No concrete use case yet; captured so the shape is settled before one arrives.
+
+- **Before and after.** Deploy scripts are pre-only. A root wants both: a pre-apply step, and a post-apply step for things like writing a kubeconfig from outputs or publishing outputs. So two lists (`pre_apply_scripts`, `post_apply_scripts`) or one list of entries with a `when:`, not a single `apply_scripts`.
+- **Config.** A default under `terraform:`, overridden per root on the existing `roots:` entries, with the deploy rule: unset inherits, `[]` skips.
+- **Apply only.** Never on init or plan, and never on the drift sweep.
+- **A plain apply has no point between approval and apply.** Terraform plans and prompts inside one run, so a pre-apply script has already run when the prompt is declined. Only `apply --plan` has an approval that comes first. Run on every apply and document that a pre-apply script must be safe on a declined apply; running only with `--plan` would skip the hook silently on the common path.
+- **Environment.** A script gets what terraform gets for that root (`AWS_PROFILE`, `KUBE_CTX`, `KUBE_CONFIG_PATH(S)`) and runs in the root directory.
+- **One call site.** In `swoop.Execute`, so kest, kestci and the TUI apply all run them.
+- **Failure.** A failing pre-apply script stops before terraform runs and the apply is recorded as failed. A failing post-apply script fails the command, but terraform has applied: the apply record has to say so rather than read as a failed apply.
+- **Fingerprint.** Script contents join the root fingerprint, so a script edit makes a saved plan stale and counts for `--changed` and since-apply. As with deploy scripts, what a script reads isn't tracked.
+- **Post-apply and a saved plan.** A post-apply script runs after the planfile is removed; whether it should also see the plan summary or outputs is open.
+
+### Deploy scripts: same treatment
+
+Deploy scripts predate target resolution and don't match the above. No known consumer uses them, so the fixes below can change behaviour freely, and the two features can be designed as one.
+
+- **No resolved environment.** They run as `bash <script>` with the caller's environment: no kube context, kubeconfig or AWS profile for the deploy's target. A migration script has to find the cluster on its own, and can find a different one than the deploy uses.
+- **Working directory.** Config documents paths as relative to the project root, but the path is passed as written and the script runs in the caller's directory. Unverified from a subdirectory; resolve against the project root and run there.
+- **Two call sites.** The run loop is in `cmd/deploy.go` and again in `cmd/kestci/deploy.go`. Move it into `internal/deploy` beside `Execute`.
+- **Pre-only.** If roots get post-apply scripts, deploys want the matching post-deploy list (after the rollout wait).
+- **`helm.deploy_scripts` covers manifest deploys too.** The key's place under `helm:` is historical. With no users it can simply move.
+- **Or remove them.** If apply scripts never find a use case either, unused deploy scripts are a candidate for deletion rather than repair: they cost a fingerprint input, a `--changed` input and a symlink check.
+
 ## One command line for `kest` and `kestci`
 
 **Decided, not built.** `kestci` is `kest` without the workstation commands. The commands they share have the same names, arguments and flags; they differ in posture only. Breaking changes are acceptable: the old spellings become hidden aliases and are dropped later.
