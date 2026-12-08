@@ -7,7 +7,7 @@ A worked layout for a non-EKS cluster (kind/k3s, or any named context) where:
   in-repo chart and a third-party chart), some as raw manifests.
 
 ```
-examples/deploy/
+docs/examples/deploy/
 ├── .kestconfig                 # deploys: + targets: (this is the whole wiring)
 ├── charts/app/                 # one shared chart; homemade apps are values of it
 │   ├── Chart.yaml
@@ -42,7 +42,7 @@ kest deploy --all --target homelab
 
 The split is deliberate: **platform helm stays in terraform** (its state belongs
 there); **app helm + manifests move to `kest deploy`**. See
-[../../docs/deploy-routines.md](../../docs/deploy-routines.md).
+[../../deploy-routines.md](../../deploy-routines.md).
 
 ## Try it on kind
 
@@ -51,7 +51,7 @@ kind create cluster --name kest-example
 # point the target at the kind context (edit .kestconfig: cluster: kind-kest-example,
 # and drop the kubeconfig: line to use your ~/.kube/config)
 
-cd examples/deploy
+cd docs/examples/deploy
 kest deploy hello --diff           # preview the manifest app
 kest deploy hello --force          # apply it (--force: local, not a clean repo)
 kest deploy homepage --force       # the shared-chart app

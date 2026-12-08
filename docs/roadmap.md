@@ -361,7 +361,7 @@ and `kubectl apply -f` manifest dirs; `--diff` is the plan analog. Targets gaine
 an optional explicit `kubeconfig`, and cluster names resolve to named contexts
 (a bare named context like `my-cluster`) without an EKS ARN. Design + rationale:
 [deploy-routines.md](deploy-routines.md); user guide: [deploy.md](deploy.md);
-example: [examples/deploy/](../examples/deploy/).
+example: [examples/deploy/](examples/deploy/).
 
 Deliberately left for later:
 - **`kestci deploy` for EKS manifests** would want a step that writes a

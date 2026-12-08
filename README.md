@@ -379,7 +379,7 @@ with an optional explicit `kubeconfig`. Helm deploys layer their values files in
 order and run any configured deploy scripts. In CI use `kestci deploy` (ambient
 credentials, guards always on). Full guide: [docs/deploy.md](docs/deploy.md);
 worked example combining terraform + helm + manifests:
-[examples/deploy/](examples/deploy/).
+[docs/examples/deploy/](docs/examples/deploy/).
 
 ### Terraform
 

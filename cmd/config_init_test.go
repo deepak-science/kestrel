@@ -109,11 +109,11 @@ func TestCommonRootDir(t *testing.T) {
 		roots []swoop.Root
 		want  string
 	}{
-		{"underscore dir, flat", mk("iac_live/proxmox", "iac_live/cloudflare"), "iac_live"},
-		{"nested at varying depth", mk("iac_live/cluster/proxmox", "iac_live/edge/cf"), "iac_live"},
+		{"underscore dir, flat", mk("iac_live/compute", "iac_live/cloudflare"), "iac_live"},
+		{"nested at varying depth", mk("iac_live/cluster/compute", "iac_live/edge/cf"), "iac_live"},
 		{"live convention parent", mk("misc/iac/live/dev", "misc/iac/live/prod"), "misc/iac/live"},
-		{"root at repo top → empty", mk("proxmox", "iac_live/cf"), ""},
-		{"single nested root", mk("iac_live/cluster/proxmox"), filepath.Join("iac_live", "cluster")},
+		{"root at repo top → empty", mk("compute", "iac_live/cf"), ""},
+		{"single nested root", mk("iac_live/cluster/compute"), filepath.Join("iac_live", "cluster")},
 	}
 	for _, tc := range cases {
 		if got := commonRootDir(tc.roots); got != tc.want {
