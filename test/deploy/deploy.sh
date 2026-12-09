@@ -237,6 +237,9 @@ assert_contains "--only refuses a helm deploy" "is a helm chart" "$out"
 assert_not_contains "--only on helm runs nothing" "HELM" "$out"
 out=$(cd "$proj" && "$KEST" deploy --all --force --only 10-app 2>&1 || true)
 assert_contains "--only refuses --all" "name the app instead" "$out"
+out=$(cd "$proj" && "$KEST" deploy gitea --force --only "" 2>&1 || true)
+assert_contains "an empty --only is refused" "--only needs a manifest name" "$out"
+assert_not_contains "an empty --only applies nothing" "KUBECTL" "$out"
 # A prune deploy's diff previews what it would prune; a narrowed one prunes nothing, so it doesn't.
 sed -i 's|    manifests: k8s-manifests/gitea|&\n    prune: true\n    record_namespace: gitea|' "$proj/.kestconfig"
 out=$(cd "$proj" && "$KEST" deploy gitea --diff 2>&1 || true)

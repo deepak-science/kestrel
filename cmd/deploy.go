@@ -58,7 +58,7 @@ Args after -- are passed through to helm/kubectl.`,
 		if err := deploy.CheckBatchFlags(deployChanged, deployList, deployJSON, len(args), cmd.ArgsLenAtDash()); err != nil {
 			return err
 		}
-		if err := deploy.CheckOnly(deployOnly, deployAllApps, deployChanged, deployList); err != nil {
+		if err := deploy.CheckOnly(cmd.Flags().Changed("only"), deployOnly, deployAllApps, deployChanged, deployList); err != nil {
 			return err
 		}
 		if deployAllApps || deployChanged != "" || deployList {

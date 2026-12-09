@@ -26,9 +26,14 @@ func NarrowManifests(cfg *config.Config, name string, d config.Deploy, only []st
 	}
 	var all []string
 	for _, e := range entries {
-		if !e.IsDir() && slices.Contains(manifestExts, filepath.Ext(e.Name())) {
-			all = append(all, e.Name())
+		if !slices.Contains(manifestExts, filepath.Ext(e.Name())) {
+			continue
 		}
+		// Stat follows a symlink, which may point at a directory.
+		if fi, err := os.Stat(filepath.Join(cfg.ProjectPath(d.Manifests), e.Name())); err != nil || fi.IsDir() {
+			continue
+		}
+		all = append(all, e.Name())
 	}
 
 	var picked []string
@@ -37,9 +42,13 @@ func NarrowManifests(cfg *config.Config, name string, d config.Deploy, only []st
 			continue
 		}
 		var hits []string
-		for _, f := range all {
-			if f == want || strings.TrimSuffix(f, filepath.Ext(f)) == want {
-				hits = append(hits, f)
+		if slices.Contains(all, want) {
+			hits = []string{want}
+		} else {
+			for _, f := range all {
+				if strings.TrimSuffix(f, filepath.Ext(f)) == want {
+					hits = append(hits, f)
+				}
 			}
 		}
 		switch {
@@ -66,8 +75,11 @@ func NarrowManifests(cfg *config.Config, name string, d config.Deploy, only []st
 	return d, picked, nil
 }
 
-// CheckOnly rejects --only on a run that selects several apps.
-func CheckOnly(only []string, all bool, changed string, list bool) error {
+// CheckOnly rejects --only on a run that selects several apps, and a given --only that names nothing: that would deploy the whole app.
+func CheckOnly(set bool, only []string, all bool, changed string, list bool) error {
+	if set && len(only) == 0 {
+		return fmt.Errorf("--only needs a manifest name")
+	}
 	if len(only) > 0 && (all || changed != "" || list) {
 		return fmt.Errorf("--only narrows one app's manifests: name the app instead of using --all, --changed or --list")
 	}

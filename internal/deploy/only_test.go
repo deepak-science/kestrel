@@ -18,10 +18,13 @@ func onlyFixture(t *testing.T) *config.Config {
 	if err := os.MkdirAll(filepath.Join(m, "sub"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{"web.yaml", "worker.yml", "db.json", "db.yaml", "README.md", "sub/nested.yaml"} {
+	for _, f := range []string{"web.yaml", "web.yaml.json", "worker.yml", "db.json", "db.yaml", "README.md", "sub/nested.yaml"} {
 		if err := os.WriteFile(filepath.Join(m, f), nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := os.Symlink("sub", filepath.Join(m, "linked.yaml")); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "single.yaml"), nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -58,16 +61,23 @@ func TestNarrowManifests(t *testing.T) {
 		t.Error("the configured deploy was changed")
 	}
 
+	// An exact file name wins over another file's stem (web.yaml.json); Execute narrows again by the names picked.
+	d, files, err = NarrowManifests(cfg, "bundle", bundle, files)
+	if err != nil || d.Manifests != "apps/bundle/web.yaml,apps/bundle/worker.yml" {
+		t.Errorf("narrowing by the picked names: %q, %v", d.Manifests, err)
+	}
+
 	for _, tc := range []struct {
 		name, deploy string
 		only         []string
 		want         string
 	}{
-		{"unknown file", "bundle", []string{"api"}, "--only api: no such manifest in apps/bundle\navailable: db.json, db.yaml, web.yaml, worker.yml"},
+		{"unknown file", "bundle", []string{"api"}, "--only api: no such manifest in apps/bundle\navailable: db.json, db.yaml, web.yaml, web.yaml.json, worker.yml"},
 		{"ambiguous stem", "bundle", []string{"db"}, "matches db.json and db.yaml"},
 		// kubectl -f <dir> doesn't read subdirectories or other extensions, so neither does --only.
 		{"subdirectory", "bundle", []string{"sub/nested"}, "no such manifest"},
 		{"not a manifest", "bundle", []string{"README.md"}, "no such manifest"},
+		{"symlink to a directory", "bundle", []string{"linked"}, "no such manifest"},
 		{"empty", "bundle", []string{""}, "needs a manifest name"},
 		{"helm", "chart", []string{"web"}, "chart is a helm chart"},
 		{"single file", "single", []string{"single"}, "needs single.yaml to be a directory"},
@@ -83,18 +93,22 @@ func TestNarrowManifests(t *testing.T) {
 
 func TestCheckOnly(t *testing.T) {
 	only := []string{"web"}
-	if err := CheckOnly(only, false, "", false); err != nil {
+	if err := CheckOnly(true, only, false, "", false); err != nil {
 		t.Error(err)
 	}
-	if err := CheckOnly(nil, true, "true", true); err != nil {
+	if err := CheckOnly(false, nil, true, "true", true); err != nil {
 		t.Error(err)
+	}
+	// `--only ""` parses to no names; it must not fall through to a whole deploy.
+	if err := CheckOnly(true, nil, false, "", false); err == nil {
+		t.Error("an empty --only was allowed")
 	}
 	for _, tc := range []struct {
 		all     bool
 		changed string
 		list    bool
 	}{{true, "", false}, {false, "true", false}, {false, "", true}} {
-		if err := CheckOnly(only, tc.all, tc.changed, tc.list); err == nil {
+		if err := CheckOnly(true, only, tc.all, tc.changed, tc.list); err == nil {
 			t.Errorf("--only with %+v was allowed", tc)
 		}
 	}
