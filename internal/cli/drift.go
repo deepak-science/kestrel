@@ -15,7 +15,8 @@ then print one table. Nothing is applied, and plans don't take the state lock.
 Roots: plan -detailed-exitcode. Manifest deploys: kubectl diff, plus fields set
 by live kubectl edits (edit, patch, scale, ...), which a re-apply doesn't
 revert. Helm deploys: release status and chart version, then the same two
-checks on the chart as a dry-run upgrade renders it. Going by deploy records: objects a deploy with an inventory dropped from
+checks on the chart as a dry-run upgrade renders it, less what drift.ignore
+leaves out. Going by deploy records: objects a deploy with an inventory dropped from
 git that are still on the cluster, and deploys removed from .kestconfig that
 left a record behind.
 
@@ -108,6 +109,7 @@ func (p Posture) sweep(flags DriftFlags) ([]drift.Item, error) {
 		Ambient:     p.Ambient(),
 		Init:        flags.Init,
 		Parallel:    flags.Parallel,
+		Ignore:      sel.Ignore,
 	}.Run(sel.Roots, sel.Deploys)
 	return append(items, sel.Skipped...), nil
 }

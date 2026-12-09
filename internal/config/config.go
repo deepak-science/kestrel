@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/adrg/xdg"
+	"github.com/deepak-science/kestrel/internal/fieldpath"
 	"gopkg.in/yaml.v3"
 )
 
@@ -407,6 +408,42 @@ type CoverageConfig struct {
 type DriftConfig struct {
 	ExcludeRoots   []RootExclusion   `yaml:"exclude_roots,omitempty"`
 	ExcludeDeploys []DeployExclusion `yaml:"exclude_deploys,omitempty"`
+	// Ignore lists what a helm deploy's check leaves out, finer than a whole deploy: objects, or fields of them.
+	Ignore []DriftIgnore `yaml:"ignore,omitempty"`
+}
+
+// DriftIgnore leaves objects a helm deploy renders, or fields of them, out of its drift check.
+// It is for charts that render something new every time (generated passwords, certificates, checksums of them).
+type DriftIgnore struct {
+	// Deploy names a helm deploy.
+	Deploy string `yaml:"deploy"`
+	// Kind matches the object's kind, case-insensitively. Empty matches any.
+	Kind string `yaml:"kind,omitempty"`
+	// Name matches the object's name, as a glob. Empty matches any.
+	Name string `yaml:"name,omitempty"`
+	// Namespace matches the object's namespace, the release namespace for an object that sets none. Empty matches any.
+	Namespace string `yaml:"namespace,omitempty"`
+	// Fields are the field paths to leave out, as drift reports them. Empty leaves out the whole object.
+	Fields []string `yaml:"fields,omitempty"`
+	Reason string   `yaml:"reason"`
+	// Only limits the rule to one binary: "kest" or "kestci". Empty means both.
+	Only string `yaml:"only,omitempty"`
+}
+
+// Subject describes what the rule matches, for messages.
+func (i DriftIgnore) Subject() string {
+	kind, name := i.Kind, i.Name
+	if kind == "" {
+		kind = "*"
+	}
+	if name == "" {
+		name = "*"
+	}
+	s := i.Deploy + ": " + kind + "/" + name
+	if i.Namespace != "" {
+		s += " in " + i.Namespace
+	}
+	return s
 }
 
 // RootExclusion skips a root, or every root under a directory.
@@ -445,6 +482,22 @@ func (d DriftConfig) Validate() error {
 	for _, e := range d.ExcludeDeploys {
 		if err := check("exclude_deploys", e.Name, e.Reason, e.Only); err != nil {
 			return err
+		}
+	}
+	for _, e := range d.Ignore {
+		if err := check("ignore", e.Deploy, e.Reason, e.Only); err != nil {
+			return err
+		}
+		if e.Kind == "" && e.Name == "" {
+			return fmt.Errorf("drift.ignore %q: set kind or name; to skip the whole deploy use drift.exclude_deploys", e.Deploy)
+		}
+		if _, err := path.Match(e.Name, ""); err != nil {
+			return fmt.Errorf("drift.ignore %q: name %q: %w", e.Subject(), e.Name, err)
+		}
+		for _, f := range e.Fields {
+			if _, err := fieldpath.Parse(f); err != nil {
+				return fmt.Errorf("drift.ignore %q: %w", e.Subject(), err)
+			}
 		}
 	}
 	return nil

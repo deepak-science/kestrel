@@ -37,6 +37,8 @@ type Item struct {
 	Summary string   `json:"summary,omitempty"`
 	Details []string `json:"details,omitempty"`
 	Error   string   `json:"error,omitempty"`
+	// Ignored lists what drift.ignore left out of a deploy's check. It never makes an item drift.
+	Ignored []string `json:"ignored,omitempty"`
 }
 
 // Sweep checks roots and deploys. The zero value is the `kest drift` posture; Ambient is kestci's.
@@ -53,6 +55,8 @@ type Sweep struct {
 	Progress io.Writer
 	// Orphans finds a target's orphaned records. Defaults to deploy.Orphans.
 	Orphans func(target string) (deploy.OrphanReport, error)
+	// Ignore holds each deploy's drift.ignore rules, from Selection.
+	Ignore map[string][]config.DriftIgnore
 }
 
 type job struct {
@@ -199,7 +203,8 @@ func (s Sweep) checkDeploy(name string) Item {
 		it.Status, it.Error = Error, err.Error()
 		return it
 	}
-	rep, err := deploy.Drift(s.Cfg, name, d, res, deploy.Policy{Ambient: s.Ambient})
+	rep, err := deploy.Drift(s.Cfg, name, d, res, deploy.Policy{Ambient: s.Ambient, DriftIgnore: s.Ignore[name]})
+	it.Ignored = rep.Ignored
 	switch {
 	case err != nil:
 		it.Status, it.Error = Error, err.Error()
@@ -252,6 +257,14 @@ func PrintTable(w io.Writer, items []Item) {
 		case it.Summary != "":
 			// A drifted root: the plan's tally, then its resources.
 			lines = append([]string{it.Summary}, lines...)
+		}
+		if len(it.Ignored) > 0 && it.Error == "" {
+			note := "ignored (drift.ignore): " + strings.Join(it.Ignored, "; ")
+			if len(lines) == 1 && lines[0] == "" {
+				lines = []string{note}
+			} else {
+				lines = append(lines, note)
+			}
 		}
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", it.Kind, it.Name, strings.ToUpper(it.Status), lines[0])
 		for _, l := range lines[1:] {
@@ -310,6 +323,8 @@ type Selection struct {
 	Roots   []swoop.Root
 	Deploys []string
 	Skipped []Item
+	// Ignore holds the drift.ignore rules for the selected deploys that apply to this binary.
+	Ignore map[string][]config.DriftIgnore
 }
 
 // exclusion is one configured or flag-given exclusion.
@@ -379,6 +394,9 @@ func Select(cfg *config.Config, roots []swoop.Root, f Filter) (Selection, error)
 		return Selection{}, err
 	}
 	sel.Skipped = append(sel.Skipped, skipped...)
+	if sel.Ignore, err = ignoreRules(cfg, sel.Deploys, f); err != nil {
+		return Selection{}, err
+	}
 	if len(sel.Roots) == 0 && len(sel.Deploys) == 0 {
 		return Selection{}, errors.New("nothing to check: no terraform roots or deploys matched")
 	}
@@ -456,6 +474,27 @@ func excludeDeploys(cfg *config.Config, deploys []string, f Filter) ([]string, [
 		}
 	}
 	return kept, skipped, nil
+}
+
+// ignoreRules checks that each drift.ignore rule names a configured helm deploy, then groups the active rules by deploy.
+func ignoreRules(cfg *config.Config, deploys []string, f Filter) (map[string][]config.DriftIgnore, error) {
+	if cfg == nil {
+		return nil, nil
+	}
+	out := map[string][]config.DriftIgnore{}
+	for _, r := range cfg.Drift.Ignore {
+		d, ok := cfg.Deploys[r.Deploy]
+		switch {
+		case !ok:
+			return nil, fmt.Errorf("drift.ignore %q is not a configured deploy", r.Deploy)
+		case d.Kind() != config.DeployHelm:
+			return nil, fmt.Errorf("drift.ignore %q: only helm deploys take ignore rules; a manifest deploy's objects are in git", r.Deploy)
+		}
+		if f.applies(r.Only) && slices.Contains(deploys, r.Deploy) {
+			out[r.Deploy] = append(out[r.Deploy], r)
+		}
+	}
+	return out, nil
 }
 
 // Report prints items as a table (or JSON) to stdout and returns the exit contract from Result. dir is where the sweep ran, for the commit.

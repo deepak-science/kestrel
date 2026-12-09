@@ -54,6 +54,8 @@ type Policy struct {
 	WaitAll bool
 	// ForceConflicts takes ownership of fields another field manager holds (server_side deploys only).
 	ForceConflicts bool
+	// DriftIgnore holds the drift.ignore rules for this deploy that apply to the running binary. Helm deploys only.
+	DriftIgnore []config.DriftIgnore
 	// Stdout receives the server-side apply change summary. Defaults to os.Stdout.
 	Stdout io.Writer
 	// HelmRecord are the flags that write the deploy record onto a helm release (Recorder.HelmArgs). Applies only.

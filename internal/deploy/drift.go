@@ -20,6 +20,8 @@ type DriftReport struct {
 	Drift bool
 	// Details lists what drifted, one line each.
 	Details []string
+	// Ignored lists what drift.ignore left out of a helm deploy's check, whether or not it differed, and any rule that matched nothing.
+	Ignored []string
 }
 
 // Drift checks a deploy against the live cluster without changing anything.
@@ -42,7 +44,11 @@ func Drift(cfg *config.Config, name string, d config.Deploy, res Resolution, pol
 		if release == "" {
 			release = name
 		}
-		return helmDrift(release, d, res, opts)
+		rules, err := parseIgnores(pol.DriftIgnore)
+		if err != nil {
+			return DriftReport{}, err
+		}
+		return helmDrift(release, d, res, opts, rules)
 	}
 	rep, err := manifestDrift(d, res, opts)
 	if err != nil {
@@ -69,6 +75,8 @@ type manifestSource struct {
 	serverSide bool
 	// origin names where the desired state comes from, for the report ("git", "chart").
 	origin string
+	// ignore holds drift.ignore rules whose fields live-edit detection leaves out.
+	ignore []ignoreRule
 }
 
 func manifestDrift(d config.Deploy, res Resolution, opts runner.Options) (DriftReport, error) {
@@ -108,7 +116,7 @@ func kubectlDrift(src manifestSource, res Resolution, opts runner.Options) (Drif
 	if err != nil {
 		return rep, fmt.Errorf("kubectl apply --dry-run=server: %s", runner.ErrorExcerpt(dry.Stderr, err))
 	}
-	edits, err := liveEdits([]byte(g.Stdout), []byte(dry.Stdout))
+	edits, err := liveEdits([]byte(g.Stdout), []byte(dry.Stdout), src.ignore)
 	if err != nil {
 		return rep, err
 	}
@@ -170,7 +178,8 @@ func liveEdit(manager string) bool {
 // liveEdits lists, per object and manager, the fields owned by live kubectl edits that git doesn't set.
 // live is `kubectl get --show-managed-fields`; dryRun is a server-side dry-run apply as kest, whose kest entry is exactly the fields git sets.
 // A field git sets can be co-owned by an old patch with the same value; kubectl diff covers a differing one.
-func liveEdits(live, dryRun []byte) ([]string, error) {
+// Fields an ignore rule names are left out.
+func liveEdits(live, dryRun []byte, ignore []ignoreRule) ([]string, error) {
 	liveObjs, err := parseManaged(live)
 	if err != nil {
 		return nil, err
@@ -198,7 +207,7 @@ func liveEdits(live, dryRun []byte) ([]string, error) {
 			}
 			var paths []string
 			for _, p := range fieldPaths(mf.FieldsV1, nil) {
-				if !coveredBy(p, gitPaths[o.key()]) {
+				if !coveredBy(p, gitPaths[o.key()]) && !ignoredField(ignore, o.Kind, o.Metadata.Name, o.Metadata.Namespace, p) {
 					paths = append(paths, p.String())
 				}
 			}
@@ -324,7 +333,7 @@ type helmStatus struct {
 	} `json:"chart"`
 }
 
-func helmDrift(release string, d config.Deploy, res Resolution, opts runner.Options) (DriftReport, error) {
+func helmDrift(release string, d config.Deploy, res Resolution, opts runner.Options, rules []ignoreRule) (DriftReport, error) {
 	var rep DriftReport
 	statusArgs := append([]string{"status", release, "-o", "json"}, helmClusterFlags(d, res)...)
 	r, err := runner.RunWithOpts("helm", statusArgs, opts)
@@ -374,12 +383,22 @@ func helmDrift(release string, d config.Deploy, res Resolution, opts runner.Opti
 	if err != nil {
 		return rep, fmt.Errorf("helm get manifest: %s", runner.ErrorExcerpt(r.Stderr, err))
 	}
-	if gone := removedObjects(splitManifest(r.Stdout), docs); len(gone) > 0 {
+	stored := splitManifest(r.Stdout)
+	ign, err := applyIgnores(docs, rules, d.Namespace, kubectlLive(res, opts))
+	if err != nil {
+		return rep, err
+	}
+	rep.Ignored = ign.applied
+	for _, u := range ign.unmatched {
+		rep.Ignored = append(rep.Ignored, "no rendered object matched "+u)
+	}
+	if gone := removedObjects(withoutIgnored(stored, rules, d.Namespace), docs); len(gone) > 0 {
 		rep.Drift = true
 		rep.Details = append(rep.Details, "no longer in chart: "+capList(gone, 3))
 	}
 
-	for _, src := range helmSources(docs, d.Namespace) {
+	for _, src := range helmSources(ign.docs, d.Namespace) {
+		src.ignore = rules
 		kr, err := kubectlDrift(src, res, opts)
 		if err != nil {
 			return rep, err

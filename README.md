@@ -197,9 +197,20 @@ snapshot:
 #     exclude_deploys:
 #       - name: homepage
 #         reason: chart renders a random password on every run
+# ignore leaves part of a helm deploy out of its check: objects matched by
+# kind (case-insensitive) and name (a glob), and optionally fields of them as
+# drift reports paths. No fields leaves out the whole object. Needs a reason;
+# takes only: too. See docs/drift.md. Example:
+#     ignore:
+#       - deploy: grafana
+#         kind: Secret
+#         name: grafana
+#         fields: [data.admin-password]
+#         reason: chart generates the admin password per render
 drift:
   exclude_roots: []
   exclude_deploys: []
+  ignore: []
 
 # --- Coverage (`kest doctor`) ---
 # doctor warns about a manifest or chart directory no deploys: entry uses.
