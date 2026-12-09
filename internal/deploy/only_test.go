@@ -63,7 +63,7 @@ func TestNarrowManifests(t *testing.T) {
 	}
 
 	// An exact file name wins over another file's stem (web.yaml.json); Execute narrows again by the names picked.
-	d, files, err = NarrowManifests(cfg, "bundle", bundle, files)
+	d, _, err = NarrowManifests(cfg, "bundle", bundle, files)
 	if err != nil || d.Manifests != "apps/bundle/web.yaml,apps/bundle/worker.yml" {
 		t.Errorf("narrowing by the picked names: %q, %v", d.Manifests, err)
 	}
