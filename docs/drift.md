@@ -236,6 +236,8 @@ ambient credentials like the rest of kestci; a fresh checkout needs `--init`.
 
 Before 1.5 `--json` printed the `items` array alone.
 
+`kest status --from <file>` reads this document back and shows each result with its age next to the roots' and deploys' last applies ([status.md](status.md)).
+
 ## In CI
 
 ```yaml

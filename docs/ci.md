@@ -175,6 +175,15 @@ A deploy with [`prune: true`](deploy.md#pruning) prunes under `kestci` exactly a
 - Anything pruning isn't sure of holds that run back with a warning; the job still passes. A scheduled [`kestci drift`](drift.md) is what keeps those from going unseen, since it reports every object that is out of git and still on the cluster.
 - A delete the cluster refuses fails the job. The identity deploying needs `delete` on the kinds it prunes.
 
+## The shared command line
+
+`kestci` is `kest` without the workstation commands: `init`, `plan`,
+`apply`, `diff`, `deploy`, `snapshot`, `drift`, `status`, `list` and
+`versions` take the same arguments and flags on both, and a test keeps them
+so. The read-only views work in a job like anywhere else, e.g.
+`kestci versions --check` to fail on version skew, or `kestci status --records`
+for a summary of what each deploy's cluster last saw ([status.md](status.md)).
+
 ## Current limitations (CI ergonomics)
 
 These are known gaps where `kestci` lags `kest swoop`; they shape the examples
