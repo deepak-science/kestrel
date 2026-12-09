@@ -191,3 +191,35 @@ func TestChangedRoots_ModuleOutsideBase(t *testing.T) {
 		t.Errorf("module deletion selected %v, %v, want [dev/vpc]", rootPaths(changed), err)
 	}
 }
+
+func TestLocalModuleDirs_Manifest(t *testing.T) {
+	repo, rootDir := moduleRepo(t)
+	// A commented-out call the line scan would pick up; the manifest is authoritative once init has run.
+	writeFile(t, filepath.Join(rootDir, "old.tf"), "# module \"old\" {\n#   source = \"../../../modules/unused\"\n# }\n")
+	writeFile(t, filepath.Join(rootDir, ".terraform", "modules", "modules.json"), `{"Modules":[
+  {"Key":"","Source":"","Dir":"."},
+  {"Key":"net","Source":"../../../modules/net","Dir":"../../../modules/net"},
+  {"Key":"net.subnet","Source":"../subnet","Dir":"../../../modules/subnet"},
+  {"Key":"net.registry","Source":"registry.terraform.io/terraform-aws-modules/vpc/aws","Version":"5.0.0","Dir":".terraform/modules/net.registry"},
+  {"Key":"net.registry.nested","Source":"./modules/x","Dir":".terraform/modules/net.registry/modules/x"},
+  {"Key":"net.subnet.back","Source":"../net","Dir":"../../../modules/net"}
+]}`)
+	got := LocalModuleDirs(rootDir)
+	want := []string{filepath.Join(repo, "modules", "net"), filepath.Join(repo, "modules", "subnet")}
+	if !slices.Equal(got, want) {
+		t.Errorf("LocalModuleDirs = %v, want %v", got, want)
+	}
+	if scan := scanModuleDirs(rootDir); !slices.Contains(scan, filepath.Join(repo, "modules", "unused")) {
+		t.Errorf("scan = %v, expected it to over-match the commented-out call", scan)
+	}
+}
+
+func TestLocalModuleDirs_BadManifestFallsBack(t *testing.T) {
+	repo, rootDir := moduleRepo(t)
+	writeFile(t, filepath.Join(rootDir, ".terraform", "modules", "modules.json"), "not json")
+	got := LocalModuleDirs(rootDir)
+	want := []string{filepath.Join(rootDir, "gone"), filepath.Join(repo, "modules", "net"), filepath.Join(repo, "modules", "subnet")}
+	if !slices.Equal(got, want) {
+		t.Errorf("LocalModuleDirs = %v, want %v", got, want)
+	}
+}
