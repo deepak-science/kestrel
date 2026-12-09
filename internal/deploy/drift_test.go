@@ -109,7 +109,7 @@ func TestLiveEdits_DottedNamesAndGroups(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"kubectl-label on widget.a.example.com/w: metadata.labels.app.kubernetes.io/name",
+		"kubectl-label on widget.a.example.com/w: metadata.labels[\"app.kubernetes.io/name\"]",
 		"kubectl-patch on widget.b.example.com/w: spec.size",
 	}
 	if !slices.Equal(got, want) {

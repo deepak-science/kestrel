@@ -81,3 +81,21 @@ func TestCopyFrom(t *testing.T) {
 		}
 	}
 }
+
+func TestCopyAll_RemovesFromTheEnd(t *testing.T) {
+	dst := map[string]any{"spec": map[string]any{"items": []any{"a", "b", "c"}}}
+	src := map[string]any{"spec": map[string]any{"items": []any{}}}
+	var paths []Path
+	for _, s := range []string{"spec.items[0]", "spec.items[1]"} {
+		p, err := Parse(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, p)
+	}
+	CopyAll(paths, dst, src)
+	got := dst["spec"].(map[string]any)["items"].([]any)
+	if len(got) != 1 || got[0] != "c" {
+		t.Errorf("items = %v, want [c]", got)
+	}
+}

@@ -140,9 +140,7 @@ func applyIgnores(docs []manifestDoc, rules []ignoreRule, releaseNS string, live
 		if err := yaml.Unmarshal([]byte(m.raw), &rendered); err != nil {
 			return res, fmt.Errorf("drift.ignore: parse rendered %s/%s: %w", m.Kind, m.Metadata.Name, err)
 		}
-		for _, p := range paths {
-			p.CopyFrom(rendered, lo)
-		}
+		fieldpath.CopyAll(paths, rendered, lo)
 		out, err := yaml.Marshal(rendered)
 		if err != nil {
 			return res, fmt.Errorf("drift.ignore: render %s/%s: %w", m.Kind, m.Metadata.Name, err)
@@ -152,20 +150,43 @@ func applyIgnores(docs []manifestDoc, rules []ignoreRule, releaseNS string, live
 	return res, nil
 }
 
+func apiGroup(apiVersion string) string {
+	if g, _, ok := strings.Cut(apiVersion, "/"); ok {
+		return g
+	}
+	return ""
+}
+
 func liveObjectKey(o map[string]any) string {
 	md, _ := o["metadata"].(map[string]any)
+	apiVersion, _ := o["apiVersion"].(string)
 	kind, _ := o["kind"].(string)
 	name, _ := md["name"].(string)
 	ns, _ := md["namespace"].(string)
-	return kind + "|" + ns + "|" + name
+	return apiGroup(apiVersion) + "|" + kind + "|" + ns + "|" + name
 }
 
 // lookupLive finds a rendered object's live copy: in its namespace, or cluster-scoped.
+// With no namespace in the object or the deploy, kubectl used the context's, so any namespace holding the one object of that group, kind and name will do.
 func lookupLive(objs map[string]map[string]any, m manifestDoc, releaseNS string) map[string]any {
-	if o, ok := objs[m.Kind+"|"+docNamespace(m, releaseNS)+"|"+m.Metadata.Name]; ok {
+	prefix := apiGroup(m.APIVersion) + "|" + m.Kind + "|"
+	ns := docNamespace(m, releaseNS)
+	if o, ok := objs[prefix+ns+"|"+m.Metadata.Name]; ok {
 		return o
 	}
-	return objs[m.Kind+"||"+m.Metadata.Name]
+	if o, ok := objs[prefix+"|"+m.Metadata.Name]; ok || ns != "" {
+		return o
+	}
+	var found map[string]any
+	for k, o := range objs {
+		if strings.HasPrefix(k, prefix) && strings.HasSuffix(k, "|"+m.Metadata.Name) && strings.Count(k[len(prefix):], "|") == 1 {
+			if found != nil {
+				return nil
+			}
+			found = o
+		}
+	}
+	return found
 }
 
 // kubectlLive reads a source's live objects with kubectl get.

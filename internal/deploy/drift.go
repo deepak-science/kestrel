@@ -306,6 +306,10 @@ func fieldSegment(k string) string {
 	prefix, rest, _ := strings.Cut(k, ":")
 	switch prefix {
 	case "f":
+		// Quoted the way drift.ignore parses it, so a reported path can be copied into a rule.
+		if strings.ContainsAny(rest, ".[]\"") {
+			return `["` + rest + `"]`
+		}
 		return rest
 	case "k":
 		var kv map[string]any
@@ -425,9 +429,10 @@ func helmClusterFlags(d config.Deploy, res Resolution) []string {
 
 // manifestDoc is one object of a helm manifest.
 type manifestDoc struct {
-	raw      string
-	Kind     string `yaml:"kind"`
-	Metadata struct {
+	raw        string
+	APIVersion string `yaml:"apiVersion"`
+	Kind       string `yaml:"kind"`
+	Metadata   struct {
 		Name      string `yaml:"name"`
 		Namespace string `yaml:"namespace"`
 	} `yaml:"metadata"`

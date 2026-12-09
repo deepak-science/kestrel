@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/deepak-science/kestrel/internal/config"
+	"github.com/deepak-science/kestrel/internal/fieldpath"
 	"github.com/deepak-science/kestrel/internal/testutil"
 )
 
@@ -240,5 +241,54 @@ func TestIgnoredField(t *testing.T) {
 		if got := ignoredField(rules, "Deployment", c.name, "ns", c.path); got != c.want {
 			t.Errorf("ignoredField(%s, %s) = %v, want %v", c.name, c.path, got, c.want)
 		}
+	}
+}
+
+// A path drift reports can be copied into a rule and names the same field.
+func TestFieldPathRoundTrip(t *testing.T) {
+	for _, p := range []fieldPath{
+		{"f:data", "f:tls.crt"},
+		{"f:metadata", "f:annotations", "f:checksum/secret"},
+		{"f:metadata", "f:labels", "f:app.kubernetes.io/name"},
+		{"f:spec", "f:containers", `k:{"name":"web"}`, "f:image"},
+		{"f:spec", "f:ports", "i:0"},
+	} {
+		parsed, err := fieldpath.Parse(p.String())
+		if err != nil {
+			t.Errorf("%s: %v", p, err)
+			continue
+		}
+		if !parsed.Covers(p.parsed()) || !p.parsed().Covers(parsed) {
+			t.Errorf("%s parses to %+v, want %+v", p, parsed, p.parsed())
+		}
+	}
+	if got := (fieldPath{"f:data", "f:tls.crt"}).String(); got != `data["tls.crt"]` {
+		t.Errorf("String = %s", got)
+	}
+}
+
+func TestApplyIgnores_GroupsAndDefaultNamespace(t *testing.T) {
+	const chart = `apiVersion: a.example.com/v1
+kind: Widget
+metadata:
+  name: w
+spec:
+  seed: new
+`
+	live := []map[string]any{
+		{"apiVersion": "a.example.com/v1", "kind": "Widget", "metadata": map[string]any{"name": "w", "namespace": "default"}, "spec": map[string]any{"seed": "old"}},
+		{"apiVersion": "b.example.com/v1", "kind": "Widget", "metadata": map[string]any{"name": "w", "namespace": "default"}, "spec": map[string]any{"seed": "wrong-group"}},
+	}
+	rules, err := parseIgnores([]config.DriftIgnore{{Deploy: "w", Kind: "Widget", Fields: []string{"spec.seed"}, Reason: "r"}}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Neither the deploy nor the object sets a namespace, so kubectl used the context's.
+	res, err := applyIgnores(splitManifest(chart), rules, "", func(manifestSource) ([]map[string]any, error) { return live, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.docs[0].raw, "seed: old") {
+		t.Errorf("want the a.example.com object's live seed:\n%s", res.docs[0].raw)
 	}
 }

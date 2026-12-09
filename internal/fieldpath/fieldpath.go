@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -196,6 +197,25 @@ func (p Path) CopyFrom(dst, src map[string]any) {
 			// A slice can't shrink in place, so the shorter list replaces it in its parent.
 			setIn(dst, p[:len(p)-1], append(c[:i:i], c[i+1:]...))
 		}
+	}
+}
+
+// CopyAll applies CopyFrom for each path, higher list positions first, so removing one item doesn't shift the items later paths name.
+func CopyAll(paths []Path, dst, src map[string]any) {
+	ordered := slices.Clone(paths)
+	slices.SortStableFunc(ordered, func(a, b Path) int {
+		for i := 0; i < len(a) && i < len(b); i++ {
+			if a[i].Kind == IndexSeg && b[i].Kind == IndexSeg && a[i].Index != b[i].Index {
+				return b[i].Index - a[i].Index
+			}
+			if !a[i].Equal(b[i]) {
+				return 0
+			}
+		}
+		return 0
+	})
+	for _, p := range ordered {
+		p.CopyFrom(dst, src)
 	}
 }
 
