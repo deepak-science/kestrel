@@ -136,3 +136,6 @@ func init() {
 
 	_ = rootCmd.RegisterFlagCompletionFunc("environment", completeTargetNames)
 }
+
+// Root is kest's root command, for tests that compare it with kestci's.
+func Root() *cobra.Command { return rootCmd }

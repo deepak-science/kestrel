@@ -1033,6 +1033,57 @@ drift:
 	}
 }
 
+func TestDriftIgnore(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.yaml")
+	if err := os.WriteFile(path, []byte(`
+drift:
+  ignore:
+    - deploy: grafana
+      kind: Secret
+      name: grafana
+      fields:
+        - data.admin-password
+        - metadata.annotations["checksum/secret"]
+      reason: chart generates the admin password per render
+    - deploy: grafana
+      kind: Certificate
+      reason: cert-manager renews it
+      only: kest
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	project, err := loadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := compose(&Config{}, project).Drift
+	if err := d.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Ignore) != 2 || len(d.Ignore[0].Fields) != 2 || d.Ignore[1].Only != "kest" {
+		t.Fatalf("ignore = %+v", d.Ignore)
+	}
+	if got := d.Ignore[1].Subject(); got != "grafana: Certificate/*" {
+		t.Errorf("Subject = %q", got)
+	}
+}
+
+func TestDriftIgnore_Invalid(t *testing.T) {
+	cases := map[string]DriftIgnore{
+		"reason":       {Deploy: "grafana", Kind: "Secret"},
+		"deploy":       {Kind: "Secret", Reason: "r"},
+		"kind or name": {Deploy: "grafana", Reason: "r"},
+		"only":         {Deploy: "grafana", Kind: "Secret", Reason: "r", Only: "ci"},
+		"glob":         {Deploy: "grafana", Name: "[a", Reason: "r"},
+		"field":        {Deploy: "grafana", Kind: "Secret", Fields: []string{"data[oops"}, Reason: "r"},
+	}
+	for name, ig := range cases {
+		if err := (DriftConfig{Ignore: []DriftIgnore{ig}}).Validate(); err == nil {
+			t.Errorf("%s: no error for %+v", name, ig)
+		}
+	}
+}
+
 func TestGuards_DefaultsOn(t *testing.T) {
 	var g GuardsConfig
 	if !g.CI() || !g.CleanWorktree() || !g.MainForProd() {

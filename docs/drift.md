@@ -69,8 +69,9 @@ up. Objects the chart places outside the release namespace are checked too.
 
 Hooks aren't part of the rendered manifest and aren't compared. A chart that
 generates a value on every render (a random password, a self-signed
-certificate) reports drift on every sweep. A release that is mid-operation
-(`pending-*`) reports only its status.
+certificate) reports drift on every sweep unless `drift.ignore` leaves that
+value out ([below](#ignoring-part-of-a-helm-deploy)). A release that is
+mid-operation (`pending-*`) reports only its status.
 
 ### Objects and deploys that left git
 
@@ -152,6 +153,58 @@ Only checks the other filters select are listed: with `--dir dev`, an excluded
 `prd` root isn't. Every entry must still match a root or name a deploy, whichever
 binary it applies to, so a renamed root can't leave a stale exclusion behind.
 
+### Ignoring part of a helm deploy
+
+`exclude_deploys` skips a whole deploy. `drift.ignore` leaves out only the
+objects or fields a chart renders differently every time, and checks the rest:
+
+```yaml
+drift:
+  ignore:
+    - deploy: grafana                # a helm deploy
+      kind: Secret                   # case-insensitive; empty matches any kind
+      name: grafana                  # a glob; empty matches any name
+      fields:                        # leave these out; empty leaves out the whole object
+        - data.admin-password
+      reason: chart generates the admin password on every render
+    - deploy: grafana
+      kind: Deployment
+      fields:
+        - spec.template.metadata.annotations["checksum/secret"]
+      reason: checksum of the generated secret
+    - deploy: grafana
+      kind: Secret
+      name: "*-tls"
+      namespace: monitoring          # optional; the release namespace for objects that set none
+      reason: self-signed cert, regenerated per render
+      only: kestci
+```
+
+- `deploy`, `reason`, and `kind` or `name` are required. `only` works as it
+  does for exclusions. Each rule must name a configured helm deploy: a manifest
+  deploy's objects are in git, where a changing value can be fixed instead.
+- A rule with no `fields` drops the matching objects from the check: no
+  `kubectl diff`, no live-edit check, and no "no longer in chart" report.
+- A field path is written the way drift reports one: dotted keys,
+  `[name=web]` for a list item by key, `[0]` by position, and `["…"]` for a
+  key with dots or brackets in it, such as `metadata.labels["app.kubernetes.io/name"]`.
+  A path covers everything under it.
+- For each matching object that is on the cluster, an ignored field is set to
+  its live value before the diff, or removed when the live object doesn't set
+  it, so neither `kubectl diff` nor the dry-run apply sees a difference there.
+  A live `kubectl` edit to an ignored field isn't reported either. An object
+  that isn't on the cluster is still reported whole.
+- The deploy's row lists what its rules left out, and any rule that matched no
+  rendered object, so a stale rule is visible:
+
+```
+KIND    NAME     STATUS  DETAIL
+deploy  grafana  CLEAN   ignored (drift.ignore): Secret/grafana: data.admin-password; Secret/grafana-tls
+```
+
+`--json` carries the same list as `ignored` on the item. Ignored parts never
+make an item drift.
+
 `kest drift` refreshes each AWS SSO session once up front. `kestci drift` uses
 ambient credentials like the rest of kestci; a fresh checkout needs `--init`.
 
@@ -179,8 +232,11 @@ ambient credentials like the rest of kestci; a fresh checkout needs `--init`.
 - `generated_at` is UTC. `commit` is the checked-out `HEAD`, absent outside a git repo; it says nothing about uncommitted changes.
 - `target` is a deploy's target, or the target a root is bound to under `roots:`; absent for an unbound root.
 - `status` is `clean`, `drift`, `error` or `skipped`. `details` lines are for people: their wording isn't covered by `schema`.
+- `ignored` lists what `drift.ignore` left out of a helm deploy's check; like `details`, its wording is for people.
 
 Before 1.5 `--json` printed the `items` array alone.
+
+`kest status --from <file>` reads this document back and shows each result with its age next to the roots' and deploys' last applies ([status.md](status.md)).
 
 ## In CI
 

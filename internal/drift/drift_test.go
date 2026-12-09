@@ -370,3 +370,100 @@ func TestPrintJSON(t *testing.T) {
 		t.Errorf("empty document = %s, %v", b.String(), err)
 	}
 }
+
+func TestSelect_Ignore(t *testing.T) {
+	deploys := map[string]config.Deploy{
+		"grafana": {Target: "dev", Chart: "grafana/grafana"},
+		"vault":   {Target: "dev", Chart: "hashicorp/vault"},
+		"web":     {Target: "dev", Manifests: "m"},
+	}
+	secret := config.DriftIgnore{Deploy: "grafana", Kind: "Secret", Fields: []string{"data.admin-password"}, Reason: "random per render"}
+	ciOnly := config.DriftIgnore{Deploy: "grafana", Kind: "Certificate", Reason: "CI can't read certs", Only: "kestci"}
+	vault := config.DriftIgnore{Deploy: "vault", Kind: "Secret", Reason: "r"}
+	cfg := &config.Config{Deploys: deploys, Drift: config.DriftConfig{
+		Ignore:         []config.DriftIgnore{secret, ciOnly, vault},
+		ExcludeDeploys: []config.DeployExclusion{{Name: "vault", Reason: "r"}},
+	}}
+
+	sel, err := Select(cfg, nil, Filter{Only: "deploys"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sel.Ignore["grafana"]; len(got) != 1 || got[0].Kind != "Secret" {
+		t.Errorf("kest rules = %+v", sel.Ignore)
+	}
+	if _, ok := sel.Ignore["vault"]; ok {
+		t.Error("an excluded deploy got rules")
+	}
+	if sel, _ = Select(cfg, nil, Filter{Only: "deploys", CI: true}); len(sel.Ignore["grafana"]) != 2 {
+		t.Errorf("kestci rules = %+v", sel.Ignore)
+	}
+
+	for name, rule := range map[string]config.DriftIgnore{
+		"unknown deploy":  {Deploy: "typo", Kind: "Secret", Reason: "r"},
+		"manifest deploy": {Deploy: "web", Kind: "Secret", Reason: "r"},
+		"no reason":       {Deploy: "grafana", Kind: "Secret"},
+		"no object":       {Deploy: "grafana", Fields: []string{"data"}, Reason: "r"},
+		"bad field":       {Deploy: "grafana", Kind: "Secret", Fields: []string{"data..x"}, Reason: "r"},
+		"bad glob":        {Deploy: "grafana", Name: "[", Reason: "r"},
+		"bad only":        {Deploy: "grafana", Kind: "Secret", Reason: "r", Only: "ci"},
+	} {
+		c := &config.Config{Deploys: deploys, Drift: config.DriftConfig{Ignore: []config.DriftIgnore{rule}}}
+		if _, err := Select(c, nil, Filter{Only: "deploys"}); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}
+
+func TestPrintTable_Ignored(t *testing.T) {
+	items := []Item{
+		{Kind: "deploy", Name: "grafana", Status: Clean, Ignored: []string{"Secret/grafana: data.admin-password"}},
+		{Kind: "deploy", Name: "vault", Status: Drift, Details: []string{"differs from chart: v1.ConfigMap.vault.cfg"}, Ignored: []string{"Secret/vault"}},
+	}
+	var b bytes.Buffer
+	PrintTable(&b, items)
+	for _, want := range []string{
+		"CLEAN   ignored (drift.ignore): Secret/grafana: data.admin-password",
+		"DRIFT   differs from chart: v1.ConfigMap.vault.cfg",
+		"ignored (drift.ignore): Secret/vault",
+	} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("table missing %q:\n%s", want, b.String())
+		}
+	}
+}
+
+func TestExclusions(t *testing.T) {
+	cfg := &config.Config{
+		Deploys: map[string]config.Deploy{"web": {Target: "dev", Manifests: "m"}, "db": {Target: "prod", Manifests: "m"}},
+		Drift: config.DriftConfig{
+			ExcludeRoots:   []config.RootExclusion{{Path: "prd", Reason: "no prd access", Only: "kestci"}},
+			ExcludeDeploys: []config.DeployExclusion{{Name: "db", Reason: "generated password"}},
+		},
+	}
+	all := []swoop.Root{{Path: "dev/vpc", Dir: "dev"}, {Path: "prd/vpc", Dir: "prd"}}
+	names := func(items []Item) string {
+		var s []string
+		for _, it := range items {
+			s = append(s, it.Kind+" "+it.Name)
+		}
+		return strings.Join(s, ",")
+	}
+	got, err := Exclusions(cfg, all, all, []string{"db", "web"}, Filter{})
+	if err != nil || names(got) != "deploy db" {
+		t.Errorf("kest = %q, %v", names(got), err)
+	}
+	got, err = Exclusions(cfg, all, all, []string{"db", "web"}, Filter{CI: true})
+	if err != nil || names(got) != "root prd/vpc,deploy db" {
+		t.Errorf("kestci = %q, %v", names(got), err)
+	}
+	// Narrowed to dev, an exclusion of prd still validates against every root and lists nothing.
+	got, err = Exclusions(cfg, all, all[:1], nil, Filter{CI: true})
+	if err != nil || names(got) != "" {
+		t.Errorf("narrowed = %q, %v", names(got), err)
+	}
+	// Nothing selected at all is not an error here, unlike Select.
+	if _, err := Exclusions(cfg, all, nil, nil, Filter{}); err != nil {
+		t.Errorf("empty: %v", err)
+	}
+}

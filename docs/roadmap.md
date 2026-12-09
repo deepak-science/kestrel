@@ -47,10 +47,10 @@ A ~30-change upgrade pass (app image bumps, helm chart majors, platform TF roots
 Applying roots and deploying apps one at a time is almost always the right unit, and kest should keep it that way. The gap is the layer above: knowing the state of everything without running everything by hand. Nothing here is scoped yet; these are the shapes worth evaluating.
 
 - **Drift sweep — DONE.** `kest drift` / `kestci drift` plans every root (`-detailed-exitcode`, no state lock) and checks every deploy, in parallel, then prints one table and exits 0/2/1. Manifest deploys run `kubectl diff`; helm deploys check release status and chart version, then render the chart and run it through the same checks. Guide: [drift.md](drift.md). Open:
-  - **Helm drift without a plugin — DONE.** The chart is rendered with a server-side dry-run of `helm upgrade --install` (cluster capabilities and lookups, unlike `helm template`) and the output goes through the same `kubectl diff` and managed-fields check manifest deploys use, so helm deploys get live-edit detection and need no helm-diff plugin. Objects the release has but the chart no longer renders are reported from `helm get manifest`. Verified on a live cluster with helm 3 and 4. Open: a chart that generates values per render (random passwords, certs) always reports drift; an ignore list per deploy would cover it.
+  - **Helm drift without a plugin — DONE.** The chart is rendered with a server-side dry-run of `helm upgrade --install` (cluster capabilities and lookups, unlike `helm template`) and the output goes through the same `kubectl diff` and managed-fields check manifest deploys use, so helm deploys get live-edit detection and need no helm-diff plugin. Objects the release has but the chart no longer renders are reported from `helm get manifest`. Verified on a live cluster with helm 3 and 4. A chart that generates values per render (random passwords, certs) is covered by `drift.ignore` below.
   - **One source for manifest drift.** `kubectl diff` and the server-side dry-run apply are two views of the same operation. Deriving both "what differs" and "who owns it" from the dry-run alone would let a conflicting live edit name the manager that made it, which the forced diff hides, and saves a kubectl call per deploy.
-  - Results aren't kept anywhere CI can read across runs, so there's no "drifted since" or "new since last sweep". `--json` is the hook for that.
-  - **Exclusions in project config — DONE.** `drift.exclude_roots` / `drift.exclude_deploys` in `.kestconfig` hold the checks a sweep skips, each with a required `reason` and an optional `only: kest|kestci` for an exclusion that applies to one posture. Excluded checks, configured or by flag, stay in the table and `--json` as skipped with the reason, and don't affect the exit code. Flags add to the configured list. Open: an ignore list finer than a whole deploy (see the helm item above).
+  - Results aren't kept anywhere CI can read across runs, so there's no "drifted since" or "new since last sweep". `--json` is the hook for that; `status --from` reads one such document back.
+  - **Exclusions in project config — DONE.** `drift.exclude_roots` / `drift.exclude_deploys` in `.kestconfig` hold the checks a sweep skips, each with a required `reason` and an optional `only: kest|kestci` for an exclusion that applies to one posture. Excluded checks, configured or by flag, stay in the table and `--json` as skipped with the reason, and don't affect the exit code. Flags add to the configured list. **Helm drift ignore in config — DONE.** `drift.ignore` leaves objects a helm deploy renders, or fields of them, out of its check: matched by deploy, kind, name glob and namespace, with field paths in the form drift reports them, each with a `reason` and an optional `only:`. An ignored field takes its live value before the diff, so neither `kubectl diff` nor the live-edit check sees it; an object missing from the cluster is still reported. The row lists what was left out and any rule that matched nothing ([drift.md](drift.md#ignoring-part-of-a-helm-deploy)). Open: manifest deploys take no rules, since their source is in git; ignores for third-party controllers' fields are the foreign-field item below.
   - **Shared selection.** Drift's `--dir` / `--target` / `--only` filters are a separate, smaller implementation than `swoop.Select`. Sharing it would bring target globs, `--changed`, and one no-match rule to the sweep.
 - **Foreign-field drift — DONE**, as part of the sweep. Fields owned by a `kubectl` / `kubectl-*` field manager are reported per object and path when git doesn't set them (per a server-side dry-run apply as `kest`; an old patch co-owning a git-set field with the same value is harmless), except client-side apply (kest's own manager when `server_side: false`) and `kubectl-rollout`. Open: fields owned by third-party controllers and operators aren't flagged, since telling legitimate controllers from drift needs an allowlist.
 Guardrail: the fleet layer reads and reports by default. Any fleet-wide apply stays an explicit batch with a summary, never an implicit side effect of a sweep.
@@ -120,7 +120,9 @@ Roots have no shared place to write.
 
 #### 3. `kest status`
 
-One table of every root and deploy, offline by default: target, pins, dirty, changed since last apply, last apply, last drift result and its age, excluded or not. `--live` runs the sweep. `swoop list` is this table for roots, and `kest deploy list` is its start for deploys: kind, target, namespace, source, chart version and dirty, from config and git, and with `--records` each deploy's last deploy read from its cluster.
+**DONE** on both binaries ([status.md](status.md)). One table, roots then deploys, with a KIND column: the cells status needs (target, dirty, last apply, changed since, drift) are common to both kinds, unlike `list`'s. Decisions: offline by default; `--records` reads deploy records from the clusters (with kest's SSO login), `--from <drift.json>` imports a sweep with its age and commit (the consumer owns transport), `--live` runs the read-only sweep. Every cell carries its source (`local`, `record`, `sweep`, `live`, git) and age; unknown is `?` with a legend and never collapses into clean; an exclusion that applies to the running binary shows in the DRIFT column with its reason. status exits 0 even with `--live`: it reports, `drift` gates. Roots' last apply is still this machine's local state only, so on a CI runner those columns are `?`; that is the root-records item in (2). Still open: pins and a per-row last-drift history (needs finding keys, (4)).
+
+The original sketch: one table of every root and deploy, offline by default: target, pins, dirty, changed since last apply, last apply, last drift result and its age, excluded or not. `--live` runs the sweep. `swoop list` is this table for roots, and `kest deploy list` is its start for deploys: kind, target, namespace, source, chart version and dirty, from config and git, and with `--records` each deploy's last deploy read from its cluster.
 
 - **Offline and complete pull apart.** Deploy records are in the cluster, so reading them needs credentials and one list call per target. Either status reads clusters by default (an SSO prompt for a "status" command), or it shows a cached copy with its age.
 - **Every cell has a source and an age.** Local state, a cluster record and an imported sweep can disagree. The table has to say which it is showing, or a stale "clean" reads as current.
@@ -179,7 +181,7 @@ The original use case, one app on several clusters across accounts, wants a grid
 - **Record vs inventory:** one always-on ConfigMap, or a record everywhere plus an opt-in inventory.
 - **Record namespace and RBAC** for CI identities scoped to app namespaces.
 - **Root records:** file in, file out (consumer owns transport), or a backend-specific sibling object.
-- **`status` default:** read clusters, or cached with ages.
+- **`status` default — decided:** offline; clusters only with `--records`, a cached sweep with its age via `--from`, a fresh one with `--live`.
 - **Finding keys and a versioned `--json` schema** before anything stores drift results.
 - **Multi-target deploys** before any grid.
 
@@ -231,9 +233,18 @@ Deploy scripts predate target resolution and don't match the above. No known con
 
 ## One command line for `kest` and `kestci`
 
-**Decided, not built.** `kestci` is `kest` without the workstation commands. The commands they share have the same names, arguments and flags; they differ in posture only. Breaking changes are acceptable: the old spellings become hidden aliases and are dropped later.
+**Partly built.** `kestci` is `kest` without the workstation commands. The commands they share have the same names, arguments and flags; they differ in posture only. Breaking changes are acceptable: the old spellings become hidden aliases and are dropped later.
 
-### What is wrong today
+### Built so far
+
+- **Aliases — DONE.** `kest init|plan|apply` beside `kest swoop init|plan|apply` (the same flags and variables), and `diff <app>` on both binaries for `deploy --diff`, with deploy's selection (`--all`, `--target`, `--changed`) and `--force-conflicts`.
+- **Shared commands built once — DONE** for `drift`, `versions`, `snapshot`, `list` and `status`: each is built in `internal/cli` from a `Posture` (binary, credentials, CI preflight, discovery) and registered on both binaries. `snapshot` is now in kestci (the open item below). `init`/`plan`/`apply`/`deploy`/`diff` are still built per binary, kept identical by the test.
+- **A test holds the line — DONE.** `cmd/kestci`'s `TestSharedSurface` compares every command in `cli.Shared` across the two roots (usage, then each flag's type, shorthand and defaults), allows only the flags `cli.PostureFlags` names (`deploy --confirm`, kest-only), and fails on any kestci command `cli.Shared` doesn't list.
+- **Views moved — partly.** `list` is the roots table then the deploys table; `swoop list`, `deploy list` and `swoop versions` still work (the last one hidden) and share its code. `config targets` / `config accounts` haven't folded in yet.
+
+Not yet, in the stated order: the one selector (a positional name, `--changed`, `--target`, `--all` everywhere; drift's and status's `--only`/`--dir`/`--target` and `list`/`versions`' `[root]` are still their own), then removing the old spellings. No old spelling was removed or hidden here: nothing has warned about them yet, so scripts would break silently. The `profile`/`exec`/`-e` removal, `--force` moving onto `apply`/`deploy`, `use`, `config init --overwrite` and `plan --save`/`apply --saved` are also still to do.
+
+### What was wrong
 
 - **Three grammars.** Roots are verb-first under a namespace (`kest swoop plan <root>`), deploys are a noun used as a verb with modes as flags (`kest deploy <app> --diff`, `--list`, `--confirm`, `--all`), and `drift` and `snapshot` are bare verbs. `kestci` drops `swoop` (`kestci plan <root>`), so the two binaries don't share a command line.
 - **`deploy <app>` shares a position with `deploy <subcommand>`.** A `deploys:` entry called `list` or `versions` can't be deployed by name, a typo'd subcommand fails as "deploy not found", and `deploy --list` and `deploy list` both exist.
@@ -281,10 +292,10 @@ The verb comes first and picks the kind, so a root and a deploy with the same na
 ### Open
 
 - **Fuzzy matching for deploys.** Deploy names are short and flat, so segment matching buys little; substring with the same ask-first rule may be all it needs.
-- **`snapshot` in `kestci`.** It exists there only as `deploy --snapshot` today.
-- **`kest list` with two kinds.** Roots and deploys share few columns: one table with blanks, or two tables under one command. The same question as `kest status`.
+- **`snapshot` in `kestci` — decided: yes,** built, under kestci's CI check and ambient credentials, no guards (as in kest).
+- **`kest list` with two kinds — decided:** two tables under one command, since an inventory's columns barely overlap. `status` is one table, since its columns do.
 - **A mixed batch** (a root, then a deploy) has no verb. That is the groups item in the fleet section.
-- **Order of work.** Aliases first (`kest plan` beside `kest swoop plan`), then the shared selector, then moving the views, then removing the old spellings.
+- **Order of work.** Aliases first (`kest plan` beside `kest swoop plan`), then the shared selector, then moving the views, then removing the old spellings. Aliases are done and the views are moved ahead of the selector, since they were cheap to share as they are; the selector is next.
 
 ## Per-guard config flags (replace blanket `--force`)
 

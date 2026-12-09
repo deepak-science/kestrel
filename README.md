@@ -10,6 +10,8 @@ It's particularly useful if you're deploying the same app to multiple EKS cluste
 - **App deploys** — roll out helm charts or raw manifests to any resolved cluster, with explicit values file layering and deploy scripts
 - **Terraform orchestration** ("swoop") — discovers terraform roots in your repo, lets you pick them interactively or target them with globs, and tracks init/plan/apply state
 - **Drift detection** — `kest drift` plans every root and diffs every deploy read-only, including live `kubectl` edits a re-apply wouldn't revert ([docs/drift.md](docs/drift.md))
+- **Status** — `kest status` shows every root and deploy in one offline table: last apply, changed since, last drift result, each with its source and age ([docs/status.md](docs/status.md))
+- **One command line for local and CI** — `kestci` is `kest` without the workstation commands: `plan`, `apply`, `diff`, `deploy`, `drift`, `status`, `list`, `versions` and `snapshot` take the same arguments and flags on both
 - **Profile management** — set a target once, and all subsequent commands use it (no more `-e dev` on every invocation)
 - **Safety guards** — CI-only enforcement, clean worktree checks, prod-only-from-main restrictions
 - **`kest exec`** — run any command with the right AWS_PROFILE and kube context already set
@@ -197,9 +199,20 @@ snapshot:
 #     exclude_deploys:
 #       - name: homepage
 #         reason: chart renders a random password on every run
+# ignore leaves part of a helm deploy out of its check: objects matched by
+# kind (case-insensitive) and name (a glob), and optionally fields of them as
+# drift reports paths. No fields leaves out the whole object. Needs a reason;
+# takes only: too. See docs/drift.md. Example:
+#     ignore:
+#       - deploy: grafana
+#         kind: Secret
+#         name: grafana
+#         fields: [data.admin-password]
+#         reason: chart generates the admin password per render
 drift:
   exclude_roots: []
   exclude_deploys: []
+  ignore: []
 
 # --- Coverage (`kest doctor`) ---
 # doctor warns about a manifest or chart directory no deploys: entry uses.
@@ -351,6 +364,26 @@ kest profile current      # show what's active
 eval "$(kest profile export)"
 ```
 
+### Shared commands
+
+`kest` and `kestci` share these commands, with the same names, arguments and
+flags; they differ in posture only (kest resolves profiles and prompts,
+kestci takes ambient credentials and never prompts):
+
+```sh
+kest plan dev/vpc        # terraform roots: init, plan, apply (also kest swoop plan …)
+kest diff gitea          # deploys: diff is deploy --diff; deploy applies
+kest snapshot gitea      # CSI snapshots of an app's PVCs
+kest drift               # read-only sweep of every root and deploy
+kest status              # one offline table: last apply, changed since, last drift
+kest list                # the roots table, then the deploys table
+kest versions            # pins, providers, charts and images, skew flagged
+```
+
+`kest swoop` (with `swoop cd`, `edit` and `pin`), `context`, `profile`,
+`exec`, `doctor` and `config` are kest-only. A test keeps the two binaries'
+shared commands identical.
+
 ### Deploy (apps: helm charts + raw manifests)
 
 `kest deploy` applies an app defined under `deploys:`, picking its executor
@@ -361,6 +394,7 @@ manifests (`kubectl apply -f`):
 kest deploy gitea                    # server-side kubectl apply, then wait for rollouts
 kest deploy homepage                 # helm upgrade --install (local or third-party chart)
 kest deploy homepage --diff          # read-only preview (helm --dry-run / kubectl diff)
+kest diff homepage                   # the same preview, as its own verb
 kest deploy gitea --confirm          # diff, ask, then apply in one run
 kest deploy --all --target homelab   # all apps on a target
 kest deploy --changed=HEAD~1         # only apps whose manifests, chart, values or config changed since a ref
@@ -396,7 +430,7 @@ For repos with lots of terraform roots, swoop discovers them automatically by wa
 
 ```sh
 kest swoop                      # interactive TUI picker
-kest swoop list                 # list all roots
+kest swoop list                 # list all roots (kest list shows roots and deploys)
 kest swoop list --dir prd       # filter by top-level directory
 kest swoop plan "live/dev/*"    # glob targeting
 kest swoop plan infra           # substring match
@@ -404,6 +438,7 @@ kest swoop plan --changed       # only roots with git changes
 kest swoop plan dev/vpc --out     # save the plan to .terraform/kest.tfplan
 kest swoop plan dev/vpc --summary # one line per changed resource (also saves)
 kest swoop apply dev/vpc --plan   # apply exactly the saved plan, no prompt
+kest plan dev/vpc               # init, plan and apply are also top-level, as in kestci
 kest swoop plan dev/vpc -- -detailed-exitcode  # forward flags to terraform (exit 2 on changes)
 kest swoop pin dev/vpc          # pin the root to the active terraform/tofu version
 kest versions                   # pinned tool and locked provider versions across roots, then chart and image versions across deploys, skew flagged
@@ -479,8 +514,12 @@ After changing `go.mod`, always run `just chores` to keep `gomod2nix.toml` in sy
 ## Project structure
 
 ```
-cmd/           CLI layer (Cobra commands)
+cmd/           CLI layer (Cobra commands); cmd/kestci is the CI binary
 internal/
+  cli/         Commands kest and kestci share, built once per posture
+  drift/       The read-only drift sweep
+  status/      The status table
+  fieldpath/   Field paths as drift reports them, for drift.ignore
   config/      Two-layer config loading and target resolution
   profile/     Active profile persistence
   deploy/      App deploy spine (helm chart / kubectl manifest executors)

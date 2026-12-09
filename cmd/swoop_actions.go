@@ -88,6 +88,22 @@ Each can be turned off under guards: in the global config; --force skips both.`,
 	RunE: swoopActionRunE("apply"),
 }
 
+// topLevel spells a swoop action as kestci does (`kest plan` beside `kest swoop plan`).
+// The flags are the same *pflag.Flag values, so both spellings set the same variables and share completions.
+func topLevel(src *cobra.Command) *cobra.Command {
+	c := &cobra.Command{
+		Use:               src.Use,
+		Short:             src.Short,
+		Long:              src.Long,
+		Args:              src.Args,
+		RunE:              src.RunE,
+		ValidArgsFunction: src.ValidArgsFunction,
+		GroupID:           "deploy",
+	}
+	c.Flags().AddFlagSet(src.Flags())
+	return c
+}
+
 // targetArgs allows one target before "--" and anything after it.
 func targetArgs(cmd *cobra.Command, args []string) error {
 	pos, _ := swoop.SplitPassthrough(args, cmd.ArgsLenAtDash())
@@ -396,6 +412,9 @@ func init() {
 	swoopCmd.AddCommand(swoopInitCmd)
 	swoopCmd.AddCommand(swoopPlanCmd)
 	swoopCmd.AddCommand(swoopApplyCmd)
+	for _, c := range []*cobra.Command{swoopInitCmd, swoopPlanCmd, swoopApplyCmd} {
+		rootCmd.AddCommand(topLevel(c))
+	}
 
 	// Edit and cd don't share the batch flags.
 	swoopEditCmd.ValidArgsFunction = completeSwoopRoots

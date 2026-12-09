@@ -35,7 +35,7 @@ const managedJSON = `{
 }`
 
 func TestLiveEdits(t *testing.T) {
-	got, err := liveEdits([]byte(managedJSON), nil)
+	got, err := liveEdits([]byte(managedJSON), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestLiveEdits_GitCoOwned(t *testing.T) {
   {"manager": "kest", "fieldsV1": {"f:spec": {"f:template": {"f:spec": {"f:nodeSelector": {}}}}}},
   {"manager": "kubectl-patch", "fieldsV1": {"f:spec": {"f:template": {"f:spec": {"f:nodeSelector": {}, "f:tolerations": {}}}}}}
 ]}}`
-	got, err := liveEdits([]byte(live), []byte(dry))
+	got, err := liveEdits([]byte(live), []byte(dry), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,12 +104,12 @@ func TestLiveEdits_DottedNamesAndGroups(t *testing.T) {
 		obj("a.example.com/v1", "kest", `{"f:metadata": {"f:labels": {"f:app": {}}}, "f:spec": {"f:size": {}}}`),
 		obj("b.example.com/v1", "kest", `{"f:metadata": {"f:labels": {"f:app": {}}}}`),
 	)
-	got, err := liveEdits(live, dry)
+	got, err := liveEdits(live, dry, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
-		"kubectl-label on widget.a.example.com/w: metadata.labels.app.kubernetes.io/name",
+		"kubectl-label on widget.a.example.com/w: metadata.labels[\"app.kubernetes.io/name\"]",
 		"kubectl-patch on widget.b.example.com/w: spec.size",
 	}
 	if !slices.Equal(got, want) {
@@ -118,7 +118,7 @@ func TestLiveEdits_DottedNamesAndGroups(t *testing.T) {
 }
 
 func TestLiveEdits_Empty(t *testing.T) {
-	got, err := liveEdits([]byte("  \n"), nil)
+	got, err := liveEdits([]byte("  \n"), nil, nil)
 	if err != nil || got != nil {
 		t.Errorf("liveEdits(empty) = %v, %v", got, err)
 	}
