@@ -41,14 +41,14 @@ func Parse(s string) (Path, error) {
 	i := 0
 	expectKey := true
 	for i < len(s) {
-		switch {
-		case s[i] == '.':
+		switch s[i] {
+		case '.':
 			if expectKey {
 				return nil, fmt.Errorf("field path %q: empty segment at %d", s, i)
 			}
 			expectKey = true
 			i++
-		case s[i] == '[':
+		case '[':
 			end, seg, err := parseBracket(s, i)
 			if err != nil {
 				return nil, err
