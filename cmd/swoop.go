@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/deepak-science/kestrel/internal/cli"
 	"github.com/deepak-science/kestrel/internal/swoop"
 	"github.com/spf13/cobra"
 )
@@ -117,20 +118,8 @@ func findRepoRoot() (string, error) {
 	}
 }
 
-// discoverRoots discovers terraform roots and enriches them with account IDs,
-// git status, and .tf modification times.
-func discoverRoots(baseDir string) ([]swoop.Root, error) {
-	roots, err := swoop.Discover(baseDir)
-	if err != nil {
-		return nil, fmt.Errorf("discovering roots: %w", err)
-	}
-	if len(roots) > 0 {
-		swoop.EnrichWithAccountIDs(roots, baseDir)
-		swoop.EnrichGitStatus(roots, baseDir)
-		swoop.EnrichTFMtimes(roots)
-	}
-	return roots, nil
-}
+// discoverRoots discovers terraform roots with what a listing shows; see cli.DiscoverRoots.
+func discoverRoots(baseDir string) ([]swoop.Root, error) { return cli.DiscoverRoots(baseDir) }
 
 func runSwoopInteractive(cmd *cobra.Command, args []string) error {
 	baseDir, err := resolveBaseDir()

@@ -10,7 +10,7 @@ import (
 )
 
 // Shared lists the commands both binaries have, by name. Their arguments and flags must match except for PostureFlags.
-var Shared = []string{"init", "plan", "apply", "diff", "deploy", "snapshot", "drift", "versions"}
+var Shared = []string{"init", "plan", "apply", "diff", "deploy", "snapshot", "drift", "list", "versions"}
 
 // PostureFlags are the flags one binary has on a shared command because of its posture, keyed by command, then flag.
 // The value names the binary that has it.
