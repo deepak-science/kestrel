@@ -403,6 +403,23 @@ func Select(cfg *config.Config, roots []swoop.Root, f Filter) (Selection, error)
 	return sel, nil
 }
 
+// Exclusions lists the checks among roots and deploys that a sweep with this filter would skip, without selecting anything else.
+// allRoots is every discovered root, which root exclusions are validated against.
+func Exclusions(cfg *config.Config, allRoots, roots []swoop.Root, deploys []string, f Filter) ([]Item, error) {
+	if cfg != nil {
+		if err := cfg.Drift.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	f.allRoots = allRoots
+	_, skipped, err := excludeRoots(cfg, roots, f)
+	if err != nil {
+		return nil, err
+	}
+	_, more, err := excludeDeploys(cfg, deploys, f)
+	return append(skipped, more...), err
+}
+
 // excludeRoots splits roots into kept and skipped. An exclusion names a root path, or a directory above it.
 // Each exclusion must match a discovered root, selected or not, so a typo can't leave in a root that was meant to be skipped.
 func excludeRoots(cfg *config.Config, roots []swoop.Root, f Filter) ([]swoop.Root, []Item, error) {

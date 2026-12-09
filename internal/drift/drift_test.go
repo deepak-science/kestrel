@@ -432,3 +432,38 @@ func TestPrintTable_Ignored(t *testing.T) {
 		}
 	}
 }
+
+func TestExclusions(t *testing.T) {
+	cfg := &config.Config{
+		Deploys: map[string]config.Deploy{"web": {Target: "dev", Manifests: "m"}, "db": {Target: "prod", Manifests: "m"}},
+		Drift: config.DriftConfig{
+			ExcludeRoots:   []config.RootExclusion{{Path: "prd", Reason: "no prd access", Only: "kestci"}},
+			ExcludeDeploys: []config.DeployExclusion{{Name: "db", Reason: "generated password"}},
+		},
+	}
+	all := []swoop.Root{{Path: "dev/vpc", Dir: "dev"}, {Path: "prd/vpc", Dir: "prd"}}
+	names := func(items []Item) string {
+		var s []string
+		for _, it := range items {
+			s = append(s, it.Kind+" "+it.Name)
+		}
+		return strings.Join(s, ",")
+	}
+	got, err := Exclusions(cfg, all, all, []string{"db", "web"}, Filter{})
+	if err != nil || names(got) != "deploy db" {
+		t.Errorf("kest = %q, %v", names(got), err)
+	}
+	got, err = Exclusions(cfg, all, all, []string{"db", "web"}, Filter{CI: true})
+	if err != nil || names(got) != "root prd/vpc,deploy db" {
+		t.Errorf("kestci = %q, %v", names(got), err)
+	}
+	// Narrowed to dev, an exclusion of prd still validates against every root and lists nothing.
+	got, err = Exclusions(cfg, all, all[:1], nil, Filter{CI: true})
+	if err != nil || names(got) != "" {
+		t.Errorf("narrowed = %q, %v", names(got), err)
+	}
+	// Nothing selected at all is not an error here, unlike Select.
+	if _, err := Exclusions(cfg, all, nil, nil, Filter{}); err != nil {
+		t.Errorf("empty: %v", err)
+	}
+}
