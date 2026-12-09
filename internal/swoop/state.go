@@ -89,11 +89,13 @@ func (s *State) RecordInit(rootPath string) {
 }
 
 // RecordPlan records a terraform plan for the given root path.
-func (s *State) RecordPlan(rootPath string, result string) {
+// resources replaces the last plan's per-resource lines, so a plan that didn't render any clears them.
+func (s *State) RecordPlan(rootPath string, result string, resources []string) {
 	e := s.entry(rootPath)
 	now := time.Now().UTC()
 	e.LastPlan = &now
 	e.PlanResult = result
+	e.PlanResources = resources
 }
 
 // ApplyRecord is what an apply ran with, taken before terraform runs.

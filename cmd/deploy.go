@@ -26,6 +26,7 @@ var (
 	deployWaitAll    bool
 	deployWaitTO     time.Duration
 	deployForceConf  bool
+	deployOnly       []string
 	deploySnapshot   bool
 	// deploySnapshotSet is whether --snapshot was passed, which overrides snapshot_on_deploy either way.
 	deploySnapshotSet bool
@@ -57,6 +58,9 @@ Args after -- are passed through to helm/kubectl.`,
 		if err := deploy.CheckBatchFlags(deployChanged, deployList, deployJSON, len(args), cmd.ArgsLenAtDash()); err != nil {
 			return err
 		}
+		if err := deploy.CheckOnly(cmd.Flags().Changed("only"), deployOnly, deployAllApps, deployChanged, deployList); err != nil {
+			return err
+		}
 		if deployAllApps || deployChanged != "" || deployList {
 			return deployAllAppsRun(args)
 		}
@@ -75,8 +79,8 @@ func deployNamedApp(name string, extra []string, deployOne func(string, []string
 	if err := deployOne(name, extra); err != nil {
 		return err
 	}
-	if _, ok := cfg.Deploys[name]; !ok {
-		// deployOne found no deploy of that name, so the removal was the run.
+	if _, ok := cfg.Deploys[name]; !ok || len(deployOnly) > 0 {
+		// No deploy of that name, so the removal was the run; or --only deployed part of one, which leaves removals to a whole deploy.
 		return nil
 	}
 	entries := cfg.RemovedFor(name, deployTargetFltr)
@@ -91,6 +95,9 @@ func deploySingleApp(name string, extra []string) error {
 	d, ok := cfg.Deploys[name]
 	if !ok {
 		if entries := cfg.RemovedFor(name, deployTargetFltr); len(entries) > 0 {
+			if len(deployOnly) > 0 {
+				return fmt.Errorf("%s is under removed: in .kestconfig, and --only narrows a deploy", name)
+			}
 			if len(extra) > 0 {
 				return fmt.Errorf("%s is under removed: in .kestconfig, and a removal takes no arguments", name)
 			}
@@ -99,6 +106,11 @@ func deploySingleApp(name string, extra []string) error {
 		return fmt.Errorf("deploy %q not found in .kestconfig\navailable: %v", name, cfg.DeployNames())
 	}
 	if err := d.Validate(name); err != nil {
+		return err
+	}
+	// Before the record, snapshot and scripts, so a bad name stops the deploy while nothing has changed.
+	_, only, err := deploy.NarrowManifests(cfg, name, d, deployOnly)
+	if err != nil {
 		return err
 	}
 
@@ -129,14 +141,14 @@ func deploySingleApp(name string, extra []string) error {
 
 	printContext := true
 	if deployConfirm {
-		apply, err := diffAndConfirm(name, d, res, extra)
+		apply, err := diffAndConfirm(name, d, res, only, extra)
 		if err != nil || !apply {
 			return err
 		}
 		printContext = false
 	}
 
-	pol := deploy.Policy{PrintContext: printContext, Wait: waitTimeout(), WaitAll: deployWaitAll, ForceConflicts: deployForceConf}
+	pol := deploy.Policy{PrintContext: printContext, Wait: waitTimeout(), WaitAll: deployWaitAll, ForceConflicts: deployForceConf, Only: only}
 	var rec *deploy.Recorder
 	if action == deploy.ActionApply {
 		// Before the snapshot and the scripts: a record that can't be kept honest stops the deploy while nothing has changed.
@@ -178,11 +190,11 @@ func deploySingleApp(name string, extra []string) error {
 
 // diffAndConfirm runs the diff and asks before applying.
 // A manifest diff with no differences skips the apply; helm's dry-run can't tell, so it always asks.
-func diffAndConfirm(name string, d config.Deploy, res deploy.Resolution, extra []string) (bool, error) {
+func diffAndConfirm(name string, d config.Deploy, res deploy.Resolution, only, extra []string) (bool, error) {
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
 		return false, fmt.Errorf("--confirm needs a terminal to ask; run --diff, then deploy without it")
 	}
-	out, err := deploy.Execute(cfg, name, d, res, deploy.ActionDiff, deploy.Policy{PrintContext: true}, extra)
+	out, err := deploy.Execute(cfg, name, d, res, deploy.ActionDiff, deploy.Policy{PrintContext: true, Only: only}, extra)
 	if err != nil {
 		return false, err
 	}
@@ -320,6 +332,7 @@ func init() {
 	deployCmd.Flags().BoolVar(&deployDiff, "diff", false, "preview changes (kubectl diff / helm --dry-run) without applying")
 	deployCmd.Flags().BoolVar(&deployWait, "wait", true, "after a manifest apply, wait for the Deployments/StatefulSets/DaemonSets it changed to roll out and print each workload's images (--wait=false to skip)")
 	deployCmd.Flags().BoolVar(&deployWaitAll, "wait-all", false, "with --wait, wait on every workload in the manifests and fail on any that isn't ready, changed or not")
+	deployCmd.Flags().StringSliceVar(&deployOnly, "only", nil, "apply only these files of the app's manifest dir, named with or without the extension (repeatable or comma-separated); the deploy record marks the deploy partial, and nothing is pruned")
 	deployCmd.Flags().BoolVar(&deployConfirm, "confirm", false, "show the diff, ask, then apply in one run (needs a terminal)")
 	deployCmd.Flags().DurationVar(&deployWaitTO, "wait-timeout", 5*time.Minute, "overall rollout deadline for --wait")
 	deployCmd.Flags().BoolVar(&deployForceConf, "force-conflicts", false, "server_side deploys: take ownership of fields another field manager holds, reverting live edits to them")

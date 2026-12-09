@@ -448,8 +448,8 @@ func (r *Recorder) Prune(cfg *config.Config, d config.Deploy, applied []ObjectRe
 		return applied, nil
 	}
 	name := r.rec.Deploy
-	if r.rec.Flags.ExtraArgs {
-		_, _ = fmt.Fprintf(r.out, "note: %s: nothing is pruned, since passthrough arguments can change what is applied\n", name)
+	if r.rec.Flags.partial() {
+		_, _ = fmt.Fprintf(r.out, "note: %s: nothing is pruned, since %s\n", name, r.rec.Flags.partialReason())
 		return applied, nil
 	}
 	// An empty set is an apply that couldn't be read back, not one that applied nothing.

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -33,7 +34,7 @@ func TestState_RoundTrip(t *testing.T) {
 
 	// Record some actions.
 	state.RecordInit("dev/networking/vpc")
-	state.RecordPlan("dev/networking/vpc", "0 to add, 1 to change, 0 to destroy")
+	state.RecordPlan("dev/networking/vpc", "0 to add, 1 to change, 0 to destroy", []string{"~   aws_vpc.main"})
 	state.RecordApply("dev/data-stores/fhr-db", ApplyRecord{Commit: "c0ffee", Fingerprint: "abc"}, true)
 
 	if err := state.Save(); err != nil {
@@ -58,6 +59,9 @@ func TestState_RoundTrip(t *testing.T) {
 	}
 	if vpc.PlanResult != "0 to add, 1 to change, 0 to destroy" {
 		t.Errorf("PlanResult = %q", vpc.PlanResult)
+	}
+	if !slices.Equal(vpc.PlanResources, []string{"~   aws_vpc.main"}) {
+		t.Errorf("PlanResources = %v", vpc.PlanResources)
 	}
 
 	fhr := state2.Entries["dev/data-stores/fhr-db"]
@@ -126,12 +130,16 @@ func TestState_RecordTimestamps(t *testing.T) {
 	}
 
 	before := time.Now().UTC().Add(-time.Second)
-	state.RecordPlan("test/root", "no changes")
+	state.RecordPlan("test/root", "1 to add, 0 to change, 0 to destroy", []string{"+   a.b"})
+	state.RecordPlan("test/root", "no changes", nil)
 	after := time.Now().UTC().Add(time.Second)
 
 	e := state.Entries["test/root"]
 	if e.LastPlan == nil {
 		t.Fatal("LastPlan should be set")
+	}
+	if e.PlanResult != "no changes" || e.PlanResources != nil {
+		t.Errorf("a later plan should replace the result and resources, got %q %v", e.PlanResult, e.PlanResources)
 	}
 	if e.LastPlan.Before(before) || e.LastPlan.After(after) {
 		t.Errorf("LastPlan %v not in expected range [%v, %v]", e.LastPlan, before, after)

@@ -89,3 +89,45 @@ func TestFormatPlanSummary_BadJSON(t *testing.T) {
 		t.Fatal("expected error")
 	}
 }
+
+func TestPlanReport_Tally(t *testing.T) {
+	r, err := ParsePlanReport([]byte(planJSONFixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, _ := FormatPlanSummary([]byte(planJSONFixture))
+	if want := "Plan: " + r.Tally() + "."; !strings.Contains(full, want) {
+		t.Errorf("tally %q not in rendered summary:\n%s", r.Tally(), full)
+	}
+	if got := strings.Join(r.Lines(), "\n") + "\n\n" + "Plan: " + r.Tally() + ".\n"; got != full {
+		t.Errorf("Lines and Tally don't rebuild the summary\n got:\n%s\nwant:\n%s", got, full)
+	}
+	if got := r.Summary("parsed text"); got != r.Tally() {
+		t.Errorf("Summary = %q, want the rendered tally", got)
+	}
+}
+
+func TestPlanReport_Imports(t *testing.T) {
+	r, err := ParsePlanReport([]byte(`{"resource_changes":[
+  {"address":"a.imported","change":{"actions":["no-op"],"importing":{"id":"x"}}},
+  {"address":"a.updated","change":{"actions":["update"],"before":{"v":1},"after":{"v":2},"importing":{"id":"y"}}}
+]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := r.Tally(), "2 to import, 0 to add, 1 to change, 0 to destroy"; got != want {
+		t.Errorf("Tally = %q, want %q", got, want)
+	}
+
+	importOnly, err := ParsePlanReport([]byte(`{"resource_changes":[{"address":"a.b","change":{"actions":["no-op"],"importing":{"id":"x"}}}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Nothing to render, so the line terraform printed is kept.
+	if got := importOnly.Summary("1 to import, 0 to add, 0 to change, 0 to destroy"); got != "1 to import, 0 to add, 0 to change, 0 to destroy" {
+		t.Errorf("Summary = %q", got)
+	}
+	if got := importOnly.Summary(""); got != "no changes" {
+		t.Errorf("Summary with nothing parsed = %q", got)
+	}
+}

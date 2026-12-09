@@ -149,8 +149,8 @@ func Execute(cfg *config.Config, root Root, baseDir, action string, res Resoluti
 		applying = ApplyRecord{Commit: meta.GitHead, Fingerprint: meta.Fingerprint}
 		p := func(format string, a ...any) { _, _ = fmt.Fprintf(pol.out(), format, a...) }
 		p("applying saved plan from %s (%s ago)\n", meta.CreatedAt.Local().Format("2006-01-02 15:04:05"), time.Since(meta.CreatedAt).Round(time.Second))
-		if summary, err := ShowPlanSummary(command, root, env); err == nil {
-			p("%s\n", summary)
+		if report, err := ShowPlanReport(command, root, env); err == nil {
+			p("%s\n", report)
 		}
 	}
 	args = append(args, pol.ExtraArgs...)
@@ -171,7 +171,7 @@ func Execute(cfg *config.Config, root Root, baseDir, action string, res Resoluti
 		result.Changes = true
 	}
 	if err == nil && savePlan {
-		err = finishSavedPlan(command, root, env, res, kubeEnv, pol)
+		err = finishSavedPlan(command, root, env, res, kubeEnv, pol, result)
 	}
 	if err == nil && applyPlan {
 		// Terraform won't reapply a used plan; removing it keeps `--plan` from pointing at one.
@@ -185,18 +185,21 @@ func Execute(cfg *config.Config, root Root, baseDir, action string, res Resoluti
 	return result, err
 }
 
-func finishSavedPlan(command string, root Root, env map[string]string, res Resolution, kubeEnv map[string]string, pol Policy) error {
+// finishSavedPlan writes the planfile's sidecar and, with --summary, prints the rendered plan and records it on result.
+func finishSavedPlan(command string, root Root, env map[string]string, res Resolution, kubeEnv map[string]string, pol Policy, result *ExecResult) error {
 	if err := writePlanMeta(root, res, kubeEnv); err != nil {
 		return err
 	}
 	if !pol.Summary {
 		return nil
 	}
-	summary, err := ShowPlanSummary(command, root, env)
+	report, err := ShowPlanReport(command, root, env)
 	if err != nil {
 		return err
 	}
-	_, _ = fmt.Fprint(pol.stdout(), summary)
+	result.PlanSummary = report.Summary(result.PlanSummary)
+	result.PlanResources = report.Lines()
+	_, _ = fmt.Fprint(pol.stdout(), report)
 	return nil
 }
 
@@ -265,11 +268,12 @@ func RecordAction(baseDir, rootPath, action string, result *ExecResult) {
 	case "init":
 		state.RecordInit(rootPath)
 	case "plan":
-		summary := ""
+		var summary string
+		var resources []string
 		if result != nil {
-			summary = result.PlanSummary
+			summary, resources = result.PlanSummary, result.PlanResources
 		}
-		state.RecordPlan(rootPath, summary)
+		state.RecordPlan(rootPath, summary, resources)
 	}
 
 	_ = state.Save()

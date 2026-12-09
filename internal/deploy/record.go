@@ -63,6 +63,20 @@ type RecordFlags struct {
 	ForceConflicts bool `json:"force_conflicts"`
 	// ExtraArgs says passthrough arguments were given. They can hold secrets and aren't stored; a record with them set describes a deploy the fingerprint doesn't cover.
 	ExtraArgs bool `json:"extra_args"`
+	// Only lists the manifest files a `deploy --only` applied; the rest of the deploy wasn't.
+	Only []string `json:"only,omitempty"`
+}
+
+func (f RecordFlags) partialReason() string {
+	if len(f.Only) > 0 {
+		return "--only applied part of it"
+	}
+	return "passthrough arguments can change what is applied"
+}
+
+// partial says the deploy may have applied less than its whole source: it describes a deploy the fingerprint doesn't cover.
+func (f RecordFlags) partial() bool {
+	return f.ExtraArgs || len(f.Only) > 0
 }
 
 // RecordWriter names the binary writing a record.
@@ -87,7 +101,8 @@ func newRecord(cfg *config.Config, name string, d config.Deploy, pol Policy, ext
 		At:      recordNow().UTC().Format(time.RFC3339),
 		By:      who.By,
 		Version: who.Version,
-		Flags:   RecordFlags{ForceConflicts: pol.ForceConflicts, ExtraArgs: len(extra) > 0},
+		// --only sets extra_args too, so readers that predate only still see a partial deploy.
+		Flags: RecordFlags{ForceConflicts: pol.ForceConflicts, ExtraArgs: len(extra) > 0 || len(pol.Only) > 0, Only: pol.Only},
 	}
 	if rec.Project == "" {
 		rec.Project = git.repo
@@ -224,7 +239,7 @@ func recordProject(cfg *config.Config) string {
 
 // Inventory reports whether this deploy's applied objects are wanted for its record.
 func (r *Recorder) Inventory() bool {
-	return r != nil && r.inventory && r.namespace != "" && !r.rec.Flags.ExtraArgs
+	return r != nil && r.inventory && r.namespace != "" && !r.rec.Flags.partial()
 }
 
 // StartRecord does the record's work that has to come before the deploy changes the cluster: before deploy scripts and the pre-deploy snapshot, not just before the apply.
@@ -675,14 +690,14 @@ func (r *Recorder) finalObjects(ok bool, applied []ObjectRef) string {
 	}
 	if !ok {
 		// The apply went through and something after it didn't: what it applied is on the cluster and joins the list, which never shrinks here.
-		if now, err := encodeInventory(applied); err == nil && len(applied) > 0 && !r.rec.Flags.ExtraArgs {
+		if now, err := encodeInventory(applied); err == nil && len(applied) > 0 && !r.rec.Flags.partial() {
 			return mergeInventories([]string{now, r.priorObjects})
 		}
 		return r.priorObjects
 	}
-	if r.rec.Flags.ExtraArgs {
-		// A passthrough selector or filename applies part of the deploy.
-		_, _ = fmt.Fprintf(r.out, "note: %s: its inventory is left as it was, since passthrough arguments can change what is applied\n", r.rec.Deploy)
+	if r.rec.Flags.partial() {
+		// --only, or a passthrough selector or filename, applies part of the deploy.
+		_, _ = fmt.Fprintf(r.out, "note: %s: its inventory is left as it was, since %s\n", r.rec.Deploy, r.rec.Flags.partialReason())
 		return r.priorObjects
 	}
 	if len(applied) == 0 {

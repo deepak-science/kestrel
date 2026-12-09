@@ -105,6 +105,10 @@ func RetentionSkip(d config.Deploy, pol Policy, extra []string, result *ExecResu
 	if pol.Wait <= 0 {
 		return "the rollout wasn't checked (--wait is off)"
 	}
+	if len(pol.Only) > 0 {
+		// Snapshots cover the whole deploy's namespace; the wait covered only the named files.
+		return "--only checked the rollout of part of the deploy"
+	}
 	if result != nil && len(result.Unready) > 0 {
 		return "not ready: " + strings.Join(result.Unready, ", ")
 	}

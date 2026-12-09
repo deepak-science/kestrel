@@ -158,6 +158,7 @@ func TestReadRecords_Manifest(t *testing.T) {
 		{"interrupted", ptr(with(func(r *Record) { r.Result = ResultAttempting })), "last deploy didn't finish"},
 		{"retired", ptr(with(func(r *Record) { r.Result = ResultOff })), "deployed since with records off"},
 		{"passthrough arguments", ptr(with(func(r *Record) { r.Flags.ExtraArgs = true })), "last deployed with passthrough arguments"},
+		{"--only", ptr(with(func(r *Record) { r.Flags.Only = []string{"web.yaml"} })), "last deployed with --only"},
 		{"newer schema", ptr(with(func(r *Record) { r.Schema = RecordSchema + 1 })), "record was written by a newer kest"},
 		{"another project", ptr(with(func(r *Record) { r.Project = "github.com/example/other" })), `record written by project "github.com/example/other"`},
 		{"no fingerprint", ptr(with(func(r *Record) { r.Fingerprint = "" })), "record has no fingerprint"},

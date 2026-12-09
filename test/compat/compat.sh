@@ -217,9 +217,14 @@ EOF
   fi
 
   sed -i 's/2.0.0/3.0.0/' "$proj/iac/live/dev/main.tf"
-  out=$(cd "$proj" && "$KEST" swoop plan live/dev --summary 2>/dev/null || true)
+  state=$(mktemp -d)
+  out=$(cd "$proj" && XDG_STATE_HOME="$state" "$KEST" swoop plan live/dev --summary 2>/dev/null || true)
   assert_contains "$tf: update shows changed attribute" 'input.version: "2.0.0" → "3.0.0"' "$out"
   assert_not_contains "$tf: summary masks sensitive values" "hunter2" "$out"
+  recorded=$(cat "$state"/kest/swoop/*.yaml 2>/dev/null || true)
+  assert_contains "$tf: state records the planfile tally" "plan_result: 0 to add, 1 to change, 0 to destroy" "$recorded"
+  assert_contains "$tf: state records changed resources" "terraform_data.app" "$recorded"
+  assert_not_contains "$tf: state masks sensitive values" "hunter2" "$recorded"
 
   # A local module outside the root is part of the plan's fingerprint.
   proj=$(mkproject)

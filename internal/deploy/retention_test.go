@@ -107,6 +107,7 @@ func TestRetentionSkip(t *testing.T) {
 		"verified rollout":      {manifest, waited, nil, &ExecResult{}, ""},
 		"wait off":              {manifest, Policy{}, nil, &ExecResult{}, "wasn't checked"},
 		"negative wait":         {manifest, Policy{Wait: -time.Second}, nil, &ExecResult{}, "wasn't checked"},
+		"--only":                {manifest, Policy{Wait: time.Minute, Only: []string{"web.yaml"}}, nil, &ExecResult{}, "part of the deploy"},
 		"unready workload":      {manifest, waited, nil, &ExecResult{Unready: []string{"apps/daemonset/agent"}}, "not ready: apps/daemonset/agent"},
 		"manifest dry run":      {manifest, waited, []string{"--dry-run=server"}, &ExecResult{}, "dry run"},
 		"helm waits on its own": {helm, Policy{}, nil, &ExecResult{}, ""},

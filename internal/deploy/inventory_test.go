@@ -153,6 +153,16 @@ func TestInventory_PassthroughArgumentsLeaveIt(t *testing.T) {
 	if got := refNames(f.inventory("web", "web")); got != "Deployment/web Service/web" {
 		t.Errorf("inventory after -l app=web = %q", got)
 	}
+
+	r, _ = startManifest(cfg, f, "web", &out)
+	r.rec.Flags.Only = []string{"deployment"}
+	if r.Inventory() {
+		t.Error("a deploy narrowed by --only asked for its objects")
+	}
+	_ = r.Finish(true, []ObjectRef{webDeployment})
+	if got := refNames(f.inventory("web", "web")); got != "Deployment/web Service/web" {
+		t.Errorf("inventory after --only = %q", got)
+	}
 }
 
 func TestInventory_FollowsAMovedRecord(t *testing.T) {
