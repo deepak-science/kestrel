@@ -44,7 +44,7 @@ func Drift(cfg *config.Config, name string, d config.Deploy, res Resolution, pol
 		if release == "" {
 			release = name
 		}
-		rules, err := parseIgnores(pol.DriftIgnore)
+		rules, err := parseIgnores(pol.DriftIgnore, d.Namespace)
 		if err != nil {
 			return DriftReport{}, err
 		}

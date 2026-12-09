@@ -17,12 +17,14 @@ import (
 type ignoreRule struct {
 	config.DriftIgnore
 	fields []fieldpath.Path
+	// releaseNS stands in for the namespace of a live object that has none, as docNamespace does for the render.
+	releaseNS string
 }
 
-func parseIgnores(entries []config.DriftIgnore) ([]ignoreRule, error) {
+func parseIgnores(entries []config.DriftIgnore, releaseNS string) ([]ignoreRule, error) {
 	rules := make([]ignoreRule, 0, len(entries))
 	for _, e := range entries {
-		r := ignoreRule{DriftIgnore: e}
+		r := ignoreRule{DriftIgnore: e, releaseNS: releaseNS}
 		for _, f := range e.Fields {
 			p, err := fieldpath.Parse(f)
 			if err != nil {
@@ -205,7 +207,11 @@ func parseLiveList(data []byte) ([]map[string]any, error) {
 func ignoredField(rules []ignoreRule, kind, name, namespace string, p fieldPath) bool {
 	fp := p.parsed()
 	for _, r := range rules {
-		if !r.matches(kind, name, namespace) {
+		ns := namespace
+		if ns == "" {
+			ns = r.releaseNS
+		}
+		if !r.matches(kind, name, ns) {
 			continue
 		}
 		for _, f := range r.fields {

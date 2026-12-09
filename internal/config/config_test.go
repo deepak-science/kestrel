@@ -1068,6 +1068,22 @@ drift:
 	}
 }
 
+func TestDriftIgnore_Invalid(t *testing.T) {
+	cases := map[string]DriftIgnore{
+		"reason":       {Deploy: "grafana", Kind: "Secret"},
+		"deploy":       {Kind: "Secret", Reason: "r"},
+		"kind or name": {Deploy: "grafana", Reason: "r"},
+		"only":         {Deploy: "grafana", Kind: "Secret", Reason: "r", Only: "ci"},
+		"glob":         {Deploy: "grafana", Name: "[a", Reason: "r"},
+		"field":        {Deploy: "grafana", Kind: "Secret", Fields: []string{"data[oops"}, Reason: "r"},
+	}
+	for name, ig := range cases {
+		if err := (DriftConfig{Ignore: []DriftIgnore{ig}}).Validate(); err == nil {
+			t.Errorf("%s: no error for %+v", name, ig)
+		}
+	}
+}
+
 func TestGuards_DefaultsOn(t *testing.T) {
 	var g GuardsConfig
 	if !g.CI() || !g.CleanWorktree() || !g.MainForProd() {

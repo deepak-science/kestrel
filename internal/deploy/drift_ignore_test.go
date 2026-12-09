@@ -45,7 +45,7 @@ const ignoreLive = `{"kind":"List","items":[
 
 func mustRules(t *testing.T, entries ...config.DriftIgnore) []ignoreRule {
 	t.Helper()
-	rules, err := parseIgnores(entries)
+	rules, err := parseIgnores(entries, "mon")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,5 +187,58 @@ func TestDrift_HelmIgnore(t *testing.T) {
 	pol.DriftIgnore = []config.DriftIgnore{{Deploy: "grafana", Fields: []string{"a..b"}, Reason: "r"}}
 	if _, err := Drift(&config.Config{}, "grafana", d, Resolution{}, pol); err == nil {
 		t.Error("a bad field path wasn't an error")
+	}
+}
+
+func TestIgnoreRuleMatches(t *testing.T) {
+	cases := []struct {
+		rule                  config.DriftIgnore
+		kind, name, namespace string
+		want                  bool
+	}{
+		{config.DriftIgnore{Kind: "Secret"}, "Secret", "a", "mon", true},
+		{config.DriftIgnore{Kind: "secret"}, "Secret", "a", "mon", true},
+		{config.DriftIgnore{Kind: "Secret"}, "ConfigMap", "a", "mon", false},
+		{config.DriftIgnore{Name: "grafana-*"}, "Secret", "grafana-tls", "mon", true},
+		{config.DriftIgnore{Name: "grafana-*"}, "Secret", "grafana", "mon", false},
+		{config.DriftIgnore{Name: "grafana"}, "Secret", "grafana-tls", "mon", false},
+		{config.DriftIgnore{Name: "db-?"}, "Secret", "db-1", "mon", true},
+		{config.DriftIgnore{Kind: "Secret", Namespace: "mon"}, "Secret", "a", "mon", true},
+		{config.DriftIgnore{Kind: "Secret", Namespace: "mon"}, "Secret", "a", "other", false},
+		{config.DriftIgnore{Kind: "Secret", Name: "a", Namespace: "mon"}, "Secret", "b", "mon", false},
+	}
+	for _, c := range cases {
+		r := mustRules(t, c.rule)[0]
+		if got := r.matches(c.kind, c.name, c.namespace); got != c.want {
+			t.Errorf("%+v matches(%s, %s, %s) = %v, want %v", c.rule, c.kind, c.name, c.namespace, got, c.want)
+		}
+	}
+}
+
+func TestIgnoredField(t *testing.T) {
+	rules := mustRules(t,
+		config.DriftIgnore{Kind: "Deployment", Name: "web", Fields: []string{"spec.replicas", `spec.template.metadata.annotations["checksum/secret"]`, "spec.template.spec.containers[name=web].image"}},
+	)
+	cases := []struct {
+		name string
+		path fieldPath
+		want bool
+	}{
+		{"web", fieldPath{"f:spec", "f:replicas"}, true},
+		{"web", fieldPath{"f:spec", "f:template", "f:metadata", "f:annotations", "f:checksum/secret"}, true},
+		{"web", fieldPath{"f:spec", "f:template", "f:metadata", "f:annotations", "f:other"}, false},
+		{"web", fieldPath{"f:spec", "f:template", "f:spec", "f:containers", `k:{"name":"web"}`, "f:image"}, true},
+		{"web", fieldPath{"f:spec", "f:template", "f:spec", "f:containers", `k:{"name":"sidecar"}`, "f:image"}, false},
+		{"api", fieldPath{"f:spec", "f:replicas"}, false},
+		{"web", fieldPath{"f:spec"}, false},
+	}
+	clusterScoped := mustRules(t, config.DriftIgnore{Kind: "ClusterRole", Namespace: "mon", Fields: []string{"rules"}})
+	if !ignoredField(clusterScoped, "ClusterRole", "web", "", fieldPath{"f:rules"}) {
+		t.Error("a cluster-scoped object should match a rule for the release namespace, as it does on the render side")
+	}
+	for _, c := range cases {
+		if got := ignoredField(rules, "Deployment", c.name, "ns", c.path); got != c.want {
+			t.Errorf("ignoredField(%s, %s) = %v, want %v", c.name, c.path, got, c.want)
+		}
 	}
 }
