@@ -160,11 +160,14 @@ func (p Path) Get(obj any) (any, bool) {
 
 // CopyFrom makes p in dst what it is in src: src's value when set there, else absent.
 // A list item selected by Match or Index must already exist in dst for anything below it to be copied.
-func (p Path) CopyFrom(dst, src map[string]any) {
+func (p Path) CopyFrom(dst, src map[string]any) { copyPath(p, p, dst, src) }
+
+// copyPath is CopyFrom with the item in dst named by p and the value read from src by srcPath.
+func copyPath(p, srcPath Path, dst, src map[string]any) {
 	if len(p) == 0 {
 		return
 	}
-	val, ok := p.Get(src)
+	val, ok := srcPath.Get(src)
 	parent, ok2 := p[:len(p)-1].Get(dst)
 	if !ok2 {
 		if !ok {
@@ -200,14 +203,43 @@ func (p Path) CopyFrom(dst, src map[string]any) {
 	}
 }
 
-// CopyAll applies CopyFrom once for each distinct path, higher list positions first, so removing one item doesn't shift the items later paths name.
+// CopyAll applies CopyFrom for each path as if all ran at once against the original dst.
+// Selectors are resolved to positions in dst first, then paths run highest position first, so removing one list item doesn't shift the items later paths name.
+// A path an earlier one covers is skipped: its ancestor already took the live value, or removed the item.
 func CopyAll(paths []Path, dst, src map[string]any) {
-	ordered := slices.Clone(paths)
-	slices.SortStableFunc(ordered, comparePaths)
-	ordered = slices.CompactFunc(ordered, func(a, b Path) bool { return comparePaths(a, b) == 0 })
-	for _, p := range ordered {
-		p.CopyFrom(dst, src)
+	type edit struct{ at, from Path }
+	edits := make([]edit, 0, len(paths))
+	for _, p := range paths {
+		edits = append(edits, edit{resolve(p, dst), p})
 	}
+	slices.SortStableFunc(edits, func(a, b edit) int { return comparePaths(a.at, b.at) })
+	var done []Path
+	for _, e := range edits {
+		if slices.ContainsFunc(done, func(d Path) bool { return d.Covers(e.at) }) {
+			continue
+		}
+		done = append(done, e.at)
+		copyPath(e.at, e.from, dst, src)
+	}
+}
+
+// resolve rewrites p's Match segments as the positions they select in obj, as far as obj has the path.
+func resolve(p Path, obj any) Path {
+	out := slices.Clone(p)
+	cur := obj
+	for i, seg := range p {
+		if list, ok := cur.([]any); ok && seg.Kind == MatchSeg {
+			if n := index(list, seg); n >= 0 {
+				out[i] = Segment{Kind: IndexSeg, Index: n}
+			}
+		}
+		next, ok := step(cur, seg)
+		if !ok {
+			break
+		}
+		cur = next
+	}
+	return out
 }
 
 // comparePaths is a total order on paths that puts higher indices of the same list first.

@@ -2,7 +2,9 @@ package fieldpath
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -145,5 +147,49 @@ func TestCopyFrom_MissingListLeavesRenderAlone(t *testing.T) {
 	mustPaths(t, "metadata.annotations.a")[0].CopyFrom(dst, map[string]any{"metadata": map[string]any{"annotations": map[string]any{"a": "1"}}})
 	if dst["metadata"].(map[string]any)["annotations"].(map[string]any)["a"] != "1" {
 		t.Errorf("annotation not copied: %v", dst)
+	}
+}
+
+func TestCopyAll_AncestorsAndMixedSelectors(t *testing.T) {
+	items := func() map[string]any {
+		return map[string]any{"spec": map[string]any{"items": []any{
+			map[string]any{"name": "web", "image": "1"},
+			map[string]any{"name": "side", "image": "2"},
+			map[string]any{"name": "third", "image": "3"},
+		}}}
+	}
+	empty := map[string]any{"spec": map[string]any{"items": []any{}}}
+	names := func(dst map[string]any) []string {
+		var out []string
+		for _, it := range dst["spec"].(map[string]any)["items"].([]any) {
+			m := it.(map[string]any)
+			out = append(out, m["name"].(string)+":"+fmt.Sprint(m["image"]))
+		}
+		return out
+	}
+
+	// The descendant of a removed item must not land on the item that took its place.
+	dst := items()
+	CopyAll(mustPaths(t, "spec.items[0]", "spec.items[0].image"), dst, empty)
+	if got := names(dst); !slices.Equal(got, []string{"side:2", "third:3"}) {
+		t.Errorf("ancestor: %v", got)
+	}
+
+	// A keyed and a positional removal both name items of the original list.
+	dst = items()
+	CopyAll(mustPaths(t, "spec.items[name=web]", "spec.items[1]"), dst, empty)
+	if got := names(dst); !slices.Equal(got, []string{"third:3"}) {
+		t.Errorf("mixed: %v", got)
+	}
+
+	// A keyed path reads the live item by key, wherever it sits in the live list.
+	dst = items()
+	live := map[string]any{"spec": map[string]any{"items": []any{
+		map[string]any{"name": "third", "image": "30"},
+		map[string]any{"name": "web", "image": "10"},
+	}}}
+	CopyAll(mustPaths(t, "spec.items[name=web].image"), dst, live)
+	if got := names(dst); !slices.Equal(got, []string{"web:10", "side:2", "third:3"}) {
+		t.Errorf("keyed copy: %v", got)
 	}
 }
