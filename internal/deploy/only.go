@@ -20,6 +20,9 @@ func NarrowManifests(cfg *config.Config, name string, d config.Deploy, only []st
 	if d.Kind() != config.DeployManifest {
 		return d, nil, fmt.Errorf("--only narrows a manifests: deploy, and %s is a helm chart", name)
 	}
+	if strings.Contains(d.Manifests, ",") {
+		return d, nil, fmt.Errorf("--only: kubectl can't take the path %s, which has a comma", d.Manifests)
+	}
 	entries, err := os.ReadDir(cfg.ProjectPath(d.Manifests))
 	if err != nil {
 		return d, nil, fmt.Errorf("--only needs %s to be a directory of manifests: %w", d.Manifests, err)

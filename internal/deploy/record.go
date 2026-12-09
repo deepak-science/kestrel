@@ -101,7 +101,8 @@ func newRecord(cfg *config.Config, name string, d config.Deploy, pol Policy, ext
 		At:      recordNow().UTC().Format(time.RFC3339),
 		By:      who.By,
 		Version: who.Version,
-		Flags:   RecordFlags{ForceConflicts: pol.ForceConflicts, ExtraArgs: len(extra) > 0, Only: pol.Only},
+		// --only sets extra_args too, so readers that predate only still see a partial deploy.
+		Flags: RecordFlags{ForceConflicts: pol.ForceConflicts, ExtraArgs: len(extra) > 0 || len(pol.Only) > 0, Only: pol.Only},
 	}
 	if rec.Project == "" {
 		rec.Project = git.repo

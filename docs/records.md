@@ -92,7 +92,7 @@ deploys:
 - The release description is `kest <short commit> <project>`, which is free text and carries the project in full. The repo and path follow when they differ from the project.
 - `extra_args` is a boolean, carried on helm releases as `kest/extra-args`. The arguments themselves can hold secrets (`--set password=…`) and are never stored.
 - A record with `extra_args: true` describes a deploy the fingerprint doesn't cover (`-- --set image.tag=…` changes what is applied and no input), so `--changed=applied` reads it as unknown and selects the deploy.
-- `only` lists the manifest files a `deploy --only` applied, and is left out for a whole deploy. Such a record also describes part of the deploy, so `--changed=applied` selects it ("last deployed with --only").
+- `only` lists the manifest files a `deploy --only` applied, and is left out for a whole deploy. Such a record also describes part of the deploy, so `--changed=applied` selects it ("last deployed with --only"). It sets `extra_args: true` as well, so a kest that predates `only` reads it as partial too.
 - The object list pruning needs ([pruning.md](pruning.md)) is a second key, `objects`, in the same ConfigMap, written only when `inventory: true`. The record is on by default; the inventory stays opt-in. pruning.md had one dedicated namespace that kest created; how an orphaned deploy is found without it is under Deleted deploys.
 
 ### Fingerprint

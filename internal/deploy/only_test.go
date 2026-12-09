@@ -33,6 +33,7 @@ func onlyFixture(t *testing.T) *config.Config {
 		"bundle": {Manifests: "apps/bundle", Target: "dev"},
 		"single": {Manifests: "single.yaml", Target: "dev"},
 		"chart":  {Chart: "charts/x", Target: "dev"},
+		"comma":  {Manifests: "apps/a,b", Target: "dev"},
 	}}
 	cfg.Sources.Project = filepath.Join(dir, ".kestconfig")
 	return cfg
@@ -81,6 +82,7 @@ func TestNarrowManifests(t *testing.T) {
 		{"empty", "bundle", []string{""}, "needs a manifest name"},
 		{"helm", "chart", []string{"web"}, "chart is a helm chart"},
 		{"single file", "single", []string{"single"}, "needs single.yaml to be a directory"},
+		{"comma in the dir", "comma", []string{"web"}, "has a comma"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, _, err := NarrowManifests(cfg, tc.deploy, cfg.Deploys[tc.deploy], tc.only)
@@ -118,7 +120,7 @@ func TestNewRecord_Only(t *testing.T) {
 	cfg, _ := recordFixture(t)
 	var out bytes.Buffer
 	rec := newRecord(cfg, "web", cfg.Deploys["web"], Policy{Only: []string{"10-deployment.yaml"}}, nil, RecordWriter{By: "kest"}, &out)
-	if !slices.Equal(rec.Flags.Only, []string{"10-deployment.yaml"}) || !rec.Flags.partial() || rec.Flags.ExtraArgs {
+	if !slices.Equal(rec.Flags.Only, []string{"10-deployment.yaml"}) || !rec.Flags.ExtraArgs || rec.Flags.partialReason() != "--only applied part of it" {
 		t.Errorf("flags = %+v", rec.Flags)
 	}
 	if whole := newRecord(cfg, "web", cfg.Deploys["web"], Policy{}, nil, RecordWriter{By: "kest"}, &out); whole.Flags.partial() {
