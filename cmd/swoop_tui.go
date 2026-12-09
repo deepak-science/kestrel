@@ -226,14 +226,14 @@ func (m swoopTUIModel) viewRootPicker() string {
 				initialized: r.Initialized,
 				dirty:       r.GitDirty,
 				ver:         "-",
-				activity:    lastActivityStr(m.state, r.Path),
+				activity:    swoop.LastActivity(m.state, r.Path),
 				modified:    "-",
 			}
 			if r.TFVersion != "" {
 				row.ver = r.TFVersion
 			}
 			if !r.TFModified.IsZero() {
-				row.modified = relativeTime(r.TFModified)
+				row.modified = swoop.RelativeTime(r.TFModified)
 			}
 			// Show dir and AWS profile. Arrow indicates the AWS resolution.
 			tag := r.Dir
@@ -377,7 +377,7 @@ func (m swoopTUIModel) renderPreview(r swoop.Root) string {
 		writeField("init", "no")
 	}
 	if !r.TFModified.IsZero() {
-		writeField("modified", relativeTime(r.TFModified))
+		writeField("modified", swoop.RelativeTime(r.TFModified))
 	}
 
 	if m.state != nil {
@@ -387,14 +387,14 @@ func (m swoopTUIModel) renderPreview(r swoop.Root) string {
 				if e.PlanResult != "" {
 					result = fmt.Sprintf(" (%s)", e.PlanResult)
 				}
-				writeField("last plan", relativeTime(*e.LastPlan)+result)
+				writeField("last plan", swoop.RelativeTime(*e.LastPlan)+result)
 			}
 			if e.LastApply != nil {
 				at := ""
 				if e.ApplyCommit != "" {
 					at = " at " + e.ApplyCommit[:min(12, len(e.ApplyCommit))]
 				}
-				writeField("last apply", relativeTime(*e.LastApply)+at)
+				writeField("last apply", swoop.RelativeTime(*e.LastApply)+at)
 			}
 			switch m.sinceApply[r.Path] {
 			case swoop.SinceApplySame:
@@ -402,10 +402,10 @@ func (m swoopTUIModel) renderPreview(r swoop.Root) string {
 			case swoop.SinceApplyChanged:
 				writeField("since apply", "config changed")
 			case swoop.SinceApplyFailed:
-				writeField("since apply", "an apply failed or was declined "+relativeTime(*e.LastApplyFailed))
+				writeField("since apply", "an apply failed or was declined "+swoop.RelativeTime(*e.LastApplyFailed))
 			}
 			if e.LastInit != nil {
-				writeField("last init", relativeTime(*e.LastInit))
+				writeField("last init", swoop.RelativeTime(*e.LastInit))
 			}
 		}
 	}

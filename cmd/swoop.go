@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
-	"text/tabwriter"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/deepak-science/kestrel/internal/swoop"
@@ -67,9 +65,9 @@ Use --dir to filter by top-level directory.`,
 		state, _ := swoop.LoadState(baseDir)
 
 		// Sort: roots with recent activity first, then alphabetical.
-		sortRoots(roots, state)
+		swoop.SortRoots(roots, state, sortOrder())
 
-		printRootTable(roots, state)
+		swoop.PrintRootTable(os.Stdout, cfg, roots, state, environment)
 		return nil
 	},
 }
@@ -134,127 +132,6 @@ func discoverRoots(baseDir string) ([]swoop.Root, error) {
 	return roots, nil
 }
 
-func sortRoots(roots []swoop.Root, state *swoop.State) {
-	order := ""
-	if cfg != nil {
-		order = cfg.Swoop.SortOrder
-	}
-
-	switch order {
-	case "alpha":
-		sort.Slice(roots, func(i, j int) bool {
-			return roots[i].Path < roots[j].Path
-		})
-	case "recent":
-		sort.Slice(roots, func(i, j int) bool {
-			return compareRecent(roots[i], roots[j], state)
-		})
-	default: // "" or "git" — git-first is the default.
-		sort.Slice(roots, func(i, j int) bool {
-			return compareGitFirst(roots[i], roots[j], state)
-		})
-	}
-}
-
-// compareGitFirst sorts: dirty first (by tf mtime), then by activity, then by tf mtime, then alpha.
-func compareGitFirst(a, b swoop.Root, state *swoop.State) bool {
-	// Dirty roots sort before clean roots.
-	if a.GitDirty != b.GitDirty {
-		return a.GitDirty
-	}
-
-	// Among same dirty status: prefer roots with recent terraform activity.
-	ta := lastActivity(state, a.Path)
-	tb := lastActivity(state, b.Path)
-	if !ta.IsZero() && tb.IsZero() {
-		return true
-	}
-	if ta.IsZero() && !tb.IsZero() {
-		return false
-	}
-	if !ta.IsZero() && !tb.IsZero() && !ta.Equal(tb) {
-		return ta.After(tb)
-	}
-
-	// Then by .tf file modification time.
-	if !a.TFModified.IsZero() && !b.TFModified.IsZero() && !a.TFModified.Equal(b.TFModified) {
-		return a.TFModified.After(b.TFModified)
-	}
-	if !a.TFModified.IsZero() && b.TFModified.IsZero() {
-		return true
-	}
-	if a.TFModified.IsZero() && !b.TFModified.IsZero() {
-		return false
-	}
-
-	return a.Path < b.Path
-}
-
-// compareRecent sorts by terraform activity recency, then alphabetical.
-func compareRecent(a, b swoop.Root, state *swoop.State) bool {
-	ta := lastActivity(state, a.Path)
-	tb := lastActivity(state, b.Path)
-
-	if !ta.IsZero() && tb.IsZero() {
-		return true
-	}
-	if ta.IsZero() && !tb.IsZero() {
-		return false
-	}
-	if !ta.IsZero() && !tb.IsZero() && !ta.Equal(tb) {
-		return ta.After(tb)
-	}
-	return a.Path < b.Path
-}
-
-func printRootTable(roots []swoop.Root, state *swoop.State) {
-	w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "ROOT\tDIR\tAWS\tTF VERSION\tINIT\tDIRTY\tLAST ACTIVITY\tSINCE APPLY\tMODIFIED")
-
-	for _, r := range roots {
-		init := "-"
-		if r.Initialized {
-			init = "yes"
-		}
-
-		ver := r.TFVersion
-		if ver == "" {
-			ver = "-"
-		}
-
-		dirty := ""
-		if r.GitDirty {
-			dirty = "*"
-		}
-
-		activity := lastActivityStr(state, r.Path)
-
-		// Effective profile the executor would use, incl. backend fallback.
-		aws := swoop.EffectiveProfiles(cfg, r, environment).Effective
-		if aws == "" {
-			aws = "-"
-		}
-
-		modified := "-"
-		if !r.TFModified.IsZero() {
-			modified = relativeTime(r.TFModified)
-		}
-
-		// From this machine's own applies only; "-" when it has none to go by.
-		since := "-"
-		if state != nil {
-			if s := state.Entries[r.Path].SinceApply(r); s != swoop.SinceApplyUnknown {
-				since = s
-			}
-		}
-
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Path, r.Dir, aws, ver, init, dirty, activity, since, modified)
-	}
-	_ = w.Flush()
-
-	fmt.Fprintf(os.Stderr, "\n%d root(s) found\n", len(roots))
-}
-
 func runSwoopInteractive(cmd *cobra.Command, args []string) error {
 	baseDir, err := resolveBaseDir()
 	if err != nil {
@@ -270,7 +147,7 @@ func runSwoopInteractive(cmd *cobra.Command, args []string) error {
 	}
 
 	state, _ := swoop.LoadState(baseDir)
-	sortRoots(roots, state)
+	swoop.SortRoots(roots, state, sortOrder())
 
 	m := newSwoopTUI(roots, state)
 	p := tea.NewProgram(m, tea.WithAltScreen())
@@ -305,4 +182,12 @@ func init() {
 
 	swoopCmd.AddCommand(swoopListCmd)
 	rootCmd.AddCommand(swoopCmd)
+}
+
+// sortOrder is swoop.sort_order from config.
+func sortOrder() string {
+	if cfg == nil {
+		return ""
+	}
+	return cfg.Swoop.SortOrder
 }
