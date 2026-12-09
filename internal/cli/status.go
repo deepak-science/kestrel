@@ -61,6 +61,9 @@ func NewStatusCmd(p Posture) *cobra.Command {
 			if live && from != "" {
 				return errors.New("--live and --from both fill the drift column; pick one")
 			}
+			if err := narrowKinds(&flags.Filter); err != nil {
+				return err
+			}
 			in, err := p.statusInput(flags.Filter, records)
 			if err != nil {
 				return err
@@ -160,4 +163,18 @@ func (p Posture) statusInput(f drift.Filter, records bool) (status.Input, error)
 	f.CI = p.CI()
 	in.Excluded, err = drift.Exclusions(cfg, all, in.Roots, names, f)
 	return in, err
+}
+
+// narrowKinds sets Only when a filter on one kind leaves the other out, so --live sweeps only what the table shows.
+func narrowKinds(f *drift.Filter) error {
+	wantRoots, wantDeploys, err := versionsKinds(f.Only, f.Dir != "", f.Target != "")
+	switch {
+	case err != nil:
+		return err
+	case !wantRoots:
+		f.Only = "deploys"
+	case !wantDeploys:
+		f.Only = "terraform"
+	}
+	return nil
 }

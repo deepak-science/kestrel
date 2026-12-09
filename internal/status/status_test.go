@@ -106,13 +106,17 @@ func TestBuild_DeployRecords(t *testing.T) {
 func TestBuild_SweepAndExclusions(t *testing.T) {
 	sweep := &Sweep{Source: SourceSweep, From: "sweep.json", Doc: drift.Document{Schema: 1, GeneratedAt: t1, Items: []drift.Item{
 		{Kind: "root", Name: "dev/vpc", Status: drift.Drift, Summary: "1 to change"},
-		{Kind: "deploy", Name: "web", Status: drift.Error, Error: "kubectl diff: boom"},
+		{Kind: "deploy", Name: "web", Target: "dev", Status: drift.Error, Error: "kubectl diff: boom"},
+		// A same-name orphan on another target must not overwrite it.
+		{Kind: "deploy", Name: "web", Target: "old", Status: drift.Drift},
+		// api moved from dev to prod since this sweep.
+		{Kind: "deploy", Name: "api", Target: "dev", Status: drift.Clean},
 		// Same name, other kind: must not fill the root.
 		{Kind: "deploy", Name: "dev/dns", Status: drift.Clean},
 	}}}
 	rows := byName(Build(Input{
 		Roots:    []swoop.Root{{Path: "dev/vpc"}, {Path: "dev/dns"}, {Path: "prd/rds"}},
-		Deploys:  []deploy.Row{{Name: "web"}},
+		Deploys:  []deploy.Row{{Name: "web", Target: "dev"}, {Name: "api", Target: "prod"}},
 		Excluded: []drift.Item{{Kind: "root", Name: "prd/rds", Status: drift.Skipped, Summary: "no prd access"}},
 		Sweep:    sweep,
 	}))
@@ -121,6 +125,9 @@ func TestBuild_SweepAndExclusions(t *testing.T) {
 	}
 	if c := rows["deploy|web"].Drift; c.Value != drift.Error || c.Detail != "kubectl diff: boom" {
 		t.Errorf("web: %+v", c)
+	}
+	if c := rows["deploy|api"].Drift; c.Value != Unknown {
+		t.Errorf("api moved to prod, so dev's result doesn't count: %+v", c)
 	}
 	if c := rows["root|dev/dns"].Drift; c.Value != Unknown {
 		t.Errorf("dns: %+v", c)
@@ -136,7 +143,7 @@ func TestPrintTable(t *testing.T) {
 		State:    &swoop.State{Entries: map[string]*swoop.StateEntry{"dev/vpc": {LastApply: &t0}}},
 		Deploys:  []deploy.Row{{Name: "web", Target: "dev"}},
 		Excluded: []drift.Item{{Kind: "root", Name: "prd/rds", Summary: "no prd access"}},
-		Sweep:    &Sweep{Source: SourceSweep, From: "sweep.json", Doc: drift.Document{GeneratedAt: t1, Commit: "abcdef0123456789", Items: []drift.Item{{Kind: "deploy", Name: "web", Status: drift.Clean}}}},
+		Sweep:    &Sweep{Source: SourceSweep, From: "sweep.json", Doc: drift.Document{GeneratedAt: t1, Commit: "abcdef0123456789", Items: []drift.Item{{Kind: "deploy", Name: "web", Target: "dev", Status: drift.Clean}}}},
 	}
 	var buf bytes.Buffer
 	PrintTable(&buf, Build(in), in, age)

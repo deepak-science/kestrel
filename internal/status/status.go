@@ -96,7 +96,7 @@ func Build(in Input) []Row {
 	swept := map[string]drift.Item{}
 	if in.Sweep != nil {
 		for _, it := range in.Sweep.Doc.Items {
-			swept[it.Kind+"|"+it.Name] = it
+			swept[sweepKey(it.Kind, it.Name, it.Target)] = it
 		}
 	}
 	rows := make([]Row, 0, len(in.Roots)+len(in.Deploys))
@@ -126,7 +126,7 @@ func Build(in Input) []Row {
 		key := rows[i].Kind + "|" + rows[i].Name
 		rows[i].Excluded = excluded[key]
 		rows[i].Drift = unknown()
-		if it, ok := swept[key]; ok && in.Sweep != nil {
+		if it, ok := swept[sweepKey(rows[i].Kind, rows[i].Name, rows[i].Target)]; ok && in.Sweep != nil {
 			at := in.Sweep.Doc.GeneratedAt
 			detail := it.Summary
 			if it.Error != "" {
@@ -137,6 +137,9 @@ func Build(in Input) []Row {
 	}
 	return rows
 }
+
+// sweepKey includes the target, so a result for a deploy since moved to another target, or a same-name orphan elsewhere, doesn't fill the row.
+func sweepKey(kind, name, target string) string { return kind + "|" + name + "|" + target }
 
 func yesNo(b bool, source string) Cell {
 	if b {
