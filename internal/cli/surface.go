@@ -10,7 +10,7 @@ import (
 )
 
 // Shared lists the commands both binaries have, by name. Their arguments and flags must match except for PostureFlags.
-var Shared = []string{"init", "plan", "apply", "deploy", "drift"}
+var Shared = []string{"init", "plan", "apply", "deploy", "snapshot", "drift", "versions"}
 
 // PostureFlags are the flags one binary has on a shared command because of its posture, keyed by command, then flag.
 // The value names the binary that has it.
@@ -20,8 +20,14 @@ var PostureFlags = map[string]map[string]string{
 }
 
 // SurfaceDiff compares the shared commands of two roots and describes each difference that isn't posture.
+// A kestci command missing from Shared is a difference too: kestci is kest without the workstation commands, never more.
 func SurfaceDiff(kest, kestci *cobra.Command) []string {
 	var diffs []string
+	for _, c := range kestci.Commands() {
+		if name := c.Name(); name != "help" && name != "completion" && !slices.Contains(Shared, name) {
+			diffs = append(diffs, fmt.Sprintf("%s: in kestci but not in cli.Shared", name))
+		}
+	}
 	for _, name := range Shared {
 		a, b := findCmd(kest, name), findCmd(kestci, name)
 		switch {

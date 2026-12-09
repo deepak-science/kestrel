@@ -3,6 +3,7 @@ package cmd
 import (
 	"os"
 
+	"github.com/deepak-science/kestrel/internal/cli"
 	"github.com/deepak-science/kestrel/internal/swoop"
 	"github.com/spf13/cobra"
 )
@@ -23,7 +24,7 @@ var swoopVersionsCmd = &cobra.Command{
 		if len(args) > 0 {
 			target = args[0]
 		}
-		report, err := rootVersions(target, swoopDir)
+		report, err := posture.RootVersions(target, swoopDir)
 		if err != nil {
 			return err
 		}
@@ -32,12 +33,12 @@ var swoopVersionsCmd = &cobra.Command{
 				return err
 			}
 		} else {
-			printRootVersions(report)
+			cli.PrintRootVersions(report)
 		}
 		if !swoopVersionsCheck {
 			return nil
 		}
-		return checkRootVersions(cmd, report)
+		return cli.CheckRootVersions(cmd, cfg, report)
 	},
 }
 

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/deepak-science/kestrel/internal/cli"
 	"github.com/deepak-science/kestrel/internal/config"
 	"github.com/deepak-science/kestrel/internal/deploy"
 	"github.com/deepak-science/kestrel/internal/runner"
@@ -32,6 +33,7 @@ var (
 	deploySnapKeep    int
 	// deploySnapKeepSet is whether --snapshot-keep was passed, since 0 is a meaningful value.
 	deploySnapKeepSet bool
+	snapshotTimeout   time.Duration
 )
 
 var deployCmd = &cobra.Command{
@@ -100,7 +102,7 @@ func deploySingleApp(name string, extra []string) error {
 		return err
 	}
 
-	keep, err := effectiveSnapshotKeep(deploySnapKeepSet, "snapshot-keep", deploySnapKeep, d)
+	keep, err := cli.SnapshotKeep(cfg, deploySnapKeepSet, "snapshot-keep", deploySnapKeep, d)
 	if err != nil {
 		return err
 	}

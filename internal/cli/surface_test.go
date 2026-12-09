@@ -60,9 +60,11 @@ func TestSurfaceDiffReports(t *testing.T) {
 		}
 		return plainCmd(name)
 	})
+	ciRoot.AddCommand(&cobra.Command{Use: "only-ci"})
 	got := strings.Join(SurfaceDiff(kestRoot, ciRoot), "\n")
 	for _, want := range []string{
 		"init: missing from kestci",
+		"only-ci: in kestci but not in cli.Shared",
 		`apply: usage "apply [target]" in kest, "apply" in kestci`,
 		"apply --dir: only in kest",
 		"deploy --confirm: only in kestci",
