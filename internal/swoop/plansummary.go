@@ -26,6 +26,7 @@ type changeObject struct {
 	BeforeSensitive any      `json:"before_sensitive"`
 	AfterSensitive  any      `json:"after_sensitive"`
 	ReplacePaths    [][]any  `json:"replace_paths"`
+	Importing       any      `json:"importing"`
 }
 
 func actionSymbol(actions []string) string {
@@ -48,56 +49,114 @@ func actionSymbol(actions []string) string {
 	return strings.Join(actions, ",")
 }
 
-// FormatPlanSummary renders `show -json` output as one line per changed resource, with changed attribute paths under updates and replacements.
+// PlanReport is a planfile's changes, read from `show -json`.
+type PlanReport struct {
+	// Resources is one line per changed resource, with changed attribute paths indented under updates and replacements.
+	Resources []string
+	// Outputs is one line per changed root output.
+	Outputs                      []string
+	Import, Add, Change, Destroy int
+}
+
+// Tally is the plan's summary line in the form terraform prints it, e.g. "1 to add, 0 to change, 0 to destroy".
+func (r PlanReport) Tally() string {
+	if r.Empty() {
+		return "no changes"
+	}
+	t := fmt.Sprintf("%d to add, %d to change, %d to destroy", r.Add, r.Change, r.Destroy)
+	if r.Import > 0 {
+		t = fmt.Sprintf("%d to import, %s", r.Import, t)
+	}
+	return t
+}
+
+// Empty reports whether the plan changes neither resources nor outputs.
+// Import-only and move-only plans are empty here, since no line is rendered for them.
+func (r PlanReport) Empty() bool {
+	return len(r.Resources) == 0 && len(r.Outputs) == 0
+}
+
+// Lines is Resources followed by Outputs.
+func (r PlanReport) Lines() []string {
+	return append(append([]string{}, r.Resources...), r.Outputs...)
+}
+
+func (r PlanReport) String() string {
+	if r.Empty() {
+		return "No changes.\n"
+	}
+	var b strings.Builder
+	for _, l := range r.Resources {
+		b.WriteString(l + "\n")
+	}
+	for _, l := range r.Outputs {
+		b.WriteString(l + "\n")
+	}
+	fmt.Fprintf(&b, "\nPlan: %s.\n", r.Tally())
+	return b.String()
+}
+
+// ParsePlanReport reads `show -json` output.
 // Sensitive values are masked; terraform includes them in plaintext in the JSON.
-func FormatPlanSummary(data []byte) (string, error) {
+func ParsePlanReport(data []byte) (PlanReport, error) {
 	var plan planJSON
 	if err := json.Unmarshal(data, &plan); err != nil {
-		return "", fmt.Errorf("parse plan json: %w", err)
+		return PlanReport{}, fmt.Errorf("parse plan json: %w", err)
 	}
 
-	var b strings.Builder
-	var add, change, destroy int
+	var r PlanReport
 	for _, rc := range plan.ResourceChanges {
+		if rc.Change.Importing != nil {
+			r.Import++
+		}
 		sym := actionSymbol(rc.Change.Actions)
 		if sym == "" {
 			continue
 		}
 		switch sym {
 		case "+":
-			add++
+			r.Add++
 		case "-":
-			destroy++
+			r.Destroy++
 		case "~":
-			change++
+			r.Change++
 		case "-/+", "+/-":
-			add++
-			destroy++
+			r.Add++
+			r.Destroy++
 		}
-		fmt.Fprintf(&b, "%-3s %s\n", sym, rc.Address)
+		r.Resources = append(r.Resources, fmt.Sprintf("%-3s %s", sym, rc.Address))
 		if sym == "~" || sym == "-/+" || sym == "+/-" {
 			for _, line := range attrChanges(rc.Change) {
-				fmt.Fprintf(&b, "      %s\n", line)
+				r.Resources = append(r.Resources, "      "+line)
 			}
 		}
 	}
 
-	var outputs []string
 	for name, oc := range plan.OutputChanges {
 		if sym := actionSymbol(oc.Actions); sym != "" {
-			outputs = append(outputs, fmt.Sprintf("%-3s output.%s", sym, name))
+			r.Outputs = append(r.Outputs, fmt.Sprintf("%-3s output.%s", sym, name))
 		}
 	}
-	sort.Strings(outputs)
-	for _, o := range outputs {
-		b.WriteString(o + "\n")
-	}
+	sort.Strings(r.Outputs)
+	return r, nil
+}
 
-	if add+change+destroy == 0 && len(outputs) == 0 {
-		return "No changes.\n", nil
+// Summary is the summary line to record for a plan whose text output parsed to parsed.
+// An empty report falls back to the parsed line, which also covers terraform's import- and move-only plans.
+func (r PlanReport) Summary(parsed string) string {
+	if r.Empty() && parsed != "" {
+		return parsed
 	}
-	fmt.Fprintf(&b, "\nPlan: %d to add, %d to change, %d to destroy.\n", add, change, destroy)
-	return b.String(), nil
+	return r.Tally()
+}
+
+// FormatPlanSummary renders `show -json` output as a PlanReport.
+func FormatPlanSummary(data []byte) (string, error) {
+	r, err := ParsePlanReport(data)
+	if err != nil {
+		return "", err
+	}
+	return r.String(), nil
 }
 
 func attrChanges(c changeObject) []string {

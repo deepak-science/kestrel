@@ -121,7 +121,7 @@ func (s Sweep) Run(roots []swoop.Root, deploys []string) []Item {
 	// After the workers: state is one unlocked file per project.
 	for i, p := range plans {
 		if p != nil {
-			swoop.RecordAction(s.BaseDir, jobs[i].root.Path, "plan", &swoop.ExecResult{ExitCode: p.ExitCode, PlanSummary: p.Summary, Changes: p.Changes})
+			swoop.RecordAction(s.BaseDir, jobs[i].root.Path, "plan", &swoop.ExecResult{ExitCode: p.ExitCode, PlanSummary: p.Summary, PlanResources: p.Resources, Changes: p.Changes})
 		}
 	}
 	return append(items, s.orphaned(deploys, progress)...)

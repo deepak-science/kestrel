@@ -40,6 +40,8 @@ type StateEntry struct {
 	LastPlan   *time.Time `yaml:"last_plan,omitempty"`
 	LastApply  *time.Time `yaml:"last_apply,omitempty"`
 	PlanResult string     `yaml:"plan_result,omitempty"`
+	// PlanResources is the last plan's per-resource summary, kept when the planfile was rendered (swoop plan --summary, drift).
+	PlanResources []string `yaml:"plan_resources,omitempty"`
 	// ApplyCommit and ApplyFingerprint describe the last apply that succeeded: HEAD, and the hash a saved plan is checked against.
 	ApplyCommit      string `yaml:"apply_commit,omitempty"`
 	ApplyFingerprint string `yaml:"apply_fingerprint,omitempty"`

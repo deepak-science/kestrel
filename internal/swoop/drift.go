@@ -53,28 +53,22 @@ func DriftPlan(cfg *config.Config, root Root, res Resolution, pol Policy) (Drift
 		return out, err
 	}
 	out.Changes = true
-	out.Resources, out.ResourcesErr = planResources(cfg, root, res, pol, planfile)
+	report, err := planReport(cfg, root, res, pol, planfile)
+	if err != nil {
+		out.ResourcesErr = err
+		return out, nil
+	}
+	out.Resources = report.Lines()
+	out.Summary = report.Summary(out.Summary)
 	return out, nil
 }
 
-// planResources renders a planfile as the per-resource lines of FormatPlanSummary, without its closing tally.
-func planResources(cfg *config.Config, root Root, res Resolution, pol Policy, planfile string) ([]string, error) {
+func planReport(cfg *config.Config, root Root, res Resolution, pol Policy, planfile string) (PlanReport, error) {
 	r, err := quietTerraform(cfg, root, res, pol, "show", "-json", planfile)
 	if err != nil {
-		return nil, err
+		return PlanReport{}, err
 	}
-	summary, err := FormatPlanSummary([]byte(r.Stdout))
-	if err != nil {
-		return nil, err
-	}
-	var lines []string
-	for _, l := range strings.Split(summary, "\n") {
-		if l == "" || strings.HasPrefix(l, "Plan: ") {
-			continue
-		}
-		lines = append(lines, l)
-	}
-	return lines, nil
+	return ParsePlanReport([]byte(r.Stdout))
 }
 
 func quietTerraform(cfg *config.Config, root Root, res Resolution, pol Policy, args ...string) (*runner.Result, error) {

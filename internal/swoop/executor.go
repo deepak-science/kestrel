@@ -16,9 +16,12 @@ type ExecResult struct {
 	// ExitCode is the process exit code.
 	ExitCode int
 
-	// PlanSummary is the parsed plan summary line, if any (e.g. "1 to add, 0 to change, 0 to destroy").
-	// Empty for non-plan commands or if parsing fails.
+	// PlanSummary is the plan summary line, if any (e.g. "1 to add, 0 to change, 0 to destroy").
+	// It comes from the saved planfile when one was rendered, else from plan output; empty for non-plan commands or if parsing fails.
 	PlanSummary string
+
+	// PlanResources is the per-resource summary of a rendered planfile, as in PlanReport.Resources and Outputs.
+	PlanResources []string
 
 	// Changes is set when plan ran with -detailed-exitcode and exited 2.
 	Changes bool
@@ -59,8 +62,8 @@ func runTerraform(command string, root Root, env map[string]string, quiet bool, 
 	return out, err
 }
 
-// ShowPlanSummary renders the root's saved planfile via `show -json`.
-func ShowPlanSummary(command string, root Root, env map[string]string) (string, error) {
+// ShowPlanReport reads the root's saved planfile via `show -json`.
+func ShowPlanReport(command string, root Root, env map[string]string) (PlanReport, error) {
 	res, err := runner.RunWithOpts(command, []string{"show", "-json", PlanPath(root)}, runner.Options{
 		Dir:           root.AbsPath,
 		Env:           env,
@@ -68,9 +71,9 @@ func ShowPlanSummary(command string, root Root, env map[string]string) (string, 
 		Silent:        true,
 	})
 	if err != nil {
-		return "", fmt.Errorf("%s show -json: %w", command, err)
+		return PlanReport{}, fmt.Errorf("%s show -json: %w", command, err)
 	}
-	return FormatPlanSummary([]byte(res.Stdout))
+	return ParsePlanReport([]byte(res.Stdout))
 }
 
 // parsePlanSummary extracts the plan summary from terraform plan output.

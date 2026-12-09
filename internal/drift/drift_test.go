@@ -97,7 +97,8 @@ func TestSweep(t *testing.T) {
 
 	want := []struct{ name, status, text string }{
 		{"dev/vpc", Clean, "no changes"},
-		{"prd/rds", Drift, "1 to add, 0 to change, 0 to destroy"},
+		// The planfile, not the plan text, gives the tally: the stub prints a line that disagrees with its show -json.
+		{"prd/rds", Drift, "1 to add, 1 to change, 0 to destroy"},
 		{"prd/broken", Error, "terraform plan: Error: Unsupported attribute"},
 		{"prd/new", Error, "not initialized"},
 		{"web", Drift, "differs from git: apps.v1.Deployment.media.web"},
