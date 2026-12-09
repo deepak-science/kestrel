@@ -344,6 +344,8 @@ func (r *recordReader) judge(name string, rec Record) string {
 		return "deployed since with records off"
 	case rec.Result != ResultOK:
 		return "record unreadable"
+	case len(rec.Flags.Only) > 0:
+		return "last deployed with --only"
 	case rec.Flags.ExtraArgs:
 		// Passthrough arguments change what is applied and aren't in the fingerprint.
 		return "last deployed with passthrough arguments"

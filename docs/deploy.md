@@ -88,6 +88,7 @@ kest deploy gitea --confirm          # diff, ask, then apply in one run
 kest deploy gitea --wait=false       # apply without waiting for workload rollouts
 kest deploy gitea --wait-all         # wait on every workload, not just the ones the apply changed
 kest deploy gitea --force-conflicts  # take back fields edited live
+kest deploy apps --only web          # apply only web.yaml (or web.yml / web.json) from the manifest dir
 kest deploy gitea --snapshot         # snapshot the app's volumes first; abort if that fails
 kest deploy gitea --snapshot=false   # skip the snapshot snapshot_on_deploy would take
 kest snapshot gitea                  # just the snapshots
@@ -351,6 +352,8 @@ for manifests (a present diff exits non-zero — kest treats that as "there's a
 diff", not a failure). It's read-only and skips the guard stack.
 
 `--confirm` (kest only, not kestci) runs the diff, asks, and applies in the same run. Guards are checked before the diff, so you aren't asked about an apply they'd refuse. A manifest diff with no differences skips the apply; helm's dry-run can't tell, so it always asks. Snapshots and deploy scripts run only after you say yes. Without a terminal it refuses rather than guess. For helm this is "same invocation", not atomic: the release can still change between the dry-run and the upgrade.
+
+`--only <file>` applies part of a manifest deploy: files of its manifest dir, named with or without the extension, repeatable or comma-separated. It is for a dir that bundles several apps, so a bump to one needn't re-apply the rest. Only files `kubectl apply -f <dir>` would read count, so no subdirectories; a name that matches two files (`db.yaml` and `db.json`) must be given in full. The diff, change summary and rollout wait cover the named files only. Snapshots and deploy scripts run as for a whole deploy. It applies to one manifests deploy: not helm, a single-file `manifests:`, `--all`, `--changed` or `--list`. A narrowed deploy is partial, like one with passthrough arguments: its record lists the files (`flags.only`) and reads as changed to `--changed=applied`, its inventory is left as it was, nothing is pruned, and a `removed:` entry of the same name waits for a whole deploy.
 
 After a manifest apply, kest waits for the rollout of the Deployments, StatefulSets and DaemonSets the apply created or changed, then prints a summary with every workload's images. It compares each workload with a snapshot taken before the apply and sorts it into one of four cases:
 

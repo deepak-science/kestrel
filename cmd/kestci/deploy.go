@@ -23,6 +23,7 @@ var (
 	deployWaitAll    bool
 	deployWaitTO     time.Duration
 	deployForceConf  bool
+	deployOnly       []string
 	deploySnapshot   bool
 	// deploySnapshotSet is whether --snapshot was passed, which overrides snapshot_on_deploy either way.
 	deploySnapshotSet bool
@@ -47,6 +48,9 @@ the environment (ambient). Guards are always enforced — there is no --force.`,
 		if err := deploy.CheckBatchFlags(deployChanged, deployList, deployJSON, len(args), cmd.ArgsLenAtDash()); err != nil {
 			return err
 		}
+		if err := deploy.CheckOnly(deployOnly, deployAllApps, deployChanged, deployList); err != nil {
+			return err
+		}
 		if deployAllApps || deployChanged != "" || deployList {
 			return ciDeployAllApps(args)
 		}
@@ -63,8 +67,8 @@ func ciDeployNamedApp(name string, extra []string) error {
 	if err := ciDeploySingleApp(name, extra); err != nil {
 		return err
 	}
-	if _, ok := cfg.Deploys[name]; !ok {
-		// No deploy of that name, so the removal was the run.
+	if _, ok := cfg.Deploys[name]; !ok || len(deployOnly) > 0 {
+		// No deploy of that name, so the removal was the run; or --only deployed part of one, which leaves removals to a whole deploy.
 		return nil
 	}
 	entries := cfg.RemovedFor(name, deployTargetFltr)
@@ -79,6 +83,9 @@ func ciDeploySingleApp(name string, extra []string) error {
 	d, ok := cfg.Deploys[name]
 	if !ok {
 		if entries := cfg.RemovedFor(name, deployTargetFltr); len(entries) > 0 {
+			if len(deployOnly) > 0 {
+				return fmt.Errorf("%s is under removed: in .kestconfig, and --only narrows a deploy", name)
+			}
 			if len(extra) > 0 {
 				return fmt.Errorf("%s is under removed: in .kestconfig, and a removal takes no arguments", name)
 			}
@@ -87,6 +94,11 @@ func ciDeploySingleApp(name string, extra []string) error {
 		return fmt.Errorf("deploy %q not found in .kestconfig\navailable: %v", name, cfg.DeployNames())
 	}
 	if err := d.Validate(name); err != nil {
+		return err
+	}
+	// Before the record, snapshot and scripts, so a bad name stops the deploy while nothing has changed.
+	_, only, err := deploy.NarrowManifests(cfg, name, d, deployOnly)
+	if err != nil {
 		return err
 	}
 
@@ -123,6 +135,7 @@ func ciDeploySingleApp(name string, extra []string) error {
 		Wait:           waitTimeout(),
 		WaitAll:        deployWaitAll,
 		ForceConflicts: deployForceConf,
+		Only:           only,
 	}
 	var rec *deploy.Recorder
 	if action == deploy.ActionApply {
@@ -218,6 +231,7 @@ func init() {
 	deployCmd.Flags().BoolVar(&deployDiff, "diff", false, "preview changes (kubectl diff / helm --dry-run) without applying")
 	deployCmd.Flags().BoolVar(&deployWait, "wait", true, "after a manifest apply, wait for the Deployments/StatefulSets/DaemonSets it changed to roll out and print each workload's images (--wait=false to skip)")
 	deployCmd.Flags().BoolVar(&deployWaitAll, "wait-all", false, "with --wait, wait on every workload in the manifests and fail on any that isn't ready, changed or not")
+	deployCmd.Flags().StringSliceVar(&deployOnly, "only", nil, "apply only these files of the app's manifest dir, named with or without the extension (repeatable or comma-separated); the deploy record marks the deploy partial, and nothing is pruned")
 	deployCmd.Flags().DurationVar(&deployWaitTO, "wait-timeout", 5*time.Minute, "overall rollout deadline for --wait")
 	deployCmd.Flags().BoolVar(&deployForceConf, "force-conflicts", false, "server_side deploys: take ownership of fields another field manager holds, reverting live edits to them")
 	deployCmd.Flags().BoolVar(&deploySnapshot, "snapshot", false, "before applying, snapshot every PVC in the app's namespace; abort if it fails (default: snapshot_on_deploy / snapshot.on_deploy; --snapshot=false skips)")

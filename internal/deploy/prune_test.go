@@ -362,6 +362,7 @@ func TestPrune_DoesNothing(t *testing.T) {
 	}{
 		{name: "prune off", change: func(_ *config.Config, r *Recorder) { r.prune = false }, applied: []ObjectRef{dep}},
 		{name: "passthrough arguments", change: func(_ *config.Config, r *Recorder) { r.rec.Flags.ExtraArgs = true }, applied: []ObjectRef{dep}, note: "nothing is pruned"},
+		{name: "--only", change: func(_ *config.Config, r *Recorder) { r.rec.Flags.Only = []string{"web"} }, applied: []ObjectRef{dep}, note: "nothing is pruned, since --only applied part of it"},
 		// An apply that couldn't be read back is not an apply of nothing.
 		{name: "applied set unknown", change: func(*config.Config, *Recorder) {}, applied: nil},
 		{name: "nothing dropped", change: func(*config.Config, *Recorder) {}, applied: []ObjectRef{svc, dep}},

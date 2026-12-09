@@ -62,6 +62,8 @@ type Policy struct {
 	HelmRecord []string
 	// Inventory asks a manifest apply to report the objects it left on the cluster (Recorder.Inventory).
 	Inventory bool
+	// Only narrows a manifest deploy to these files of its dir (NarrowManifests). A narrowed deploy prunes nothing and keeps its inventory.
+	Only []string
 }
 
 func (p Policy) out() io.Writer {
@@ -122,6 +124,10 @@ func Execute(cfg *config.Config, name string, d config.Deploy, res Resolution, a
 	if err := d.Validate(name); err != nil {
 		return nil, err
 	}
+	d, _, err := NarrowManifests(cfg, name, d, pol.Only)
+	if err != nil {
+		return nil, err
+	}
 
 	if pol.PrintContext {
 		printContext(pol.out(), name, d, res, pol)
@@ -169,7 +175,6 @@ func Execute(cfg *config.Config, name string, d config.Deploy, res Resolution, a
 	}
 
 	var result *runner.Result
-	var err error
 	if manifestApply && d.UsesServerSide() {
 		ko := kubectlOpts{ServerSide: true, ForceConflicts: pol.ForceConflicts}
 		result, err = serverSideApply(d.Manifests, res, d.Namespace, ko, extra, base, opts, pol.stdout(), pol.out())
@@ -180,8 +185,8 @@ func Execute(cfg *config.Config, name string, d config.Deploy, res Resolution, a
 
 	// kubectl diff exits 1 when differences exist; higher codes are real errors.
 	if d.Kind() == config.DeployManifest && action == ActionDiff && (err == nil || result.ExitCode == 1) {
-		// kubectl diff can't show an object the manifests dropped. A deploy with passthrough arguments prunes nothing.
-		if cfg.PruneOn(d) && len(extra) == 0 {
+		// kubectl diff can't show an object the manifests dropped. A deploy with passthrough arguments or --only prunes nothing.
+		if cfg.PruneOn(d) && len(extra) == 0 && len(pol.Only) == 0 {
 			var planErr error
 			if out.Prune, planErr = PrunePlan(cfg, name, d, res, pol); planErr != nil {
 				return out, fmt.Errorf("working out what would be pruned: %w", planErr)

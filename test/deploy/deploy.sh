@@ -219,6 +219,33 @@ assert_contains "--confirm needs a terminal" "--confirm needs a terminal" "$out"
 assert_not_contains "--confirm did not diff or apply" "KUBECTL" "$out"
 
 echo
+echo "▶ deploy --only narrows a manifest deploy to the named files"
+echo "{}" >"$proj/k8s-manifests/gitea/10-app.yaml"
+out=$(cd "$proj" && "$KEST" deploy gitea --force --only 10-app 2>&1 || true)
+assert_contains "--only applies the named file" "KUBECTL apply -f k8s-manifests/gitea/10-app.yaml --context my-cluster" "$out"
+assert_contains "--only narrows the pre-apply snapshot" "KUBECTL get -f k8s-manifests/gitea/10-app.yaml" "$out"
+assert_not_contains "--only leaves the other files out" "00-ns.yaml" "$out"
+out=$(cd "$proj" && "$KEST" deploy gitea --force --only 00-ns.yaml --only 10-app 2>&1 || true)
+assert_contains "--only takes several files" "KUBECTL apply -f k8s-manifests/gitea/00-ns.yaml,k8s-manifests/gitea/10-app.yaml" "$out"
+out=$(cd "$proj" && "$KEST" deploy gitea --diff --only 10-app 2>&1 || true)
+assert_contains "--only narrows --diff" "KUBECTL diff -f k8s-manifests/gitea/10-app.yaml" "$out"
+out=$(cd "$proj" && "$KEST" deploy gitea --force --only nope 2>&1 || true)
+assert_contains "--only with an unknown file fails" "--only nope: no such manifest in k8s-manifests/gitea" "$out"
+assert_not_contains "--only with an unknown file runs nothing" "KUBECTL" "$out"
+out=$(cd "$proj" && "$KEST" deploy homepage --force --only app 2>&1 || true)
+assert_contains "--only refuses a helm deploy" "is a helm chart" "$out"
+assert_not_contains "--only on helm runs nothing" "HELM" "$out"
+out=$(cd "$proj" && "$KEST" deploy --all --force --only 10-app 2>&1 || true)
+assert_contains "--only refuses --all" "name the app instead" "$out"
+# A prune deploy's diff previews what it would prune; a narrowed one prunes nothing, so it doesn't.
+sed -i 's|    manifests: k8s-manifests/gitea|&\n    prune: true\n    record_namespace: gitea|' "$proj/.kestconfig"
+out=$(cd "$proj" && "$KEST" deploy gitea --diff 2>&1 || true)
+assert_contains "whole prune deploy diff plans pruning" "working out what would be pruned" "$out"
+out=$(cd "$proj" && "$KEST" deploy gitea --diff --only 10-app 2>&1 || true)
+assert_not_contains "--only diff plans no pruning" "what would be pruned" "$out"
+sed -i '/prune: true/d; /record_namespace: gitea/d' "$proj/.kestconfig"
+
+echo
 echo "▶ guard posture: local apply without --force is refused outside CI"
 out=$(cd "$proj" && "$KEST" deploy gitea 2>&1 || true)
 assert_contains "apply blocked without CI/--force" "not in CI" "$out"
@@ -258,6 +285,8 @@ if [[ -n $KESTCI && -x $KESTCI ]]; then
   # clean-worktree guard errors. Use --diff to exercise resolution past guards.
   out=$(cd "$proj" && CI=true "$KESTCI" deploy gitea --diff 2>&1 || true)
   assert_contains "kestci diff resolves + runs kubectl diff" "KUBECTL diff -f k8s-manifests/gitea" "$out"
+  out=$(cd "$proj" && CI=true "$KESTCI" deploy gitea --diff --only 10-app 2>&1 || true)
+  assert_contains "kestci --only narrows the diff" "KUBECTL diff -f k8s-manifests/gitea/10-app.yaml" "$out"
 fi
 
 # ── summary ──────────────────────────────────────────────────────────────────
