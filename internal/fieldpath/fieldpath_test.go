@@ -99,3 +99,51 @@ func TestCopyAll_RemovesFromTheEnd(t *testing.T) {
 		t.Errorf("items = %v, want [c]", got)
 	}
 }
+
+func mustPaths(t *testing.T, ss ...string) []Path {
+	t.Helper()
+	var out []Path
+	for _, s := range ss {
+		p, err := Parse(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func TestCopyAll_InterleavedAndDuplicatePaths(t *testing.T) {
+	for name, paths := range map[string][]string{
+		"interleaved": {"spec.items[0]", "metadata.x", "spec.items[1]"},
+		"duplicate":   {"spec.items[0]", "spec.items[0]", "spec.items[1]"},
+	} {
+		dst := map[string]any{"spec": map[string]any{"items": []any{"a", "b", "c"}}, "metadata": map[string]any{}}
+		src := map[string]any{"spec": map[string]any{"items": []any{}}}
+		CopyAll(mustPaths(t, paths...), dst, src)
+		got := dst["spec"].(map[string]any)["items"].([]any)
+		if len(got) != 1 || got[0] != "c" {
+			t.Errorf("%s: items = %v, want [c]", name, got)
+		}
+	}
+	// One rule twice removes one item, not two.
+	dst := map[string]any{"spec": map[string]any{"items": []any{"a", "b", "c"}}}
+	CopyAll(mustPaths(t, "spec.items[0]", "spec.items[0]"), dst, map[string]any{"spec": map[string]any{"items": []any{}}})
+	if got := dst["spec"].(map[string]any)["items"].([]any); len(got) != 2 || got[0] != "b" {
+		t.Errorf("duplicate: items = %v, want [b c]", got)
+	}
+}
+
+func TestCopyFrom_MissingListLeavesRenderAlone(t *testing.T) {
+	dst := map[string]any{"spec": map[string]any{"containers": []any{}}}
+	src := map[string]any{"spec": map[string]any{"initContainers": []any{map[string]any{"name": "init", "image": "x"}}}}
+	mustPaths(t, "spec.initContainers[name=init].image")[0].CopyFrom(dst, src)
+	if _, ok := dst["spec"].(map[string]any)["initContainers"]; ok {
+		t.Errorf("render gained initContainers: %v", dst)
+	}
+	// Keys alone are still created.
+	mustPaths(t, "metadata.annotations.a")[0].CopyFrom(dst, map[string]any{"metadata": map[string]any{"annotations": map[string]any{"a": "1"}}})
+	if dst["metadata"].(map[string]any)["annotations"].(map[string]any)["a"] != "1" {
+		t.Errorf("annotation not copied: %v", dst)
+	}
+}

@@ -200,41 +200,68 @@ func (p Path) CopyFrom(dst, src map[string]any) {
 	}
 }
 
-// CopyAll applies CopyFrom for each path, higher list positions first, so removing one item doesn't shift the items later paths name.
+// CopyAll applies CopyFrom once for each distinct path, higher list positions first, so removing one item doesn't shift the items later paths name.
 func CopyAll(paths []Path, dst, src map[string]any) {
 	ordered := slices.Clone(paths)
-	slices.SortStableFunc(ordered, func(a, b Path) int {
-		for i := 0; i < len(a) && i < len(b); i++ {
-			if a[i].Kind == IndexSeg && b[i].Kind == IndexSeg && a[i].Index != b[i].Index {
-				return b[i].Index - a[i].Index
-			}
-			if !a[i].Equal(b[i]) {
-				return 0
-			}
-		}
-		return 0
-	})
+	slices.SortStableFunc(ordered, comparePaths)
+	ordered = slices.CompactFunc(ordered, func(a, b Path) bool { return comparePaths(a, b) == 0 })
 	for _, p := range ordered {
 		p.CopyFrom(dst, src)
 	}
 }
 
-// ensure creates the maps along p in obj, for keys only, and returns the innermost; nil when a list step is missing.
+// comparePaths is a total order on paths that puts higher indices of the same list first.
+func comparePaths(a, b Path) int {
+	for i := 0; i < len(a) && i < len(b); i++ {
+		if c := compareSegments(a[i], b[i]); c != 0 {
+			return c
+		}
+	}
+	return len(a) - len(b)
+}
+
+func compareSegments(a, b Segment) int {
+	if a.Kind != b.Kind {
+		return int(a.Kind) - int(b.Kind)
+	}
+	switch a.Kind {
+	case KeySeg:
+		return strings.Compare(a.Key, b.Key)
+	case IndexSeg:
+		return b.Index - a.Index
+	}
+	return strings.Compare(matchString(a.Match), matchString(b.Match))
+}
+
+func matchString(m map[string]string) string {
+	parts := make([]string, 0, len(m))
+	for k, v := range m {
+		parts = append(parts, k+"="+v)
+	}
+	slices.Sort(parts)
+	return strings.Join(parts, ",")
+}
+
+// ensure creates the maps along p in obj, for keys only, and returns the innermost.
+// It returns nil, leaving obj untouched, when a list step is missing.
 func ensure(obj map[string]any, p Path) any {
 	var cur any = obj
-	for _, seg := range p {
+	for i, seg := range p {
 		next, ok := step(cur, seg)
 		if ok {
 			cur = next
 			continue
 		}
 		m, isMap := cur.(map[string]any)
-		if !isMap || seg.Kind != KeySeg {
+		if !isMap || slices.ContainsFunc(p[i:], func(s Segment) bool { return s.Kind != KeySeg }) {
 			return nil
 		}
-		child := map[string]any{}
-		m[seg.Key] = child
-		cur = child
+		for _, rest := range p[i:] {
+			child := map[string]any{}
+			m[rest.Key] = child
+			m = child
+		}
+		return m
 	}
 	return cur
 }
