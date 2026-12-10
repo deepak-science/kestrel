@@ -124,7 +124,7 @@ alternative for PR plans. Keep the matrix list scoped to Tier-3 stacks.
   run: kestci deploy --changed="${{ github.event.before }}"
 ```
 
-That one job stops at the first failed app. To give each app its own job, log and concurrency group, list the selection and feed it to a matrix:
+That one job keeps going past a failed app, ends with a summary of what succeeded, failed and was skipped, and fails if any app did ([batch behaviour](deploy.md#deploying-what-changed)). To give each app its own job, log and concurrency group, list the selection and feed it to a matrix:
 
 ```yaml
 jobs:

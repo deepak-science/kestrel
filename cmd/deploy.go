@@ -51,6 +51,8 @@ only the apps whose inputs changed in git (--changed=applied: since each was
 last deployed, going by its deploy record), --list to print that selection
 without deploying, --diff for a read-only preview (kubectl diff / helm
 --dry-run), and --force to bypass guards.
+A batch (--all, --changed) keeps going past a failed app, prints a summary,
+and exits non-zero if any failed.
 Args after -- are passed through to helm/kubectl.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		deploySnapKeepSet = cmd.Flags().Changed("snapshot-keep")
@@ -76,7 +78,7 @@ Args after -- are passed through to helm/kubectl.`,
 // deployNamedApp deploys an app by name, then carries out a removed: entry of that name: a deploy moved to another target has both.
 // It is how a pipeline that deploys each name --list prints gets a removal run.
 func deployNamedApp(name string, extra []string, deployOne func(string, []string) error, remove func([]config.Removed) error) error {
-	if err := deployOne(name, extra); err != nil {
+	if err := deployOne(name, extra); err != nil && !deploy.IsSkip(err) {
 		return err
 	}
 	if _, ok := cfg.Deploys[name]; !ok || len(deployOnly) > 0 {
@@ -141,8 +143,7 @@ func deploySingleApp(name string, extra []string) error {
 
 	printContext := true
 	if deployConfirm {
-		apply, err := diffAndConfirm(name, d, res, only, extra)
-		if err != nil || !apply {
+		if err := diffAndConfirm(name, d, res, only, extra); err != nil {
 			return err
 		}
 		printContext = false
@@ -190,17 +191,18 @@ func deploySingleApp(name string, extra []string) error {
 
 // diffAndConfirm runs the diff and asks before applying.
 // A manifest diff with no differences skips the apply; helm's dry-run can't tell, so it always asks.
-func diffAndConfirm(name string, d config.Deploy, res deploy.Resolution, only, extra []string) (bool, error) {
+// Not applying is a deploy.Skip error.
+func diffAndConfirm(name string, d config.Deploy, res deploy.Resolution, only, extra []string) error {
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		return false, fmt.Errorf("--confirm needs a terminal to ask; run --diff, then deploy without it")
+		return fmt.Errorf("--confirm needs a terminal to ask; run --diff, then deploy without it")
 	}
 	out, err := deploy.Execute(cfg, name, d, res, deploy.ActionDiff, deploy.Policy{PrintContext: true, Only: only}, extra)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if d.Kind() == config.DeployManifest && out.ExitCode == 0 && out.Prune.Pending() == 0 {
 		fmt.Fprintf(os.Stderr, "%s: no changes, nothing to apply\n", name)
-		return false, nil
+		return deploy.Skip("no changes, nothing to apply")
 	}
 
 	fmt.Fprintf(os.Stderr, "\nApply %s to %s? [y/N] ", name, d.Target)
@@ -209,10 +211,10 @@ func diffAndConfirm(name string, d config.Deploy, res deploy.Resolution, only, e
 	answer = strings.TrimSpace(strings.ToLower(answer))
 	if answer != "y" && answer != "yes" {
 		fmt.Fprintf(os.Stderr, "%s: not applied\n", name)
-		return false, nil
+		return deploy.Skip("not applied")
 	}
 	fmt.Fprintln(os.Stderr)
-	return true, nil
+	return nil
 }
 
 // ensureSSOForRecords signs in to the AWS accounts behind the named deploys' targets, ahead of a read of their records.
@@ -261,52 +263,55 @@ func deployAllAppsRun(extra []string) error {
 		slog.Info("batch deploying apps", "count", len(names), "apps", names)
 		fmt.Fprintf(os.Stderr, "info: deploying %d app(s): %v\n", len(names), names)
 	}
-	for _, name := range names {
-		if err := deploySingleApp(name, extra); err != nil {
-			return fmt.Errorf("deploy %s: %w", name, err)
-		}
-	}
-	// After the deploys: an object a deploy has just taken over is then in its files, and is left.
-	return removeEntries(cfg.RemovedFor("", deployTargetFltr))
+	_, err = deploy.RunBatch(os.Stderr, deploy.DeploySteps(names, func(name string) error { return deploySingleApp(name, extra) }), deploy.RemovalSteps(cfg.RemovedFor("", deployTargetFltr), removeEntry))
+	return err
 }
 
-// removeEntries carries out removed: entries, each as a deploy would be: guarded, previewed under --diff, asked about under --confirm.
+// removeEntries carries out removed: entries in turn, stopping at the first failure.
 func removeEntries(entries []config.Removed) error {
 	for _, entry := range entries {
-		res, err := deploy.Resolve(cfg, entry.Target)
-		if err != nil {
+		if err := removeEntry(entry); err != nil && !deploy.IsSkip(err) {
 			return err
 		}
-		if err := ensureSSOSession(res.AwsProfile); err != nil {
-			return err
-		}
-		fmt.Fprintf(os.Stderr, "info: removing %s from target %s (removed: in .kestconfig)\n", entry.Deploy, entry.Target)
-		if deployDiff || deployConfirm {
-			if err := deploy.Remove(cfg, entry, deploy.Policy{PrintContext: true}, true); err != nil {
-				return fmt.Errorf("remove %s: %w", entry.Deploy, err)
-			}
-		}
-		if deployDiff && !deployConfirm {
-			continue
-		}
-		if deployConfirm {
-			if !term.IsTerminal(int(os.Stdin.Fd())) {
-				return fmt.Errorf("--confirm needs a terminal to ask; run --diff, then deploy without it")
-			}
-			fmt.Fprintf(os.Stderr, "\nRemove %s from %s? [y/N] ", entry.Deploy, entry.Target)
-			var answer string
-			_, _ = fmt.Scanln(&answer)
-			if answer = strings.TrimSpace(strings.ToLower(answer)); answer != "y" && answer != "yes" {
-				fmt.Fprintf(os.Stderr, "%s: not removed\n", entry.Deploy)
-				continue
-			}
-		}
-		if err := applyGuards(entry.Target); err != nil {
-			return err
-		}
-		if err := deploy.Remove(cfg, entry, deploy.Policy{}, false); err != nil {
+	}
+	return nil
+}
+
+// removeEntry carries out a removed: entry as a deploy would be: guarded, previewed under --diff, asked about under --confirm.
+func removeEntry(entry config.Removed) error {
+	res, err := deploy.Resolve(cfg, entry.Target)
+	if err != nil {
+		return err
+	}
+	if err := ensureSSOSession(res.AwsProfile); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "info: removing %s from target %s (removed: in .kestconfig)\n", entry.Deploy, entry.Target)
+	if deployDiff || deployConfirm {
+		if err := deploy.Remove(cfg, entry, deploy.Policy{PrintContext: true}, true); err != nil {
 			return fmt.Errorf("remove %s: %w", entry.Deploy, err)
 		}
+	}
+	if deployDiff && !deployConfirm {
+		return nil
+	}
+	if deployConfirm {
+		if !term.IsTerminal(int(os.Stdin.Fd())) {
+			return fmt.Errorf("--confirm needs a terminal to ask; run --diff, then deploy without it")
+		}
+		fmt.Fprintf(os.Stderr, "\nRemove %s from %s? [y/N] ", entry.Deploy, entry.Target)
+		var answer string
+		_, _ = fmt.Scanln(&answer)
+		if answer = strings.TrimSpace(strings.ToLower(answer)); answer != "y" && answer != "yes" {
+			fmt.Fprintf(os.Stderr, "%s: not removed\n", entry.Deploy)
+			return deploy.Skip("not removed")
+		}
+	}
+	if err := applyGuards(entry.Target); err != nil {
+		return err
+	}
+	if err := deploy.Remove(cfg, entry, deploy.Policy{}, false); err != nil {
+		return fmt.Errorf("remove %s: %w", entry.Deploy, err)
 	}
 	return nil
 }
