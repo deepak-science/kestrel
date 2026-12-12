@@ -1,6 +1,9 @@
 package main
 
-import "github.com/spf13/cobra"
+import (
+	"github.com/deepak-science/kestrel/internal/cli"
+	"github.com/spf13/cobra"
+)
 
 var diffCmd = &cobra.Command{
 	Use:   "diff [app] [-- extra args]",
@@ -17,10 +20,7 @@ Args after -- are passed through to helm/kubectl.`,
 }
 
 func init() {
-	diffCmd.Flags().BoolVar(&deployAllApps, "all", false, "preview every configured app")
-	diffCmd.Flags().StringVar(&deployTargetFltr, "target", "", "only apps deployed to this target")
-	diffCmd.Flags().StringVar(&deployChanged, "changed", "", "only apps whose inputs changed vs the merge-base with main/master, vs a ref (--changed=HEAD~1), or vs what was last applied (--changed=applied, reads the cluster)")
-	diffCmd.Flags().Lookup("changed").NoOptDefVal = "true"
+	posture.SelectorFlags(diffCmd, &deploySel, cli.KindDeploys)
 	diffCmd.Flags().BoolVar(&deployForceConf, "force-conflicts", false, "server_side deploys: preview taking ownership of fields another field manager holds")
 	rootCmd.AddCommand(diffCmd)
 }

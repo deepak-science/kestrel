@@ -47,8 +47,10 @@ can fill is `?`, explained under the table, and never reads as clean.
 
 ## Selection
 
-`--dir` narrows the roots and `--target` the deploys; narrowing one kind
-leaves the other out. `--only terraform|deploys` picks a kind outright.
+`status [name]` takes the [shared selector](ci.md#the-shared-command-line): a
+name narrows to the roots or deploys it matches, `--target` to the roots and
+deploys on a target, and `--changed[=<ref>]` to those whose inputs changed.
+The earlier `--dir` and `--only terraform|deploys` still work, hidden.
 
 ## JSON
 

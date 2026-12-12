@@ -303,11 +303,9 @@ func PrintJSON(w io.Writer, doc Document) error {
 	return enc.Encode(doc)
 }
 
-// Filter narrows a sweep: Only is "", "terraform" or "deploys"; Dir limits roots to a top-level dir; Target limits deploys to a target.
+// Filter is what a sweep's exclusions need of its selection. Only is "", "terraform" or "deploys": the kinds selected.
 type Filter struct {
-	Only   string
-	Dir    string
-	Target string
+	Only string
 	// ExcludeRoots and ExcludeDeploys drop checks from whatever the other filters select, on top of the project's drift: exclusions.
 	ExcludeRoots   []string
 	ExcludeDeploys []string
@@ -353,37 +351,21 @@ func (f Filter) applies(only string) bool {
 	return only == "" || (only == "kestci") == f.CI
 }
 
-// Select applies the filter and the project's drift: exclusions to discovered roots and the configured deploys.
-// A --dir or --target that matches nothing is an error: a sweep that quietly drops what was asked for reads as clean.
-func Select(cfg *config.Config, roots []swoop.Root, f Filter) (Selection, error) {
+// Select applies the project's drift: exclusions, and the filter's, to the roots and deploys already selected.
+// allRoots is every discovered root, which root exclusions are validated against.
+func Select(cfg *config.Config, allRoots, roots []swoop.Root, deploys []string, f Filter) (Selection, error) {
 	var sel Selection
 	if cfg != nil {
 		if err := cfg.Drift.Validate(); err != nil {
 			return sel, err
 		}
 	}
-	f.allRoots = roots
-	switch {
-	case !f.WantRoots() && f.Dir != "":
-		return sel, errors.New("--dir selects terraform roots; it can't be combined with --only deploys")
-	case !f.WantRoots():
+	f.allRoots = allRoots
+	if !f.WantRoots() {
 		roots = nil
-	case f.Dir != "":
-		if roots = swoop.ResolveByDir(roots, f.Dir); len(roots) == 0 {
-			return sel, fmt.Errorf("--dir %q matched no terraform roots", f.Dir)
-		}
 	}
-	var deploys []string
-	switch {
-	case f.Only == "terraform" && f.Target != "":
-		return sel, errors.New("--target selects deploys; it can't be combined with --only terraform")
-	case f.Only != "terraform" && cfg != nil:
-		deploys = cfg.DeployNames()
-		if f.Target != "" {
-			if deploys = cfg.DeploysForTarget(f.Target); len(deploys) == 0 {
-				return sel, fmt.Errorf("--target %q matched no deploys", f.Target)
-			}
-		}
+	if f.Only == "terraform" {
+		deploys = nil
 	}
 	var err error
 	if sel.Roots, sel.Skipped, err = excludeRoots(cfg, roots, f); err != nil {

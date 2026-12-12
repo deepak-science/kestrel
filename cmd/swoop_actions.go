@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"github.com/deepak-science/kestrel/internal/cli"
 	"github.com/deepak-science/kestrel/internal/config"
 	"github.com/deepak-science/kestrel/internal/guard"
 	"github.com/deepak-science/kestrel/internal/swoop"
@@ -15,8 +16,7 @@ import (
 )
 
 var (
-	swoopChanged   string
-	swoopActionDir string
+	swoopSel       cli.Selector
 	swoopSavePlan  bool
 	swoopSummary   bool
 	swoopApplyPlan bool
@@ -29,32 +29,28 @@ func withPlanFlags(pol swoop.Policy) swoop.Policy {
 	return pol
 }
 
+// rootSelection is the selection paragraph of init, plan and apply's help.
+const rootSelection = `The root is an exact path, a glob, or a substring; a fuzzy segment match
+asks first. --all selects every root and --changed the roots whose .tf files
+changed; --target narrows to the roots bound to a target under roots:.
+One root runs directly, several in sequence with a summary.`
+
 var swoopInitCmd = &cobra.Command{
-	Use:   "init [target] [-- terraform flags]",
-	Short: "Run terraform init in target root(s)",
+	Use:   "init [root] [-- terraform flags]",
+	Short: "Run terraform init in matching root(s)",
 	Long: `Initialize terraform root directories.
 
-Target can be an exact path, glob pattern, or substring match.
-If the target matches a single root, it runs immediately.
-If it matches multiple roots (via glob), they run sequentially.
-
-Use --changed to target roots with modified .tf files.
-Use --dir to filter by top-level directory.`,
+` + rootSelection,
 	Args: targetArgs,
 	RunE: swoopActionRunE("init"),
 }
 
 var swoopPlanCmd = &cobra.Command{
-	Use:   "plan [target] [-- terraform flags]",
-	Short: "Run terraform plan in target root(s)",
+	Use:   "plan [root] [-- terraform flags]",
+	Short: "Run terraform plan in matching root(s)",
 	Long: `Plan changes for terraform root directories.
 
-Target can be an exact path, glob pattern, or substring match.
-If the target matches a single root, it runs immediately.
-If it matches multiple roots (via glob), they run sequentially with a summary.
-
-Use --changed to target roots with modified .tf files.
-Use --dir to filter by top-level directory.
+` + rootSelection + `
 
 Use --out to save the plan to .terraform/kest.tfplan in each root, for
 "kest swoop apply --plan". --summary prints one line per changed resource
@@ -64,16 +60,11 @@ Use --out to save the plan to .terraform/kest.tfplan in each root, for
 }
 
 var swoopApplyCmd = &cobra.Command{
-	Use:   "apply [target] [-- terraform flags]",
-	Short: "Run terraform apply in target root(s)",
+	Use:   "apply [root] [-- terraform flags]",
+	Short: "Run terraform apply in matching root(s)",
 	Long: `Apply changes for terraform root directories.
 
-Target can be an exact path, glob pattern, or substring match.
-If the target matches a single root, it runs immediately.
-If it matches multiple roots (via glob), they run sequentially with a summary.
-
-Use --changed to target roots with modified .tf files.
-Use --dir to filter by top-level directory.
+` + rootSelection + `
 
 Use --plan to apply the plan saved by "kest swoop plan --out" instead of
 re-planning. Terraform applies a saved plan without prompting. kest refuses
@@ -143,12 +134,15 @@ func runSwoopActionCmd(action, target string, extra []string) error {
 		return fmt.Errorf("no terraform roots found under %s", baseDir)
 	}
 
-	matches, matchType, err := swoop.Select(roots, baseDir, swoop.Selection{Target: target, Changed: swoopChanged, Dir: swoopActionDir})
+	sel := swoopSel
+	sel.Name = target
+	matches, err := posture.PickRoots(sel, roots, baseDir)
+	if errors.Is(err, swoop.ErrNoMatches) && sel.Changed != "" {
+		fmt.Fprintln(os.Stderr, "no roots changed; nothing to do")
+		return nil
+	}
 	if err != nil {
 		return err
-	}
-	if matchType == swoop.MatchFuzzy && !confirmFuzzyMatch(matches, target) {
-		return fmt.Errorf("aborted")
 	}
 
 	if action == "apply" {
@@ -279,12 +273,16 @@ func applyGuards(targetEnv string) error {
 // confirmFuzzyMatch prints the resolved root(s) and prompts the user for
 // confirmation. Returns true if the user confirms.
 func confirmFuzzyMatch(matches []swoop.Root, target string) bool {
-	fmt.Fprintf(os.Stderr, "fuzzy match for %q resolved to:\n", target)
-	for _, m := range matches {
-		fmt.Fprintf(os.Stderr, "  %s\n", m.Path)
+	paths := make([]string, len(matches))
+	for i, m := range matches {
+		paths[i] = m.Path
 	}
-	fmt.Fprintf(os.Stderr, "\nProceed? [y/N] ")
+	return askProceed(fmt.Sprintf("fuzzy match for %q resolved to:\n  %s", target, strings.Join(paths, "\n  ")))
+}
 
+// askProceed prints the question and reads a yes/no answer from stdin; anything but yes is no.
+func askProceed(question string) bool {
+	fmt.Fprintf(os.Stderr, "%s\n\nProceed? [y/N] ", question)
 	var answer string
 	_, _ = fmt.Scanln(&answer)
 	answer = strings.TrimSpace(strings.ToLower(answer))
@@ -395,14 +393,9 @@ func executeCD(root swoop.Root) error {
 
 func init() {
 	// Shared flags for all action commands.
-	for _, c := range []*cobra.Command{swoopInitCmd, swoopPlanCmd, swoopApplyCmd, swoopPinCmd} {
-		c.Flags().StringVar(&swoopChanged, "changed", "", "target roots with modified .tf files (optionally specify git ref, e.g. --changed=HEAD~3)")
-		// Allow --changed without a value (defaults to "true" meaning "use merge-base").
-		c.Flags().Lookup("changed").NoOptDefVal = "true"
-		c.Flags().StringVar(&swoopActionDir, "dir", "", "filter by top-level directory")
-
+	for _, c := range []*cobra.Command{swoopInitCmd, swoopPlanCmd, swoopApplyCmd} {
+		posture.SelectorFlags(c, &swoopSel, cli.KindRoots, cli.AliasDir)
 		c.ValidArgsFunction = completeSwoopRoots
-		_ = c.RegisterFlagCompletionFunc("dir", completeSwoopDirs)
 	}
 
 	swoopPlanCmd.Flags().BoolVar(&swoopSavePlan, "out", false, "save the plan to .terraform/kest.tfplan for apply --plan")
