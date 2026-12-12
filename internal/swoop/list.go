@@ -168,7 +168,7 @@ func compareRecent(a, b Root, state *State) bool {
 // PrintRootTable writes the `swoop list` table, then a count to stderr. environment is the -e value profiles resolve with.
 func PrintRootTable(out io.Writer, cfg *config.Config, roots []Root, state *State, environment string) {
 	w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "ROOT\tDIR\tAWS\tTF VERSION\tINIT\tDIRTY\tLAST ACTIVITY\tSINCE APPLY\tMODIFIED")
+	_, _ = fmt.Fprintln(w, "ROOT\tDIR\tTARGET\tAWS\tTF VERSION\tINIT\tDIRTY\tLAST ACTIVITY\tSINCE APPLY\tMODIFIED")
 
 	for _, r := range roots {
 		init := "-"
@@ -184,6 +184,11 @@ func PrintRootTable(out io.Writer, cfg *config.Config, roots []Root, state *Stat
 		dirty := ""
 		if r.GitDirty {
 			dirty = "*"
+		}
+
+		target := cfg.RootTarget(r.Path)
+		if target == "" {
+			target = "-"
 		}
 
 		activity := LastActivity(state, r.Path)
@@ -207,7 +212,7 @@ func PrintRootTable(out io.Writer, cfg *config.Config, roots []Root, state *Stat
 			}
 		}
 
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Path, r.Dir, aws, ver, init, dirty, activity, since, modified)
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Path, r.Dir, target, aws, ver, init, dirty, activity, since, modified)
 	}
 	_ = w.Flush()
 
