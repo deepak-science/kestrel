@@ -156,7 +156,11 @@ func (p Posture) matchDeploys(candidates []string, name string) ([]string, swoop
 
 func notExactOrGlob(kind, name string, matches []string) error {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%q is not a %s's exact name or a glob; use one of:", name, kind)
+	what := "name"
+	if kind == "root" {
+		what = "path"
+	}
+	fmt.Fprintf(&b, "%q is not a %s's exact %s or a glob; use one of:", name, kind, what)
 	for _, m := range matches {
 		fmt.Fprintf(&b, "\n  %s", m)
 	}
