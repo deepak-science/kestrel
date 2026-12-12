@@ -132,7 +132,17 @@ For a helm deploy that is the release and its namespace. A deploy that had recor
 
 The list names `removed:` entries too, since deploying one by name carries it out: every entry without `--changed` or with `--changed=applied`, and with a ref the entries added or changed since it.
 
-A `--changed` batch deploys in name order and stops at the first failure, like `--all`.
+A `--changed` or `--all` batch deploys in name order and keeps going when a deploy fails, so one app's failure doesn't hold back the rest. Each failure is printed as it happens, and the batch ends with a summary:
+
+```
+summary: 2 succeeded, 1 failed, 1 skipped
+  succeeded alpha
+  failed    beta: deploy script migrate.sh failed: exit status 1
+  succeeded gamma
+  skipped   remove docs from dev: a deploy in this batch failed
+```
+
+The exit code is non-zero if anything failed. A deploy answered no under `--confirm`, or with no changes to apply, counts as skipped, not failed. The batch's [`removed:` entries](#removing-a-deploy) run after the deploys and are skipped if any deploy failed, since a removal leaves alone what a deploy has just taken over, and a failed deploy may not have taken it over. A failed removal doesn't stop the other removals.
 
 #### Since the last deploy: `--changed=applied`
 

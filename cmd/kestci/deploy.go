@@ -38,7 +38,9 @@ var deployCmd = &cobra.Command{
 	Short: "Deploy an app (helm chart or raw manifests) to its target cluster",
 	Long: `Deploy an app defined under deploys: in .kestconfig, the non-interactive
 sibling of 'kest deploy'. Same resolution; credentials and kubeconfig come from
-the environment (ambient). Guards are always enforced — there is no --force.`,
+the environment (ambient). Guards are always enforced — there is no --force.
+A batch (--all, --changed) keeps going past a failed app, prints a summary,
+and exits non-zero if any failed.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := requireCI(); err != nil {
 			return err
@@ -193,30 +195,33 @@ func ciDeployAllApps(extra []string) error {
 	if len(names) > 0 {
 		fmt.Fprintf(os.Stderr, "info: deploying %d app(s): %v\n", len(names), names)
 	}
-	for _, name := range names {
-		if err := ciDeploySingleApp(name, extra); err != nil {
-			return fmt.Errorf("deploy %s: %w", name, err)
-		}
-	}
-	// After the deploys: an object a deploy has just taken over is then in its files, and is left.
-	return ciRemoveEntries(cfg.RemovedFor("", deployTargetFltr))
+	_, err = deploy.RunBatch(os.Stderr, deploy.DeploySteps(names, func(name string) error { return ciDeploySingleApp(name, extra) }), deploy.RemovalSteps(cfg.RemovedFor("", deployTargetFltr), ciRemoveEntry))
+	return err
 }
 
-// ciRemoveEntries carries out removed: entries under the guards a deploy to the same target gets. --diff previews.
+// ciRemoveEntries carries out removed: entries in turn, stopping at the first failure.
 func ciRemoveEntries(entries []config.Removed) error {
 	for _, entry := range entries {
-		fmt.Fprintf(os.Stderr, "info: removing %s from target %s (removed: in .kestconfig)\n", entry.Deploy, entry.Target)
-		if !deployDiff {
-			if err := guard.CheckCleanWorktree(); err != nil {
-				return err
-			}
-			if err := guard.CheckBranch(entry.Target); err != nil {
-				return err
-			}
+		if err := ciRemoveEntry(entry); err != nil {
+			return err
 		}
-		if err := deploy.Remove(cfg, entry, deploy.Policy{Ambient: true}, deployDiff); err != nil {
-			return fmt.Errorf("remove %s: %w", entry.Deploy, err)
+	}
+	return nil
+}
+
+// ciRemoveEntry carries out a removed: entry under the guards a deploy to the same target gets. --diff previews.
+func ciRemoveEntry(entry config.Removed) error {
+	fmt.Fprintf(os.Stderr, "info: removing %s from target %s (removed: in .kestconfig)\n", entry.Deploy, entry.Target)
+	if !deployDiff {
+		if err := guard.CheckCleanWorktree(); err != nil {
+			return err
 		}
+		if err := guard.CheckBranch(entry.Target); err != nil {
+			return err
+		}
+	}
+	if err := deploy.Remove(cfg, entry, deploy.Policy{Ambient: true}, deployDiff); err != nil {
+		return fmt.Errorf("remove %s: %w", entry.Deploy, err)
 	}
 	return nil
 }
