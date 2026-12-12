@@ -273,7 +273,7 @@ directories: {}
 
 # --- Roots (swoop only) ---
 # Bind a root, or a directory of roots, to a target (the longest match
-# wins). Swoop then sets KUBE_CTX and KUBE_CONFIG_PATH for terraform from
+# wins). Swoop then sets KUBE_CTX, KUBE_CONFIG_PATH and KUBECONFIG for terraform from
 # the target's cluster and kubeconfig, and uses its aws_account in place
 # of `-e`. Example:
 #   roots:
@@ -459,7 +459,7 @@ eval "$(kest swoop cd dev/vpc)" # cd into root directory
 Plan: 1 to add, 1 to change, 1 to destroy.
 ```
 
-A root bound to a target under `roots:` runs with that target's kube context in `KUBE_CTX`, plus the kubeconfig it lives in: the target's `kubeconfig:` in `KUBE_CONFIG_PATH`, else your `$KUBECONFIG` or `~/.kube/config` (in `KUBE_CONFIG_PATHS` when `$KUBECONFIG` lists several files). The `kubernetes`, `helm` and common `kubectl` providers read these, so provider blocks don't need to name a context. Only a binding sets them; `-e` never does. If you've already exported a different `KUBE_CTX` or kubeconfig path, kest refuses to run instead of picking one. A saved plan is also refused if the `KUBE_CTX` or kubeconfig path terraform gets has changed since the plan, whether kest set it or you did. `swoop list` shows each root's bound target in its `TARGET` column, `-` when unbound.
+A root bound to a target under `roots:` runs with that target's kube context in `KUBE_CTX`, plus the kubeconfig it lives in: the target's `kubeconfig:` in `KUBE_CONFIG_PATH`, else your `$KUBECONFIG` or `~/.kube/config` (in `KUBE_CONFIG_PATHS` when `$KUBECONFIG` lists several files). The `kubernetes`, `helm` and common `kubectl` providers read these, so provider blocks don't need to name a context. `KUBECONFIG` is set to the same file(s), so `kubectl` in a `local-exec` reads that kubeconfig; it doesn't read `KUBE_CTX`, so pass `--context "$KUBE_CTX"` unless the file's current-context is already the target's. Only a binding sets them; `-e` never does. If you've already exported a different `KUBE_CTX`, kubeconfig path or `KUBECONFIG`, kest refuses to run instead of picking one. A saved plan is also refused if the `KUBE_CTX`, kubeconfig path or `KUBECONFIG` terraform gets has changed since the plan, whether kest set it or you did. `swoop list` shows each root's bound target in its `TARGET` column, `-` when unbound.
 
 Swoop tracks the last time you ran init/plan/apply on each root, so you can see at a glance what's stale. The TUI also supports `e` to edit and `c` to cd directly from the root picker.
 
