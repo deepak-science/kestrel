@@ -192,9 +192,9 @@ The original use case, one app on several clusters across accounts, wants a grid
 
 ## Kube context for terraform roots
 
-**Prototype.** `roots:` in `.kestconfig` binds a root path (prefix match, longest wins) to a target. Swoop, kestci and the drift sweep then set `KUBE_CTX` and a matching `KUBE_CONFIG_PATH(S)` for the root's terraform runs, and the bound target's `aws_account` replaces `-e` as the AWS fallback. Choices:
+**Prototype.** `roots:` in `.kestconfig` binds a root path (prefix match, longest wins) to a target. Swoop, kestci and the drift sweep then set `KUBE_CTX` and a matching `KUBE_CONFIG_PATH(S)` and `KUBECONFIG` for the root's terraform runs, and the bound target's `aws_account` replaces `-e` as the AWS fallback. Choices:
 - Only a binding sets the kube context, never `-e`, so a batch or `--changed` run can't put every root on one cluster.
-- A caller-exported `KUBE_CTX` / `KUBE_CONFIG_PATH(S)` that differs is an error, not overridden.
+- A caller-exported `KUBE_CTX` / `KUBE_CONFIG_PATH(S)` / `KUBECONFIG` that differs is an error, not overridden.
 - Set under kestci too, matching `--kube-context` on `kestci deploy`; an unmapped cluster name is used as the context, so CI needs no global config.
 - The saved-plan sidecar records the `KUBE_*` env terraform actually ran with (kest's or the caller's), so `apply --plan` refuses if any of it changed.
 - A target's AWS account resolves without a `kubernetes.contexts` entry, as deploys do, both for a bound root and for the `-e` fallback (`resolve.AccountForTarget`). `exec` and `profile` still use `config.ResolveTarget`, which errors on an unmapped cluster since they switch to that context.
@@ -204,7 +204,7 @@ Open:
 - **`swoop list` column for the bound target — DONE.** `TARGET`, after `DIR`; `-` when unbound.
 - TUI column for the bound target.
 - **`kest doctor` warning for a `roots:` key that matches no discovered root — DONE.**
-- `KUBECONFIG` isn't set, so a `local-exec` running `kubectl` still uses the current-context.
+- **`KUBECONFIG` for a bound root — DONE.** Set to the same path(s) as `KUBE_CONFIG_PATH(S)`, with the same rules: only from a binding, a differing caller value is an error, and the saved-plan sidecar records it. `kubectl` doesn't read `KUBE_CTX`, so a `local-exec` still needs `--context "$KUBE_CTX"` unless the kubeconfig's current-context is the target's.
 - `roots:` is the natural home for declared dependency order (see the fleet section).
 
 ## Apply scripts for terraform roots
@@ -215,7 +215,7 @@ Scripts around `terraform apply` on a root, as `deploy_scripts` run before a dep
 - **Config.** A default under `terraform:`, overridden per root on the existing `roots:` entries, with the deploy rule: unset inherits, `[]` skips.
 - **Apply only.** Never on init or plan, and never on the drift sweep.
 - **A plain apply has no point between approval and apply.** Terraform plans and prompts inside one run, so a pre-apply script has already run when the prompt is declined. Only `apply --plan` has an approval that comes first. Run on every apply and document that a pre-apply script must be safe on a declined apply; running only with `--plan` would skip the hook silently on the common path.
-- **Environment.** A script gets what terraform gets for that root (`AWS_PROFILE`, `KUBE_CTX`, `KUBE_CONFIG_PATH(S)`) and runs in the root directory.
+- **Environment.** A script gets what terraform gets for that root (`AWS_PROFILE`, `KUBE_CTX`, `KUBE_CONFIG_PATH(S)`, `KUBECONFIG`) and runs in the root directory.
 - **One call site.** In `swoop.Execute`, so kest, kestci and the TUI apply all run them.
 - **Failure.** A failing pre-apply script stops before terraform runs and the apply is recorded as failed. A failing post-apply script fails the command, but terraform has applied: the apply record has to say so rather than read as a failed apply.
 - **Fingerprint.** Script contents join the root fingerprint, so a script edit makes a saved plan stale and counts for `--changed` and since-apply. As with deploy scripts, what a script reads isn't tracked.

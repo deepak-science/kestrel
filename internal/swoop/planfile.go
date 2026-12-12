@@ -29,7 +29,7 @@ type planMeta struct {
 	GitHead     string    `json:"git_head,omitempty"`
 	AWSProfile  string    `json:"aws_profile,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
-	// KubeEnv is the KUBE_* env terraform ran with, whether kest set it or the caller did.
+	// KubeEnv is the KUBE_* and KUBECONFIG env terraform ran with, whether kest set it or the caller did.
 	KubeEnv map[string]string `json:"kube_env,omitempty"`
 }
 
@@ -179,7 +179,7 @@ func comparePlanMeta(saved, now planMeta) error {
 	case saved.AWSProfile != now.AWSProfile:
 		return fmt.Errorf("planned with AWS profile %q, now %q", saved.AWSProfile, now.AWSProfile)
 	}
-	for _, name := range []string{envKubeCtx, envKubeConfigPath, envKubeConfigPaths} {
+	for _, name := range kubeEnvNames {
 		if saved.KubeEnv[name] != now.KubeEnv[name] {
 			return fmt.Errorf("planned with %s=%q, now %q", name, saved.KubeEnv[name], now.KubeEnv[name])
 		}
