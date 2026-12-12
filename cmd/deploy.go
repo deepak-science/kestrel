@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -16,9 +17,7 @@ import (
 )
 
 var (
-	deployAllApps    bool
-	deployTargetFltr string
-	deployChanged    string
+	deploySel        cli.Selector
 	deployList       bool
 	deployJSON       bool
 	deployDiff       bool
@@ -46,6 +45,7 @@ the executor automatically. The deploy's target determines the cluster — no
 -e flag needed. Works against any cluster: named kube contexts, an explicit
 kubeconfig, or EKS.
 
+The app is an exact name, a glob (a batch), or a substring, which asks first.
 Use --all to deploy every app (optionally filtered by --target), --changed for
 only the apps whose inputs changed in git (--changed=applied: since each was
 last deployed, going by its deploy record), --list to print that selection
@@ -57,19 +57,24 @@ Args after -- are passed through to helm/kubectl.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		deploySnapKeepSet = cmd.Flags().Changed("snapshot-keep")
 		deploySnapshotSet = cmd.Flags().Changed("snapshot")
-		if err := deploy.CheckBatchFlags(deployChanged, deployList, deployJSON, len(args), cmd.ArgsLenAtDash()); err != nil {
+		if err := deploy.CheckBatchFlags(deploySel.Changed, deployList, deployJSON, len(args), cmd.ArgsLenAtDash()); err != nil {
 			return err
 		}
-		if err := deploy.CheckOnly(cmd.Flags().Changed("only"), deployOnly, deployAllApps, deployChanged, deployList); err != nil {
+		if err := deploy.CheckOnly(cmd.Flags().Changed("only"), deployOnly, deploySel.All, deploySel.Changed, deployList); err != nil {
 			return err
 		}
-		if deployAllApps || deployChanged != "" || deployList {
-			return deployAllAppsRun(args)
+		var extra []string
+		deploySel.Name, extra = cli.DeployArgs(args, cmd.ArgsLenAtDash())
+		sel := deploySel
+		sel.All = sel.All || deployList
+		picked, err := posture.PickDeploys(sel, cli.DeployCandidates(cfg))
+		if err != nil {
+			return err
 		}
-		if len(args) == 0 {
-			return fmt.Errorf("app name required (or use --all)\navailable: %v", cfg.DeployNames())
+		if picked.Batch {
+			return deployBatch(picked, extra)
 		}
-		return deployNamedApp(args[0], args[1:], deploySingleApp, removeEntries)
+		return deployNamedApp(picked.Names[0], extra, deploySingleApp, removeEntries)
 	},
 	ValidArgsFunction: completeDeployNames,
 	GroupID:           "deploy",
@@ -85,7 +90,7 @@ func deployNamedApp(name string, extra []string, deployOne func(string, []string
 		// No deploy of that name, so the removal was the run; or --only deployed part of one, which leaves removals to a whole deploy.
 		return nil
 	}
-	entries := cfg.RemovedFor(name, deployTargetFltr)
+	entries := cfg.RemovedFor(name, deploySel.Target)
 	if len(entries) > 0 && len(extra) > 0 {
 		fmt.Fprintf(os.Stderr, "note: %s is also under removed: in .kestconfig, and a removal takes no arguments; run it without them\n", name)
 		return nil
@@ -96,7 +101,7 @@ func deployNamedApp(name string, extra []string, deployOne func(string, []string
 func deploySingleApp(name string, extra []string) error {
 	d, ok := cfg.Deploys[name]
 	if !ok {
-		if entries := cfg.RemovedFor(name, deployTargetFltr); len(entries) > 0 {
+		if entries := cfg.RemovedFor(name, deploySel.Target); len(entries) > 0 {
 			if len(deployOnly) > 0 {
 				return fmt.Errorf("%s is under removed: in .kestconfig, and --only narrows a deploy", name)
 			}
@@ -244,13 +249,10 @@ func recordCandidates(target string) []string {
 	return cfg.DeployNames()
 }
 
-func deployAllAppsRun(extra []string) error {
-	if deployChanged == deploy.ChangedApplied {
-		ensureSSOForRecords(recordCandidates(deployTargetFltr))
-	}
-	sel, err := deploy.Select(cfg, deploy.Selection{Target: deployTargetFltr, Changed: deployChanged})
-	if err != nil {
-		return err
+// deployBatch deploys what --all, --changed or a glob selected, keeping going past a failure; --list prints the selection instead.
+func deployBatch(sel cli.PickedDeploys, extra []string) error {
+	if len(deployOnly) > 0 {
+		return errors.New("--only narrows one deploy; name a single app")
 	}
 	for _, note := range sel.Notes() {
 		fmt.Fprintln(os.Stderr, note)
@@ -263,7 +265,11 @@ func deployAllAppsRun(extra []string) error {
 		slog.Info("batch deploying apps", "count", len(names), "apps", names)
 		fmt.Fprintf(os.Stderr, "info: deploying %d app(s): %v\n", len(names), names)
 	}
-	_, err = deploy.RunBatch(os.Stderr, deploy.DeploySteps(names, func(name string) error { return deploySingleApp(name, extra) }), deploy.RemovalSteps(cfg.RemovedFor("", deployTargetFltr), removeEntry))
+	var removals []config.Removed
+	if sel.Removals {
+		removals = cfg.RemovedFor("", deploySel.Target)
+	}
+	_, err := deploy.RunBatch(os.Stderr, deploy.DeploySteps(names, func(name string) error { return deploySingleApp(name, extra) }), deploy.RemovalSteps(removals, removeEntry))
 	return err
 }
 
@@ -328,10 +334,7 @@ func runDeployScripts(name string, scripts []string) error {
 }
 
 func init() {
-	deployCmd.Flags().BoolVar(&deployAllApps, "all", false, "deploy all configured apps")
-	deployCmd.Flags().StringVar(&deployTargetFltr, "target", "", "filter apps by target (used with --all, --changed or --list)")
-	deployCmd.Flags().StringVar(&deployChanged, "changed", "", "deploy only apps whose manifests, chart, values, deploy scripts or .kestconfig entry changed vs the merge-base with main/master, vs a ref (--changed=HEAD~1), or vs what its deploy record says was last applied (--changed=applied, reads the cluster)")
-	deployCmd.Flags().Lookup("changed").NoOptDefVal = "true"
+	posture.SelectorFlags(deployCmd, &deploySel, cli.KindDeploys)
 	deployCmd.Flags().BoolVar(&deployList, "list", false, "print the apps that would be deployed (all, or narrowed by --target / --changed) and deploy nothing")
 	deployCmd.Flags().BoolVar(&deployJSON, "json", false, "with --list, print a JSON array")
 	deployCmd.Flags().BoolVar(&deployDiff, "diff", false, "preview changes (kubectl diff / helm --dry-run) without applying")

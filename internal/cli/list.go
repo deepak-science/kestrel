@@ -21,84 +21,63 @@ Nothing is contacted. --records asks each deploy's cluster for its record and
 adds when it was last deployed, from which commit, by what, and whether its
 inputs changed since.
 
-A root argument or --dir narrows the roots, --target narrows the deploys, and
-narrowing one kind leaves the other out. --only picks a kind outright.`
+A name narrows to the roots or deploys it matches, --target to the roots and
+deploys on a target, and --changed to those whose inputs changed.`
 
 // NewListCmd builds `list`.
 func NewListCmd(p Posture) *cobra.Command {
-	var only, dir, target string
+	var sel Selector
 	var records bool
 	c := &cobra.Command{
-		Use:               "list [root]",
+		Use:               "list [name]",
 		Short:             "List terraform roots and deploys, read-only",
 		Long:              listLong,
 		Args:              cobra.MaximumNArgs(1),
-		ValidArgsFunction: p.completeRoots,
+		ValidArgsFunction: p.completeNames,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := p.preflight(); err != nil {
 				return err
 			}
-			rootArg := ""
-			if len(args) > 0 {
-				rootArg = args[0]
-			}
-			wantRoots, wantDeploys, err := versionsKinds(only, rootArg != "" || dir != "", target != "")
+			sel.SetName(args)
+			pk, err := p.Pick(sel, p.Discover)
 			if err != nil {
 				return err
 			}
-			if records && !wantDeploys {
+			if records && !pk.WantDeploys {
 				return fmt.Errorf("--records reads deploy records; it can't be combined with a roots-only list")
+			}
+			for _, note := range pk.Notes {
+				fmt.Fprintln(os.Stderr, note)
 			}
 			cfg := p.Config()
 			printed := false
-			if wantRoots {
-				baseDir, err := p.BaseDir()
-				if err != nil {
-					return err
-				}
-				roots, err := p.Discover(baseDir)
-				if err != nil {
-					return err
-				}
-				if dir != "" {
-					roots = swoop.ResolveByDir(roots, dir)
-				}
-				if rootArg != "" {
-					roots = swoop.Resolve(roots, rootArg)
-				}
-				if len(roots) == 0 {
+			if pk.WantRoots {
+				if len(pk.Roots) == 0 {
 					fmt.Fprintln(os.Stderr, "No matching terraform roots found.")
 				} else {
-					state, _ := swoop.LoadState(baseDir)
-					swoop.SortRoots(roots, state, cfg.Swoop.SortOrder)
-					swoop.PrintRootTable(os.Stdout, cfg, roots, state, p.Environment())
+					state, _ := swoop.LoadState(pk.BaseDir)
+					swoop.SortRoots(pk.Roots, state, cfg.Swoop.SortOrder)
+					swoop.PrintRootTable(os.Stdout, cfg, pk.Roots, state, p.Environment())
 					printed = true
 				}
 			}
 			// With nothing asked of deploys, a project that configures none prints no deploy table.
-			if wantDeploys && (len(cfg.Deploys) > 0 || only == "deploys" || target != "") {
-				sel, err := deploy.Select(cfg, deploy.Selection{Target: target, Ambient: p.Ambient()})
-				if err != nil {
-					return err
-				}
+			if pk.WantDeploys && (len(cfg.Deploys) > 0 || sel.Only == "deploys") {
 				var recs []deploy.RecordStatus
 				if records {
-					p.recordLogin(sel.Names)
-					recs = deploy.ReadRecords(cfg, sel.Names, deploy.Policy{Ambient: p.Ambient()})
+					p.recordLogin(pk.Deploys)
+					recs = deploy.ReadRecords(cfg, pk.Deploys, deploy.Policy{Ambient: p.Ambient()})
 				}
 				if printed {
 					fmt.Println()
 				}
-				deploy.PrintRows(os.Stdout, deploy.Rows(cfg, sel.Names, recs))
+				deploy.PrintRows(os.Stdout, deploy.Rows(cfg, pk.Deploys, recs))
 			}
 			return nil
 		},
 	}
-	c.Flags().StringVar(&only, "only", "", "list only terraform roots or only deploys (terraform|deploys)")
-	c.Flags().StringVar(&dir, "dir", "", "only roots under this top-level directory")
-	c.Flags().StringVar(&target, "target", "", "only deploys to this target")
+	p.SelectorFlags(c, &sel, KindBoth, AliasDir, AliasOnly)
 	c.Flags().BoolVar(&records, "records", false, "read each deploy's record from its cluster: last deploy, commit, by, and whether its inputs changed since")
-	p.completeSelection(c)
 	return c
 }
 
