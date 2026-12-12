@@ -17,16 +17,16 @@ import (
 )
 
 var (
-	deploySel        cli.Selector
-	deployList       bool
-	deployJSON       bool
-	deployDiff       bool
-	deployWait       bool
-	deployWaitAll    bool
-	deployWaitTO     time.Duration
-	deployForceConf  bool
-	deployOnly       []string
-	deploySnapshot   bool
+	deploySel       cli.Selector
+	deployList      bool
+	deployJSON      bool
+	deployDiff      bool
+	deployWait      bool
+	deployWaitAll   bool
+	deployWaitTO    time.Duration
+	deployForceConf bool
+	deployOnly      []string
+	deploySnapshot  bool
 	// deploySnapshotSet is whether --snapshot was passed, which overrides snapshot_on_deploy either way.
 	deploySnapshotSet bool
 	deployConfirm     bool

@@ -65,4 +65,3 @@ func TestSelect_NoMatchIsSentinel(t *testing.T) {
 		t.Errorf("err = %v, want ErrNoMatches", err)
 	}
 }
-
