@@ -15,10 +15,11 @@ var (
 
 // swoopVersionsCmd is the earlier spelling of `kest versions --only terraform`, kept working for scripts. Its --json is the bare root report.
 var swoopVersionsCmd = &cobra.Command{
-	Use:    "versions [target]",
-	Short:  "Show pinned tool and locked provider versions across roots (see kest versions)",
-	Hidden: true,
-	Args:   cobra.MaximumNArgs(1),
+	Use:        "versions [target]",
+	Short:      "Show pinned tool and locked provider versions across roots (see kest versions)",
+	Hidden:     true,
+	Deprecated: `use 'kest versions' (its --json puts this report under "roots")`,
+	Args:       cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		target := ""
 		if len(args) > 0 {

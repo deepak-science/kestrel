@@ -47,7 +47,7 @@ type Selector struct {
 	Only string
 }
 
-// Alias names an earlier selection flag a command keeps, hidden.
+// Alias names an earlier selection flag a command keeps, hidden and warning when used.
 type Alias string
 
 const (
@@ -73,10 +73,11 @@ func (p Posture) SelectorFlags(c *cobra.Command, s *Selector, kinds Kinds, alias
 		case AliasDir:
 			f.StringVar(&s.Dir, "dir", "", "only roots under this top-level directory")
 			_ = c.RegisterFlagCompletionFunc("dir", p.completeDirs)
+			_ = f.MarkDeprecated("dir", "select roots by name or glob instead")
 		case AliasOnly:
 			f.StringVar(&s.Only, "only", "", "only terraform roots or only deploys (terraform|deploys)")
+			_ = f.MarkDeprecated("only", "select by name or --target instead")
 		}
-		_ = f.MarkHidden(string(a))
 	}
 }
 

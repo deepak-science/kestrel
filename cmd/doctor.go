@@ -461,7 +461,7 @@ func checkDoctorProject() checkSection {
 		checks = append(checks, checkResult{
 			status: statusWarn,
 			label:  fmt.Sprintf("%d roots: key(s) match no terraform root", len(keys)),
-			detail: strings.Join(keys, ", ") + " — the binding applies to nothing; compare with 'kest swoop list'",
+			detail: strings.Join(keys, ", ") + " — the binding applies to nothing; compare with 'kest list'",
 		})
 	}
 

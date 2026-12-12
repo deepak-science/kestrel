@@ -28,7 +28,8 @@ narrow the list. For names alone, e.g. for a script, use kest deploy --list.
 --records asks each deploy's cluster for its record and adds when it was last
 deployed, from which commit, by what, and whether its inputs have changed
 since. --changed=applied narrows the list to the deploys that have.`,
-	Args: cobra.NoArgs,
+	Args:       cobra.NoArgs,
+	Deprecated: "use 'kest list' (roots, then deploys)",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		// This selection reads the cluster itself; any other is narrowed offline first, and only what is left is read.
 		if deployListChanged == deploy.ChangedApplied {

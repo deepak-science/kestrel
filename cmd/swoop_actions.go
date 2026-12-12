@@ -53,7 +53,7 @@ var swoopPlanCmd = &cobra.Command{
 ` + rootSelection + `
 
 Use --out to save the plan to .terraform/kest.tfplan in each root, for
-"kest swoop apply --plan". --summary prints one line per changed resource
+"kest apply --plan". --summary prints one line per changed resource
 (with changed attributes) instead of the full plan, and also saves it.`,
 	Args: targetArgs,
 	RunE: swoopActionRunE("plan"),
@@ -66,7 +66,7 @@ var swoopApplyCmd = &cobra.Command{
 
 ` + rootSelection + `
 
-Use --plan to apply the plan saved by "kest swoop plan --out" instead of
+Use --plan to apply the plan saved by "kest plan --out" instead of
 re-planning. Terraform applies a saved plan without prompting. kest refuses
 if the planfile is missing, or if HEAD, the root's config, or the AWS
 profile changed since the plan.
@@ -407,6 +407,7 @@ func init() {
 	swoopCmd.AddCommand(swoopApplyCmd)
 	for _, c := range []*cobra.Command{swoopInitCmd, swoopPlanCmd, swoopApplyCmd} {
 		rootCmd.AddCommand(topLevel(c))
+		c.Deprecated = fmt.Sprintf("use 'kest %s'", c.Name())
 	}
 
 	// Edit and cd don't share the batch flags.
