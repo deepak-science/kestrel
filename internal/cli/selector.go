@@ -66,7 +66,7 @@ func (p Posture) SelectorFlags(c *cobra.Command, s *Selector, kinds Kinds, alias
 	f.StringVar(&s.Changed, "changed", "", changed)
 	f.Lookup("changed").NoOptDefVal = "true"
 	f.StringVar(&s.Target, "target", "", "only "+noun+" on this target (a root's target is its roots: binding)")
-	f.BoolVar(&s.All, "all", false, "every one of the "+noun)
+	f.BoolVar(&s.All, "all", false, "select all "+noun)
 	_ = c.RegisterFlagCompletionFunc("target", p.completeTargets)
 	for _, a := range aliases {
 		switch a {
