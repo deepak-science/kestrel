@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"errors"
 	"strings"
 	"testing"
@@ -180,13 +181,28 @@ func TestPickDeploys(t *testing.T) {
 func TestSelectorFlagsKeepOldSpellingsHidden(t *testing.T) {
 	kest, _ := postures(true)
 	var sel Selector
-	c := &cobra.Command{Use: "x", RunE: func(*cobra.Command, []string) error { return nil }}
+	ran := false
+	c := &cobra.Command{Use: "x", RunE: func(*cobra.Command, []string) error { ran = true; return nil }}
 	kest.SelectorFlags(c, &sel, KindBoth, AliasDir, AliasOnly)
-	if err := c.ParseFlags([]string{"--dir", "dev", "--only", "terraform", "--changed", "--target", "dev", "--all"}); err != nil {
-		t.Fatal(err)
+	var out bytes.Buffer
+	c.SetOut(&out)
+	c.SetArgs([]string{"--dir", "dev", "--only", "terraform", "--changed", "--target", "dev", "--all"})
+	if err := c.Execute(); err != nil || !ran {
+		t.Fatalf("ran=%v err=%v", ran, err)
 	}
 	if sel != (Selector{Dir: "dev", Only: "terraform", Changed: "true", Target: "dev", All: true}) {
 		t.Errorf("parsed %+v", sel)
+	}
+	for _, want := range []string{
+		"Flag --dir has been deprecated, select roots by name or glob instead\n",
+		"Flag --only has been deprecated, select by name or --target instead\n",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("warnings %q lack %q", out.String(), want)
+		}
+	}
+	if strings.Contains(out.String(), "--changed") {
+		t.Errorf("a current flag warned: %q", out.String())
 	}
 	for _, f := range []string{"dir", "only"} {
 		if !c.Flags().Lookup(f).Hidden {

@@ -32,7 +32,8 @@ var swoopListCmd = &cobra.Command{
 
 Optionally provide a target to filter results (exact path, glob, or substring).
 Use --dir to filter by top-level directory.`,
-	Args: cobra.MaximumNArgs(1),
+	Args:       cobra.MaximumNArgs(1),
+	Deprecated: "use 'kest list' (roots, then deploys)",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		baseDir, err := resolveBaseDir()
 		if err != nil {

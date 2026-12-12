@@ -208,7 +208,7 @@ Every one of them selects the same way:
 
 `drift` and `status --live` add `--exclude-root` and `--exclude-deploy` on top.
 The earlier `--dir <top-level dir>` and `--only terraform|deploys` still work,
-hidden, where a command had them.
+hidden, where a command had them, and print a deprecation warning.
 
 ## Current limitations (CI ergonomics)
 
