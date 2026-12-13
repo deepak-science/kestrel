@@ -40,6 +40,15 @@ func (p Posture) completeRoots(_ *cobra.Command, args []string, _ string) ([]str
 	return paths, cobra.ShellCompDirectiveNoFileComp
 }
 
+// completeNames offers root paths and deploy names, for a command that selects both.
+func (p Posture) completeNames(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	names, dir := p.completeRoots(cmd, args, toComplete)
+	if len(args) == 0 && p.Config() != nil {
+		names = append(names, p.Config().DeployNames()...)
+	}
+	return names, dir
+}
+
 func (p Posture) completeDirs(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
 	seen := map[string]bool{}
 	var dirs []string
@@ -50,14 +59,4 @@ func (p Posture) completeDirs(_ *cobra.Command, _ []string, _ string) ([]string,
 		}
 	}
 	return dirs, cobra.ShellCompDirectiveNoFileComp
-}
-
-// completeSelection registers completions for the --dir and --target flags a command has.
-func (p Posture) completeSelection(c *cobra.Command) {
-	if c.Flags().Lookup("dir") != nil {
-		_ = c.RegisterFlagCompletionFunc("dir", p.completeDirs)
-	}
-	if c.Flags().Lookup("target") != nil {
-		_ = c.RegisterFlagCompletionFunc("target", p.completeTargets)
-	}
 }

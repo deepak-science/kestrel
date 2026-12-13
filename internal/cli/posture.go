@@ -13,7 +13,7 @@ const (
 	KestCI = "kestci"
 )
 
-// Posture is what differs between kest and kestci on a shared command: credentials, guards and prompts.
+// Posture is what differs between kest and kestci on a shared command: name matching, credentials, guards and prompts.
 // Fields are read when a command runs, after the binary's root has loaded config.
 type Posture struct {
 	// Binary is Kest or KestCI.
@@ -30,6 +30,8 @@ type Posture struct {
 	Discover func(baseDir string) ([]swoop.Root, error)
 	// Login refreshes credentials for an AWS profile before a command reads a cluster or plans. Nil means credentials are ambient.
 	Login func(profile string) error
+	// Ask puts a yes/no question to the user before acting on a loose name match. Nil means the posture never asks and refuses loose matches.
+	Ask func(question string) bool
 }
 
 // CI reports whether this is the kestci posture.

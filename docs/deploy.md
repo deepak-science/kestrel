@@ -93,6 +93,8 @@ kest deploy gitea --snapshot         # snapshot the app's volumes first; abort i
 kest deploy gitea --snapshot=false   # skip the snapshot snapshot_on_deploy would take
 kest snapshot gitea                  # just the snapshots
 kest deploy --all                    # every app
+kest deploy 'web-*'                  # every app the glob matches, as a batch
+kest deploy graf                     # a substring: kest asks before deploying grafana (kestci refuses)
 kest deploy --all --target homelab   # every app on a target
 kest deploy --changed                # apps whose inputs changed since the merge-base with main
 kest deploy --changed=HEAD~1         # ...or since a ref
@@ -100,7 +102,7 @@ kest deploy --list --changed=HEAD~1  # print that selection, deploy nothing
 kest deploy --changed=applied        # apps whose inputs differ from what was last deployed, by their records
 kest deploy list                     # table of every deploy: kind, target, source, version, dirty
 kest deploy list --records           # ...plus each one's last deploy, read from the cluster
-kest versions --only deploys         # chart versions and manifest images across deploys, skew flagged
+kest versions --target homelab       # chart versions and manifest images on a target, skew flagged
 kest deploy gitea -- --validate=strict  # pass extra args straight to kubectl/helm
 kest deploy gitea --force            # bypass guards (CI-only, clean-worktree, branch)
 ```
@@ -355,7 +357,7 @@ A chart or image held at more than one version is skew, and the row names the de
 - Images are every `containers`, `initContainers` and `ephemeralContainers` entry in the files `kubectl apply -f` would read from a manifest deploy. The version is the tag, or the digest when there is no tag.
 - A helm deploy's images are known only once the chart is rendered, so they aren't listed. A note under the table names those deploys, and `--json` lists them as `unrendered`.
 
-It reads config and files alone: no cluster, no render, and no registry is asked what is newest. `--target` narrows the deploys and leaves the roots out. `--json` prints one document with a `roots` and a `deploys` half; the deploys half has `schema`, `deploys`, `entries`, `unpinned` and `unrendered`. `--check` is about roots only.
+It reads config and files alone: no cluster, no render, and no registry is asked what is newest. `--target` narrows the deploys, and the roots to those bound to the target under `roots:`. `--json` prints one document with a `roots` and a `deploys` half; the deploys half has `schema`, `deploys`, `entries`, `unpinned` and `unrendered`. `--check` is about roots only.
 
 `--diff` is the plan analog: `helm upgrade --dry-run` for charts, `kubectl diff`
 for manifests (a present diff exits non-zero — kest treats that as "there's a

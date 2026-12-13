@@ -332,10 +332,11 @@ get a row each (`no pin`, `no lock`). A row names at most five roots. `--json`
 prints the full report as a document with a `schema` version.
 
 A second table does the same for deploys: chart versions and manifest images
-(see [deploy.md](docs/deploy.md#versions-across-deploys)). A root argument or
-`--dir` narrows to roots, `--target` to deploys, and `--only terraform|deploys`
-picks a kind outright. `kest swoop versions` is the earlier spelling of
-`kest versions --only terraform` and still works.
+(see [deploy.md](docs/deploy.md#versions-across-deploys)). It takes the
+[shared selector](docs/ci.md#the-shared-command-line): a name narrows to the
+roots or deploys it matches, `--target` to the roots and deploys on a target,
+and `--changed` to those that changed. `kest swoop versions` is the earlier
+spelling of the roots half and still works.
 
 For CI, `--check` exits 1 on skew. `terraform.version_checks` in `.kestconfig`
 picks what it fails on, so a repo that expects every root pinned and locked
@@ -346,8 +347,8 @@ terraform:
   version_checks: [skew, pin, lock]
 ```
 
-`pin` fails on a root with no pin file and `lock` on a root with no lock file. A target or `--dir` narrows the
-roots as for `swoop list`.
+`pin` fails on a root with no pin file and `lock` on a root with no lock file. A name or `--target` narrows the
+roots it checks.
 
 ## Usage
 

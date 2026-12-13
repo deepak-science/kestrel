@@ -39,8 +39,8 @@ cluster is contacted and no registry is asked what is newest. So a helm
 deploy's images aren't listed, and the report says which deploys that leaves
 out.
 
-A root argument or --dir narrows the roots, --target narrows the deploys, and
-narrowing one kind leaves the other out. --only picks a kind outright.
+A name narrows to the roots or deploys it matches, --target to the roots and
+deploys on a target, and --changed to those whose inputs changed.
 
 --check exits 1 when roots skew. terraform.version_checks in config picks
 what it fails on, from skew, pin (a root with no pin) and lock (no lock file).
@@ -48,49 +48,41 @@ Deploys never fail it.`
 
 // NewVersionsCmd builds `versions`.
 func NewVersionsCmd(p Posture) *cobra.Command {
-	var only, dir, target string
+	var sel Selector
 	var asJSON, check bool
 	c := &cobra.Command{
-		Use:               "versions [root]",
+		Use:               "versions [name]",
 		Short:             "Show what terraform roots and deploys pin, with skew",
 		Long:              versionsLong,
 		Args:              cobra.MaximumNArgs(1),
-		ValidArgsFunction: p.completeRoots,
+		ValidArgsFunction: p.completeNames,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := p.preflight(); err != nil {
 				return err
 			}
-			rootTarget := ""
-			if len(args) > 0 {
-				rootTarget = args[0]
-			}
-			wantRoots, wantDeploys, err := versionsKinds(only, rootTarget != "" || dir != "", target != "")
+			sel.SetName(args)
+			// Discovery without enrichment: the report reads pin and lock files only.
+			pk, err := p.Pick(sel, swoop.Discover)
 			if err != nil {
 				return err
 			}
-			if check && !wantRoots {
+			if check && !pk.WantRoots {
 				return errors.New("--check is about terraform roots; it can't be combined with a deploys-only report")
+			}
+			for _, note := range pk.Notes {
+				fmt.Fprintln(os.Stderr, note)
 			}
 			cfg := p.Config()
 			doc := versionsDocument{Schema: versionsSchema}
-			if wantRoots {
-				report, err := p.RootVersions(rootTarget, dir)
+			if pk.WantRoots {
+				report, err := swoop.Versions(pk.Roots, cfg.TerraformCommand())
 				if err != nil {
 					return err
 				}
 				doc.Roots = &report
 			}
-			if wantDeploys {
-				// With nothing asked of deploys, a project that configures none gets an empty half, not an error.
-				var names []string
-				if len(cfg.Deploys) > 0 || only == "deploys" || target != "" {
-					sel, err := deploy.Select(cfg, deploy.Selection{Target: target})
-					if err != nil {
-						return err
-					}
-					names = sel.Names
-				}
-				report, err := deploy.Versions(cfg, names)
+			if pk.WantDeploys {
+				report, err := deploy.Versions(cfg, pk.Deploys)
 				if err != nil {
 					return err
 				}
@@ -129,16 +121,13 @@ func NewVersionsCmd(p Posture) *cobra.Command {
 			return nil
 		},
 	}
-	c.Flags().StringVar(&only, "only", "", "report only terraform roots or only deploys (terraform|deploys)")
-	c.Flags().StringVar(&dir, "dir", "", "only roots under this top-level directory")
-	c.Flags().StringVar(&target, "target", "", "only deploys to this target")
+	p.SelectorFlags(c, &sel, KindBoth, AliasDir, AliasOnly)
 	c.Flags().BoolVar(&asJSON, "json", false, "print the report as a JSON document")
 	c.Flags().BoolVar(&check, "check", false, "exit 1 on a failed root check: skew, unless terraform.version_checks says otherwise")
-	p.completeSelection(c)
 	return c
 }
 
-// versionsKinds decides which halves of the report to build.
+// versionsKinds decides which kinds a selection reaches from --only and whether a filter on one kind was given.
 // A filter for one kind leaves the other out, unless that one is filtered too.
 func versionsKinds(only string, rootFilter, deployFilter bool) (roots, deploys bool, err error) {
 	switch only {

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/deepak-science/kestrel/internal/cli"
 	"github.com/deepak-science/kestrel/internal/guard"
 	"github.com/deepak-science/kestrel/internal/swoop"
 	"github.com/spf13/cobra"
@@ -19,11 +20,12 @@ var (
 
 func terraformCmd(action string) *cobra.Command {
 	return &cobra.Command{
-		Use:   action + " [target] [-- terraform flags]",
+		Use:   action + " [root] [-- terraform flags]",
 		Short: "Run terraform " + action + " in matching root(s)",
-		Long: `Target is a root's exact path or a glob; a substring or fuzzy match is
-refused. --changed and --dir select roots instead of, or as well as, a target.
-Several roots run in sequence with a summary.
+		Long: `The root is an exact path or a glob; a substring or fuzzy match is refused.
+--all selects every root and --changed the roots whose .tf files changed;
+--target narrows to the roots bound to a target under roots:. Several roots
+run in sequence with a summary.
 
 Flags after -- go to terraform, as -name=value. With plan -- -detailed-exitcode,
 kestci exits 2 when any root has changes and none failed.`,
@@ -54,9 +56,8 @@ func runTerraformAction(action, target string, extra []string) error {
 	if err := requireCI(); err != nil {
 		return err
 	}
-	if target == "" && tfChanged == "" && tfDir == "" {
-		return fmt.Errorf("target required (or select roots with --changed / --dir)")
-	}
+	sel := tfSel
+	sel.Name = target
 	if err := swoop.CheckPassthrough(extra); err != nil {
 		return err
 	}
@@ -82,8 +83,8 @@ func runTerraformAction(action, target string, extra []string) error {
 	}
 	swoop.EnrichWithAccountIDs(roots, baseDir)
 
-	matches, err := swoop.SelectStrict(roots, baseDir, swoop.Selection{Target: target, Changed: tfChanged, Dir: tfDir})
-	if errors.Is(err, swoop.ErrNoMatches) && tfChanged != "" {
+	matches, err := posture.PickRoots(sel, roots, baseDir)
+	if errors.Is(err, swoop.ErrNoMatches) && sel.Changed != "" {
 		fmt.Fprintln(os.Stderr, "no roots changed; nothing to do")
 		return nil
 	}
@@ -150,15 +151,12 @@ var (
 	tfSavePlan  bool
 	tfSummary   bool
 	tfApplyPlan bool
-	tfChanged   string
-	tfDir       string
+	tfSel       cli.Selector
 )
 
 func init() {
 	for _, c := range []*cobra.Command{tfInitCmd, tfPlanCmd, tfApplyCmd} {
-		c.Flags().StringVar(&tfChanged, "changed", "", "only roots whose config changed vs the merge-base with main/master, or vs a ref (--changed=origin/main); needs git history")
-		c.Flags().Lookup("changed").NoOptDefVal = "true"
-		c.Flags().StringVar(&tfDir, "dir", "", "only roots under this top-level directory")
+		posture.SelectorFlags(c, &tfSel, cli.KindRoots, cli.AliasDir)
 	}
 	tfPlanCmd.Flags().BoolVar(&tfSavePlan, "out", false, "save the plan to .terraform/kest.tfplan for apply --plan")
 	tfPlanCmd.Flags().BoolVar(&tfSummary, "summary", false, "print a resource-level summary instead of the full plan (implies --out)")

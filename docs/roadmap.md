@@ -242,8 +242,9 @@ Deploy scripts predate target resolution and don't match the above. No known con
 - **Shared commands built once — DONE** for `drift`, `versions`, `snapshot`, `list` and `status`: each is built in `internal/cli` from a `Posture` (binary, credentials, CI preflight, discovery) and registered on both binaries. `snapshot` is now in kestci (the open item below). `init`/`plan`/`apply`/`deploy`/`diff` are still built per binary, kept identical by the test.
 - **A test holds the line — DONE.** `cmd/kestci`'s `TestSharedSurface` compares every command in `cli.Shared` across the two roots (usage, then each flag's type, shorthand and defaults), allows only the flags `cli.PostureFlags` names (`deploy --confirm`, kest-only), and fails on any kestci command `cli.Shared` doesn't list.
 - **Views moved — partly.** `list` is the roots table then the deploys table; `swoop list`, `deploy list` and `swoop versions` still work (the last one hidden) and share its code. `config targets` / `config accounts` haven't folded in yet.
+- **One selector — DONE.** `cli.Selector` is the selection on every shared command: a positional name, `--changed[=<ref>]`, `--target` and `--all`, registered by `Posture.SelectorFlags`. The posture decides matching: kest takes exact, glob, then substring and (roots) fuzzy, asking before it acts on a fuzzy root or a substring deploy; kestci takes exact or glob and names what a looser match would have reached. `--target` is a `targets:` entry on both kinds (a root's comes from `roots:`). On `drift`, `status`, `list` and `versions` a name selects whichever kind it matches more closely; `drift` keeps its exclusions on top. `snapshot` takes batches, and `deploy`/`diff`/`snapshot` take a glob as a batch. `--dir` and `--only` are hidden aliases where a command had them, still parsed and not yet warning.
 
-Not yet, in the stated order: the one selector (a positional name, `--changed`, `--target`, `--all` everywhere; drift's and status's `--only`/`--dir`/`--target` and `list`/`versions`' `[root]` are still their own), then removing the old spellings. No old spelling was removed or hidden here: nothing has warned about them yet, so scripts would break silently. The `profile`/`exec`/`-e` removal, `--force` moving onto `apply`/`deploy`, `use`, `config init --overwrite` and `plan --save`/`apply --saved` are also still to do.
+Not yet: warning on the hidden `--dir`/`--only`, then removing them and the other old spellings. The `profile`/`exec`/`-e` removal, `--force` moving onto `apply`/`deploy`, `use`, `config init --overwrite` and `plan --save`/`apply --saved` are also still to do.
 
 ### What was wrong
 
@@ -292,11 +293,12 @@ The verb comes first and picks the kind, so a root and a deploy with the same na
 
 ### Open
 
-- **Fuzzy matching for deploys.** Deploy names are short and flat, so segment matching buys little; substring with the same ask-first rule may be all it needs.
+- **Fuzzy matching for deploys — decided:** substring, with the same ask-first rule; segment matching buys little on short, flat names.
+- **A kind on its own.** With `--only` hidden, a view has no visible way to show only deploys (or only roots) short of a name or `--target`. A `--kind` flag, or keeping `--only`, is still to decide before the aliases go.
 - **`snapshot` in `kestci` — decided: yes,** built, under kestci's CI check and ambient credentials, no guards (as in kest).
 - **`kest list` with two kinds — decided:** two tables under one command, since an inventory's columns barely overlap. `status` is one table, since its columns do.
 - **A mixed batch** (a root, then a deploy) has no verb. That is the groups item in the fleet section.
-- **Order of work.** Aliases first (`kest plan` beside `kest swoop plan`), then the shared selector, then moving the views, then removing the old spellings. Aliases are done and the views are moved ahead of the selector, since they were cheap to share as they are; the selector is next.
+- **Order of work.** Aliases first (`kest plan` beside `kest swoop plan`), then the shared selector, then moving the views, then removing the old spellings. Aliases, views and the selector are done; removing the old spellings is next, after they warn.
 
 ## Per-guard config flags (replace blanket `--force`)
 

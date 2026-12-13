@@ -217,41 +217,36 @@ func TestSelect(t *testing.T) {
 		"db":  {Target: "prod", Manifests: "m"},
 	}}
 	roots := []swoop.Root{{Path: "dev/vpc", Dir: "dev"}, {Path: "prd/vpc", Dir: "prd"}}
-	check := func(name string, f Filter, wantRoots, wantDeploys string, wantSkipped int) {
+	all := cfg.DeployNames()
+	check := func(name string, picked []swoop.Root, deploys []string, f Filter, wantRoots, wantDeploys string, wantSkipped int) {
 		t.Helper()
-		sel, err := Select(cfg, roots, f)
+		sel, err := Select(cfg, roots, picked, deploys, f)
 		if err != nil || rootPaths(sel.Roots) != wantRoots || strings.Join(sel.Deploys, ",") != wantDeploys || len(sel.Skipped) != wantSkipped {
 			t.Errorf("%s = %+v, %v; want roots %q, deploys %q, %d skipped", name, sel, err, wantRoots, wantDeploys, wantSkipped)
 		}
 	}
-	check("dir and target", Filter{Dir: "dev", Target: "prod"}, "dev/vpc", "db", 0)
-	check("--only deploys", Filter{Only: "deploys"}, "", "db,web", 0)
-	check("--only terraform", Filter{Only: "terraform"}, "dev/vpc,prd/vpc", "", 0)
-	check("excludes", Filter{ExcludeRoots: []string{"prd/"}, ExcludeDeploys: []string{"db"}}, "dev/vpc", "web", 2)
-	// An excluded root outside the --dir selection is still a known root, not a typo, and isn't reported as skipped.
-	check("exclude outside --dir", Filter{Dir: "dev", ExcludeRoots: []string{"prd/vpc"}, Only: "terraform"}, "dev/vpc", "", 0)
+	check("picked", roots[:1], []string{"db"}, Filter{}, "dev/vpc", "db", 0)
+	check("--only deploys", roots, all, Filter{Only: "deploys"}, "", "db,web", 0)
+	check("--only terraform", roots, all, Filter{Only: "terraform"}, "dev/vpc,prd/vpc", "", 0)
+	check("excludes", roots, all, Filter{ExcludeRoots: []string{"prd/"}, ExcludeDeploys: []string{"db"}}, "dev/vpc", "web", 2)
+	// An excluded root outside the selection is still a known root, not a typo, and isn't reported as skipped.
+	check("exclude outside selection", roots[:1], nil, Filter{ExcludeRoots: []string{"prd/vpc"}, Only: "terraform"}, "dev/vpc", "", 0)
 
-	if _, err := Select(cfg, nil, Filter{Only: "terraform"}); err == nil {
+	if _, err := Select(cfg, nil, nil, all, Filter{Only: "terraform"}); err == nil {
 		t.Error("empty selection wasn't an error")
 	}
 	if err := (Filter{Only: "helm"}).Validate(); err == nil {
 		t.Error("--only helm accepted")
 	}
-	// A filter that matches nothing must not shrink the sweep to whatever else is left.
+	// An exclusion that matches nothing must not shrink the sweep to whatever else is left.
 	for name, f := range map[string]Filter{
 		"unmatched --exclude-root":   {ExcludeRoots: []string{"prd/vp"}},
 		"unmatched --exclude-deploy": {ExcludeDeploys: []string{"typo"}},
 		"--exclude-root, apps only":  {Only: "deploys", ExcludeRoots: []string{"prd"}},
 		"--exclude-deploy, tf only":  {Only: "terraform", ExcludeDeploys: []string{"db"}},
 		"everything excluded":        {Only: "terraform", ExcludeRoots: []string{"dev", "prd"}},
-		"unmatched --dir":            {Dir: "typo"},
-		"unmatched --target":         {Target: "typo"},
-		"--dir with only deploys":    {Only: "deploys", Dir: "dev"},
-		"--target with only tf":      {Only: "terraform", Target: "dev"},
-		"unmatched --dir, tf only":   {Only: "terraform", Dir: "typo"},
-		"unmatched --target, apps":   {Only: "deploys", Target: "typo"},
 	} {
-		if _, err := Select(cfg, roots, f); err == nil {
+		if _, err := Select(cfg, roots, roots, all, f); err == nil {
 			t.Errorf("%s: no error", name)
 		}
 	}
@@ -281,7 +276,8 @@ func TestSelect_ConfiguredExclusions(t *testing.T) {
 		return strings.Join(s, "; ")
 	}
 
-	sel, err := Select(cfg, roots, Filter{})
+	names := cfg.DeployNames()
+	sel, err := Select(cfg, roots, roots, names, Filter{})
 	if err != nil || rootPaths(sel.Roots) != "dev/vpc,prd/vpc" || strings.Join(sel.Deploys, ",") != "web" {
 		t.Errorf("kest = %+v, %v", sel, err)
 	}
@@ -289,7 +285,7 @@ func TestSelect_ConfiguredExclusions(t *testing.T) {
 		t.Errorf("kest skipped = %q, want %q", got, want)
 	}
 
-	sel, err = Select(cfg, roots, Filter{CI: true, ExcludeDeploys: []string{"web"}, ExcludeRoots: []string{"prd/vpc"}})
+	sel, err = Select(cfg, roots, roots, names, Filter{CI: true, ExcludeDeploys: []string{"web"}, ExcludeRoots: []string{"prd/vpc"}})
 	if err != nil || rootPaths(sel.Roots) != "dev/vpc" || strings.Join(sel.Deploys, ",") != "db" {
 		t.Errorf("kestci = %+v, %v", sel, err)
 	}
@@ -299,7 +295,7 @@ func TestSelect_ConfiguredExclusions(t *testing.T) {
 	}
 
 	// Roots aren't discovered with --only deploys, so root exclusions aren't checked against them.
-	if sel, err := Select(cfg, nil, Filter{Only: "deploys"}); err != nil || len(sel.Skipped) != 1 {
+	if sel, err := Select(cfg, nil, nil, names, Filter{Only: "deploys"}); err != nil || len(sel.Skipped) != 1 {
 		t.Errorf("--only deploys = %+v, %v", sel, err)
 	}
 
@@ -313,7 +309,7 @@ func TestSelect_ConfiguredExclusions(t *testing.T) {
 		"no path":               {ExcludeRoots: []config.RootExclusion{{Reason: "r"}}},
 		"bad only":              {ExcludeRoots: []config.RootExclusion{{Path: "prd", Reason: "r", Only: "ci"}}},
 	} {
-		if _, err := Select(&config.Config{Deploys: deploys, Drift: d}, roots, Filter{}); err == nil {
+		if _, err := Select(&config.Config{Deploys: deploys, Drift: d}, roots, roots, names, Filter{}); err == nil {
 			t.Errorf("%s: no error", name)
 		}
 	}
@@ -386,7 +382,7 @@ func TestSelect_Ignore(t *testing.T) {
 		ExcludeDeploys: []config.DeployExclusion{{Name: "vault", Reason: "r"}},
 	}}
 
-	sel, err := Select(cfg, nil, Filter{Only: "deploys"})
+	sel, err := Select(cfg, nil, nil, cfg.DeployNames(), Filter{Only: "deploys"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -396,7 +392,7 @@ func TestSelect_Ignore(t *testing.T) {
 	if _, ok := sel.Ignore["vault"]; ok {
 		t.Error("an excluded deploy got rules")
 	}
-	if sel, _ = Select(cfg, nil, Filter{Only: "deploys", CI: true}); len(sel.Ignore["grafana"]) != 2 {
+	if sel, _ = Select(cfg, nil, nil, cfg.DeployNames(), Filter{Only: "deploys", CI: true}); len(sel.Ignore["grafana"]) != 2 {
 		t.Errorf("kestci rules = %+v", sel.Ignore)
 	}
 
@@ -410,7 +406,7 @@ func TestSelect_Ignore(t *testing.T) {
 		"bad only":        {Deploy: "grafana", Kind: "Secret", Reason: "r", Only: "ci"},
 	} {
 		c := &config.Config{Deploys: deploys, Drift: config.DriftConfig{Ignore: []config.DriftIgnore{rule}}}
-		if _, err := Select(c, nil, Filter{Only: "deploys"}); err == nil {
+		if _, err := Select(c, nil, nil, c.DeployNames(), Filter{Only: "deploys"}); err == nil {
 			t.Errorf("%s: no error", name)
 		}
 	}

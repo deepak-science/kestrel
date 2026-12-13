@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/deepak-science/kestrel/internal/config"
@@ -22,58 +23,75 @@ snapshot.skip_storage_classes.
 Snapshots are labeled kest/deploy=<app>. With snapshot_keep: N on the deploy
 (or snapshot.keep, or --keep), kest then deletes its own snapshots beyond the
 newest N ready ones per PVC. Without it, nothing is deleted. --prune-only
-applies that retention without taking a new snapshot.`
+applies that retention without taking a new snapshot.
+
+--all, --changed or a glob select several apps, narrowed by --target, which
+are snapshotted in turn: a failed app doesn't stop the rest, and a summary
+follows.`
 
 // NewSnapshotCmd builds `snapshot`.
 func NewSnapshotCmd(p Posture) *cobra.Command {
 	var timeout time.Duration
 	var keepFlag int
 	var pruneOnly bool
+	var sel Selector
 	c := &cobra.Command{
-		Use:               "snapshot <app>",
+		Use:               "snapshot [app]",
 		Short:             "Take a CSI VolumeSnapshot of every PVC in an app's namespace",
 		Long:              snapshotLong,
-		Args:              cobra.ExactArgs(1),
+		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: p.completeDeploys,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := p.preflight(); err != nil {
 				return err
 			}
 			cfg := p.Config()
-			name := args[0]
-			d, ok := cfg.Deploys[name]
-			if !ok {
-				return fmt.Errorf("deploy %q not found in .kestconfig\navailable: %v", name, cfg.DeployNames())
-			}
-			if err := d.Validate(name); err != nil {
-				return err
-			}
-			keep, err := SnapshotKeep(cfg, cmd.Flags().Changed("keep"), "keep", keepFlag, d)
+			sel.SetName(args)
+			picked, err := p.PickDeploys(sel, cfg.DeployNames())
 			if err != nil {
 				return err
 			}
-			if pruneOnly && keep == 0 {
-				return fmt.Errorf("--prune-only needs a retention count: set snapshot_keep on the deploy or pass --keep N")
+			for _, note := range picked.Notes() {
+				fmt.Fprintln(os.Stderr, note)
 			}
-			res, err := deploy.Resolve(cfg, d.Target)
-			if err != nil {
-				return err
+			one := func(name string) error {
+				d := cfg.Deploys[name]
+				if err := d.Validate(name); err != nil {
+					return err
+				}
+				keep, err := SnapshotKeep(cfg, cmd.Flags().Changed("keep"), "keep", keepFlag, d)
+				if err != nil {
+					return err
+				}
+				if pruneOnly && keep == 0 {
+					return fmt.Errorf("--prune-only needs a retention count: set snapshot_keep on the deploy or pass --keep N")
+				}
+				res, err := deploy.Resolve(cfg, d.Target)
+				if err != nil {
+					return err
+				}
+				if err := p.login([]string{res.AwsProfile}); err != nil {
+					return err
+				}
+				pol := deploy.Policy{Ambient: p.Ambient()}
+				loud := pol
+				loud.PrintContext = true
+				if pruneOnly {
+					return deploy.PruneSnapshots(cfg, name, d, res, loud, keep)
+				}
+				if err := deploy.Snapshot(cfg, name, d, res, loud, timeout); err != nil {
+					return err
+				}
+				return deploy.PruneSnapshots(cfg, name, d, res, pol, keep)
 			}
-			if err := p.login([]string{res.AwsProfile}); err != nil {
-				return err
+			if !picked.Batch {
+				return one(picked.Names[0])
 			}
-			pol := deploy.Policy{Ambient: p.Ambient()}
-			loud := pol
-			loud.PrintContext = true
-			if pruneOnly {
-				return deploy.PruneSnapshots(cfg, name, d, res, loud, keep)
-			}
-			if err := deploy.Snapshot(cfg, name, d, res, loud, timeout); err != nil {
-				return err
-			}
-			return deploy.PruneSnapshots(cfg, name, d, res, pol, keep)
+			_, err = deploy.RunBatch(os.Stderr, deploy.DeploySteps(picked.Names, one), nil)
+			return err
 		},
 	}
+	p.SelectorFlags(c, &sel, KindDeploys)
 	c.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "how long to wait for snapshots to become readyToUse")
 	c.Flags().IntVar(&keepFlag, "keep", 0, "keep the newest N ready kest snapshots per PVC and delete older ones (overrides snapshot_keep; 0 keeps all)")
 	c.Flags().BoolVar(&pruneOnly, "prune-only", false, "apply snapshot retention without taking a new snapshot")

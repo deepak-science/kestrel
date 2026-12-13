@@ -98,9 +98,19 @@ Both checks only report. Nothing in a sweep deletes anything.
 
 ## Narrowing a sweep
 
-- `--only terraform` / `--only deploys`
-- `--dir <top-level dir>` limits roots, like `kest swoop --dir`
-- `--target <target>` limits deploys
+`drift [name]` takes the [shared selector](ci.md#the-shared-command-line):
+
+- a name checks the roots or deploys it matches (an exact name or a glob in
+  kestci; kest also takes a substring)
+- `--target <target>` checks the deploys on a target and the roots bound to it
+  under `roots:`
+- `--changed[=<ref>]` checks only what changed since the merge-base or `<ref>`;
+  when nothing did, drift says so and exits 0
+- the earlier `--only terraform|deploys` and `--dir <top-level dir>` still
+  work, hidden
+
+On top of that:
+
 - `--exclude-root <path>` skips a root, or every root under a directory; `--exclude-deploy <name>` skips a deploy.
   Both repeat, and add to the [exclusions in `.kestconfig`](#exclusions).
 - `--parallel N` sets how many checks run at once (default 4)
@@ -109,7 +119,7 @@ Both checks only report. Nothing in a sweep deletes anything.
   root is reported as an error.
 - `--json` prints the results as a [JSON document](#json-output) instead of the table
 
-A `--dir` or `--target` that matches nothing is an error, so a typo can't
+A name, `--dir` or `--target` that matches nothing is an error, so a typo can't
 shrink the sweep to whatever is left and report it clean. An exclusion that
 matches nothing is an error too.
 
@@ -149,7 +159,7 @@ root    prd/rds  SKIPPED  the CI role can't read prd state
 ```
 
 A check excluded by flag is listed the same way, with the flag as its detail.
-Only checks the other filters select are listed: with `--dir dev`, an excluded
+Only checks the selection reaches are listed: with `'dev/*'`, an excluded
 `prd` root isn't. Every entry must still match a root or name a deploy, whichever
 binary it applies to, so a renamed root can't leave a stale exclusion behind.
 
@@ -249,6 +259,6 @@ The step fails on exit 1 or 2, which is the alert. For finer handling, branch
 on the exit code as in
 [`examples/ci/github-drift-detection.yml`](examples/ci/github-drift-detection.yml),
 or parse `--json`. If the runner only has credentials for some roots, list the
-rest under `drift.exclude_roots` with `only: kestci`, narrow with `--dir` or
-`--only`, or keep a per-root matrix of `kestci plan -- -detailed-exitcode` as
+rest under `drift.exclude_roots` with `only: kestci`, narrow with a glob or
+`--target`, or keep a per-root matrix of `kestci plan -- -detailed-exitcode` as
 that example does.

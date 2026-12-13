@@ -59,15 +59,16 @@ legibly. Supply them per layer:
 
 ## Command surface (what CI can rely on)
 
-`kestci init|plan|apply [target]` selects roots as `kest swoop` does, less the
-guessing. The target is a root's exact path as `kest swoop list` shows it, or a
-glob (`authentik/*`). `kest swoop` also takes a substring or a fuzzy match;
-kestci refuses both and names the paths the target reached, since a substring
-that matches one root today can match two once a root is added.
-`--dir <top-level dir>` and `--changed[=<ref>]`
-narrow or replace the target. A glob, `--dir` or `--changed` that matches
-several roots runs them in sequence and ends with a per-root summary. `apply`
-always enforces a clean worktree; there is no `--force` in CI.
+`kestci init|plan|apply [root]` selects roots with the
+[shared selector](#the-shared-command-line), less the guessing. The root is its
+exact path as `kest list` shows it, or a glob (`authentik/*`). `kest` also
+takes a substring or a fuzzy match; kestci refuses both and names the paths the
+name reached, since a substring that matches one root today can match two once
+a root is added. `--all` selects every root and `--changed[=<ref>]` the changed
+ones; `--target` narrows either to the roots bound to a target under `roots:`.
+A glob, `--all` or `--changed` that matches several roots runs them in
+sequence and ends with a per-root summary. `apply` always enforces a clean
+worktree; there is no `--force` in CI.
 
 `--changed` picks roots whose `.tf`, `.tf.json`, `.tfvars`, lock file or
 version pin changed since the merge-base with `main`/`master` (or
@@ -183,6 +184,31 @@ A deploy with [`prune: true`](deploy.md#pruning) prunes under `kestci` exactly a
 so. The read-only views work in a job like anywhere else, e.g.
 `kestci versions --check` to fail on version skew, or `kestci status --records`
 for a summary of what each deploy's cluster last saw ([status.md](status.md)).
+
+Every one of them selects the same way:
+
+- **A name** (the positional): a root's path or a deploy's name. `kestci`
+  takes an exact name or a glob, and a glob over deploys is a batch. `kest`
+  also takes a substring, and for roots a fuzzy segment match (`dev/gha` for
+  `dev/services/gha-runners`); it asks before acting on a fuzzy root or a
+  substring deploy, and a command that acts refuses a substring that matches
+  several. On `drift`,
+  `status`, `list` and `versions` a name can match either kind, and selects
+  the kind with the closer match.
+- **`--changed[=<ref>]`**: roots whose terraform inputs, and deploys whose
+  inputs or `.kestconfig` entry, changed since the merge-base with
+  `main`/`master` or since `<ref>`. `--changed=applied` compares each deploy
+  with its record instead, so it selects deploys only.
+- **`--target <name>`**: a `targets:` entry. It selects the deploys on that
+  target and the roots bound to it under `roots:`; a kind with nothing on the
+  target is left out.
+- **`--all`**: every root or deploy. `init`, `plan`, `apply`, `deploy`, `diff`
+  and `snapshot` need a name, `--all` or `--changed`, so a batch is never an
+  accident; the views select everything by default.
+
+`drift` and `status --live` add `--exclude-root` and `--exclude-deploy` on top.
+The earlier `--dir <top-level dir>` and `--only terraform|deploys` still work,
+hidden, where a command had them.
 
 ## Current limitations (CI ergonomics)
 

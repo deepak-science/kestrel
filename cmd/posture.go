@@ -13,6 +13,7 @@ var posture = cli.Posture{
 	BaseDir:     resolveBaseDir,
 	Discover:    discoverRoots,
 	Login:       ensureSSOSession,
+	Ask:         askProceed,
 }
 
 func init() {

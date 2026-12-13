@@ -2,6 +2,8 @@ package cli
 
 import (
 	"errors"
+	"fmt"
+	"os"
 
 	"github.com/deepak-science/kestrel/internal/deploy"
 	"github.com/deepak-science/kestrel/internal/drift"
@@ -28,17 +30,17 @@ kestci uses ambient credentials. A fresh checkout needs --init.`
 
 // DriftFlags are drift's flags, shared with status --live.
 type DriftFlags struct {
-	Filter   drift.Filter
-	Init     bool
-	Parallel int
+	Sel            Selector
+	ExcludeRoots   []string
+	ExcludeDeploys []string
+	Init           bool
+	Parallel       int
 }
 
-func (f *DriftFlags) register(c *cobra.Command) {
-	c.Flags().StringVar(&f.Filter.Only, "only", "", "check only terraform roots or only deploys (terraform|deploys)")
-	c.Flags().StringVar(&f.Filter.Dir, "dir", "", "only roots under this top-level directory")
-	c.Flags().StringVar(&f.Filter.Target, "target", "", "only deploys to this target")
-	c.Flags().StringArrayVar(&f.Filter.ExcludeRoots, "exclude-root", nil, "skip this root, or every root under this directory, on top of drift.exclude_roots (repeatable)")
-	c.Flags().StringArrayVar(&f.Filter.ExcludeDeploys, "exclude-deploy", nil, "skip this deploy, on top of drift.exclude_deploys (repeatable)")
+func (f *DriftFlags) register(p Posture, c *cobra.Command) {
+	p.SelectorFlags(c, &f.Sel, KindBoth, AliasDir, AliasOnly)
+	c.Flags().StringArrayVar(&f.ExcludeRoots, "exclude-root", nil, "skip this root, or every root under this directory, on top of drift.exclude_roots (repeatable)")
+	c.Flags().StringArrayVar(&f.ExcludeDeploys, "exclude-deploy", nil, "skip this deploy, on top of drift.exclude_deploys (repeatable)")
 	c.Flags().BoolVar(&f.Init, "init", false, "run terraform init on each root first, one at a time")
 	c.Flags().IntVar(&f.Parallel, "parallel", 4, "checks to run at once")
 }
@@ -52,15 +54,21 @@ func NewDriftCmd(p Posture) *cobra.Command {
 		long += driftCILong
 	}
 	c := &cobra.Command{
-		Use:   "drift",
-		Short: "Check every terraform root and deploy for drift, read-only",
-		Long:  long,
-		Args:  cobra.NoArgs,
+		Use:               "drift [name]",
+		Short:             "Check every terraform root and deploy for drift, read-only",
+		Long:              long,
+		Args:              cobra.MaximumNArgs(1),
+		ValidArgsFunction: p.completeNames,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := p.preflight(); err != nil {
 				return err
 			}
+			flags.Sel.SetName(args)
 			items, err := p.sweep(flags)
+			if errors.Is(err, errNothingChanged) {
+				fmt.Fprintln(os.Stderr, "nothing changed; nothing to check")
+				return nil
+			}
 			if err != nil {
 				return err
 			}
@@ -72,30 +80,41 @@ func NewDriftCmd(p Posture) *cobra.Command {
 			return err
 		},
 	}
-	flags.register(c)
+	flags.register(p, c)
 	c.Flags().BoolVar(&asJSON, "json", false, "print results as a JSON document (schema version, time, commit, items) instead of a table")
 	return c
 }
 
+// errNothingChanged is a --changed sweep that selected nothing: clean, not a failed selection.
+var errNothingChanged = errors.New("nothing changed")
+
 // sweep selects, logs in and runs the drift checks, returning checked and skipped items.
 func (p Posture) sweep(flags DriftFlags) ([]drift.Item, error) {
-	if err := flags.Filter.Validate(); err != nil {
-		return nil, err
-	}
-	baseDir, err := p.BaseDir()
+	pk, err := p.Pick(flags.Sel, p.Discover)
 	if err != nil {
 		return nil, err
 	}
-	var roots []swoop.Root
-	if flags.Filter.WantRoots() {
-		if roots, err = p.Discover(baseDir); err != nil {
+	for _, note := range pk.Notes {
+		fmt.Fprintln(os.Stderr, note)
+	}
+	return p.sweepPicked(pk, flags)
+}
+
+// sweepPicked runs the drift checks on what a Selector picked.
+func (p Posture) sweepPicked(pk Picked, flags DriftFlags) ([]drift.Item, error) {
+	if flags.Sel.Changed != "" && len(pk.Roots) == 0 && len(pk.Deploys) == 0 {
+		return nil, errNothingChanged
+	}
+	var err error
+	baseDir := pk.BaseDir
+	if baseDir == "" {
+		if baseDir, err = p.BaseDir(); err != nil {
 			return nil, err
 		}
 	}
 	cfg := p.Config()
-	filter := flags.Filter
-	filter.CI = p.CI()
-	sel, err := drift.Select(cfg, roots, filter)
+	filter := drift.Filter{Only: pk.only(), ExcludeRoots: flags.ExcludeRoots, ExcludeDeploys: flags.ExcludeDeploys, CI: p.CI()}
+	sel, err := drift.Select(cfg, pk.All, pk.Roots, pk.Deploys, filter)
 	if err != nil {
 		return nil, err
 	}

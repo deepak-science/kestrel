@@ -8,7 +8,11 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var swoopPinVersion string
+var (
+	swoopPinVersion string
+	pinChanged      string
+	pinDir          string
+)
 
 var swoopPinCmd = &cobra.Command{
 	Use:   "pin [target]",
@@ -43,9 +47,9 @@ func runSwoopPin(target string) error {
 	}
 	// No target and no filters pins every root, where plan/apply would call that ambiguous.
 	matches := roots
-	if target != "" || swoopChanged != "" || swoopActionDir != "" {
+	if target != "" || pinChanged != "" || pinDir != "" {
 		var matchType swoop.MatchType
-		matches, matchType, err = swoop.Select(roots, baseDir, swoop.Selection{Target: target, Changed: swoopChanged, Dir: swoopActionDir})
+		matches, matchType, err = swoop.Select(roots, baseDir, swoop.Selection{Target: target, Changed: pinChanged, Dir: pinDir})
 		if err != nil {
 			return err
 		}
@@ -87,5 +91,10 @@ func runSwoopPin(target string) error {
 
 func init() {
 	swoopPinCmd.Flags().StringVar(&swoopPinVersion, "version", "", "version to pin (default: the active binary's)")
+	swoopPinCmd.Flags().StringVar(&pinChanged, "changed", "", "target roots with modified .tf files (optionally specify git ref, e.g. --changed=HEAD~3)")
+	swoopPinCmd.Flags().Lookup("changed").NoOptDefVal = "true"
+	swoopPinCmd.Flags().StringVar(&pinDir, "dir", "", "filter by top-level directory")
+	swoopPinCmd.ValidArgsFunction = completeSwoopRoots
+	_ = swoopPinCmd.RegisterFlagCompletionFunc("dir", completeSwoopDirs)
 	swoopCmd.AddCommand(swoopPinCmd)
 }
