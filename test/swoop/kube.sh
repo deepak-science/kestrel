@@ -213,6 +213,31 @@ assert_contains "drift plans read-only, to a planfile outside the root" "TF plan
 assert_contains "drift plans the bound root with its context" "plan.tfplan | KUBE_CTX=admin@my-cluster " "$out"
 assert_contains "drift plans the unbound root without one" "| KUBE_CTX=<unset> KUBE_CONFIG_PATH=<unset>" "$out"
 
+out=$(run "$KEST" drift 'k8s/*')
+assert_contains "drift glob plans the roots it matches" "plan.tfplan | KUBE_CTX=admin@my-cluster " "$out"
+assert_not_contains "drift glob leaves the other roots out" "| KUBE_CTX=<unset> KUBE_CONFIG_PATH=<unset>" "$out"
+
+out=$(run "$KEST" drift --target nowhere)
+assert_contains "drift --target typo is an error" '--target "nowhere" matched no' "$out"
+out=$(run "$KEST" drift 'nope/*')
+assert_contains "drift name typo is an error" '"nope/*" matched no' "$out"
+
+if command -v git >/dev/null; then
+  gproj=$(mkproject)
+  export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+  (cd "$gproj" && git init -q -b main && git add . && git commit -q -m init)
+  : >"$TF_LOG_FILE"
+  out=$(cd "$gproj" && "$KEST" drift --changed=HEAD 2>&1 && echo "exit=0" || echo "exit=$?")
+  assert_contains "drift --changed with nothing changed says so" "nothing changed; nothing to check" "$out"
+  assert_contains "drift --changed with nothing changed exits 0" "exit=0" "$out"
+  assert_not_contains "drift --changed with nothing changed plans nothing" "TF plan" "$(cat "$TF_LOG_FILE")"
+
+  echo '# edit' >>"$gproj/network/main.tf"
+  out=$(proj=$gproj run "$KEST" drift --changed=HEAD)
+  assert_contains "drift --changed plans the changed root" "| KUBE_CTX=<unset> KUBE_CONFIG_PATH=<unset>" "$out"
+  assert_not_contains "drift --changed leaves unchanged roots out" "KUBE_CTX=admin@my-cluster" "$out"
+fi
+
 echo
 echo "▶ config validation"
 

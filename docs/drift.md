@@ -120,8 +120,18 @@ On top of that:
 - `--json` prints the results as a [JSON document](#json-output) instead of the table
 
 A name, `--dir` or `--target` that matches nothing is an error, so a typo can't
-shrink the sweep to whatever is left and report it clean. An exclusion that
-matches nothing is an error too.
+shrink the sweep to whatever is left and report it clean. That holds with
+`--changed` too: the name and filters are checked against everything first,
+and only then narrowed to what changed. An empty `--changed` selection is the
+normal case in CI and exits 0. An exclusion that matches nothing is an error too.
+
+`--changed` combines with a name or `--target`, so CI can sweep just the
+changed roots of one cluster:
+
+```sh
+kestci drift --init --changed=origin/main --target eks-dev
+kestci drift --init --changed 'live/*'
+```
 
 ### Exclusions
 
