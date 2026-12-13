@@ -241,6 +241,7 @@ func init() {
 	deployCmd.Flags().BoolVar(&deployList, "list", false, "print the apps that would be deployed (all, or narrowed by --target / --changed) and deploy nothing")
 	deployCmd.Flags().BoolVar(&deployJSON, "json", false, "with --list, print a JSON array, e.g. for a job matrix")
 	deployCmd.Flags().BoolVar(&deployDiff, "diff", false, "preview changes (kubectl diff / helm --dry-run) without applying")
+	_ = deployCmd.Flags().MarkDeprecated("diff", "use 'kestci diff'")
 	deployCmd.Flags().BoolVar(&deployWait, "wait", true, "after a manifest apply, wait for the Deployments/StatefulSets/DaemonSets it changed to roll out and print each workload's images (--wait=false to skip)")
 	deployCmd.Flags().BoolVar(&deployWaitAll, "wait-all", false, "with --wait, wait on every workload in the manifests and fail on any that isn't ready, changed or not")
 	deployCmd.Flags().StringSliceVar(&deployOnly, "only", nil, "apply only these files of the app's manifest dir, named with or without the extension (repeatable or comma-separated); the deploy record marks the deploy partial, and nothing is pruned")

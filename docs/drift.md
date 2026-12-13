@@ -107,7 +107,7 @@ Both checks only report. Nothing in a sweep deletes anything.
 - `--changed[=<ref>]` checks only what changed since the merge-base or `<ref>`;
   when nothing did, drift says so and exits 0
 - the earlier `--only terraform|deploys` and `--dir <top-level dir>` still
-  work, hidden
+  work, hidden, and print a deprecation warning
 
 On top of that:
 

@@ -49,8 +49,8 @@ The app is an exact name, a glob (a batch), or a substring, which asks first.
 Use --all to deploy every app (optionally filtered by --target), --changed for
 only the apps whose inputs changed in git (--changed=applied: since each was
 last deployed, going by its deploy record), --list to print that selection
-without deploying, --diff for a read-only preview (kubectl diff / helm
---dry-run), and --force to bypass guards.
+without deploying, and --force to bypass guards. kest diff is the read-only
+preview (kubectl diff / helm --dry-run).
 A batch (--all, --changed) keeps going past a failed app, prints a summary,
 and exits non-zero if any failed.
 Args after -- are passed through to helm/kubectl.`,
@@ -338,6 +338,7 @@ func init() {
 	deployCmd.Flags().BoolVar(&deployList, "list", false, "print the apps that would be deployed (all, or narrowed by --target / --changed) and deploy nothing")
 	deployCmd.Flags().BoolVar(&deployJSON, "json", false, "with --list, print a JSON array")
 	deployCmd.Flags().BoolVar(&deployDiff, "diff", false, "preview changes (kubectl diff / helm --dry-run) without applying")
+	_ = deployCmd.Flags().MarkDeprecated("diff", "use 'kest diff'")
 	deployCmd.Flags().BoolVar(&deployWait, "wait", true, "after a manifest apply, wait for the Deployments/StatefulSets/DaemonSets it changed to roll out and print each workload's images (--wait=false to skip)")
 	deployCmd.Flags().BoolVar(&deployWaitAll, "wait-all", false, "with --wait, wait on every workload in the manifests and fail on any that isn't ready, changed or not")
 	deployCmd.Flags().StringSliceVar(&deployOnly, "only", nil, "apply only these files of the app's manifest dir, named with or without the extension (repeatable or comma-separated); the deploy record marks the deploy partial, and nothing is pruned")
