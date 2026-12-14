@@ -10,11 +10,16 @@ import (
 )
 
 // Environment variables the hashicorp kubernetes/helm providers and the common kubectl providers read.
+// KUBECONFIG is for kubectl run from a local-exec.
 const (
 	envKubeCtx         = "KUBE_CTX"
 	envKubeConfigPath  = "KUBE_CONFIG_PATH"
 	envKubeConfigPaths = "KUBE_CONFIG_PATHS"
+	envKubeconfig      = "KUBECONFIG"
 )
+
+// kubeEnvNames is the kube env a saved plan records and checks.
+var kubeEnvNames = []string{envKubeCtx, envKubeConfigPath, envKubeConfigPaths, envKubeconfig}
 
 // terraformEnv is the environment kest adds for a root's terraform run.
 // AWS_PROFILE is left out under ambient credentials; the kube context is set under both postures, matching `--kube-context` on deploys.
@@ -48,10 +53,14 @@ func buildEnv(res Resolution, ambient bool, lookup func(string) (string, bool)) 
 		if err := conflict(envKubeConfigPath, res.Kube.Kubeconfig); err != nil {
 			return nil, err
 		}
+		if err := conflict(envKubeconfig, res.Kube.Kubeconfig); err != nil {
+			return nil, err
+		}
 		if v, ok := lookup(envKubeConfigPaths); ok && v != "" {
 			return nil, fmt.Errorf("%s=%s is set, but this root is bound to target %q, which uses kubeconfig %s; unset it", envKubeConfigPaths, v, res.Target, res.Kube.Kubeconfig)
 		}
 		env[envKubeConfigPath] = res.Kube.Kubeconfig
+		env[envKubeconfig] = res.Kube.Kubeconfig
 		return env, nil
 	}
 	for _, name := range []string{envKubeConfigPath, envKubeConfigPaths} {
@@ -60,6 +69,7 @@ func buildEnv(res Resolution, ambient bool, lookup func(string) (string, bool)) 
 		}
 	}
 	// terraform runs in the root's directory, so a relative $KUBECONFIG entry must be resolved here.
+	// These paths come from the caller's own KUBECONFIG (or the default), so rewriting it is not a conflict.
 	paths := kubeconfig.ConfigPaths()
 	for i, p := range paths {
 		if abs, err := filepath.Abs(p); err == nil {
@@ -71,13 +81,14 @@ func buildEnv(res Resolution, ambient bool, lookup func(string) (string, bool)) 
 	} else {
 		env[envKubeConfigPaths] = strings.Join(paths, string(filepath.ListSeparator))
 	}
+	env[envKubeconfig] = strings.Join(paths, string(filepath.ListSeparator))
 	return env, nil
 }
 
-// kubeEnvSeen is the KUBE_* settings terraform receives: kest's own, else the caller's.
+// kubeEnvSeen is the kube settings terraform receives: kest's own, else the caller's.
 func kubeEnvSeen(env map[string]string, lookup func(string) (string, bool)) map[string]string {
 	seen := map[string]string{}
-	for _, name := range []string{envKubeCtx, envKubeConfigPath, envKubeConfigPaths} {
+	for _, name := range kubeEnvNames {
 		if v := env[name]; v != "" {
 			seen[name] = v
 		} else if v, ok := lookup(name); ok && v != "" {
