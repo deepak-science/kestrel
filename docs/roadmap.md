@@ -317,7 +317,7 @@ Dependabot's gomod updates touch `go.mod` / `go.sum` but not `gomod2nix.toml`, s
 
 ## `swoop list` AWS column should reflect what apply actually uses
 
-**DONE.** `swoop list`, the TUI, `kest swoop` and `kestci` all resolve through `swoop.EffectiveProfiles` (provider profile plus the S3-backend `assume_role` fallback). Open: mark backend-only resolution distinctly (e.g. `homelab (state)`), since it's the state profile, not necessarily a provider one.
+**DONE.** `swoop list`, the TUI, `kest swoop` and `kestci` all resolve through `swoop.EffectiveProfiles` (provider profile plus the S3-backend `assume_role` fallback). Backend-only resolution shows as `<profile> (state)` (e.g. `dev-admin (state)`) in `swoop list` and the TUI, since it's the state profile, not necessarily a provider one; `--json` and the injected `AWS_PROFILE` are unchanged.
 
 ## Project-config bootstrap (`kest config init`)
 
