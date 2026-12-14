@@ -214,20 +214,24 @@ func (m swoopTUIModel) viewRootPicker() string {
 
 		// Pre-compute row data for column width calculation.
 		type tuiRow struct {
-			path, dirTag, ver, activity, modified string
-			initialized, dirty                    bool
+			path, dirTag, target, ver, activity, modified string
+			initialized, dirty                            bool
 		}
 		rows := make([]tuiRow, end-start)
-		maxPath, maxDirTag, maxVer, maxActivity := 0, 0, 0, 0
+		maxPath, maxDirTag, maxTarget, maxVer, maxActivity := 0, 0, 0, 0, 0
 		for i := start; i < end; i++ {
 			r := m.filtered[i]
 			row := tuiRow{
 				path:        r.Path,
 				initialized: r.Initialized,
 				dirty:       r.GitDirty,
+				target:      "-",
 				ver:         "-",
 				activity:    swoop.LastActivity(m.state, r.Path),
 				modified:    "-",
+			}
+			if t := cfg.RootTarget(r.Path); t != "" {
+				row.target = t
 			}
 			if r.TFVersion != "" {
 				row.ver = r.TFVersion
@@ -248,6 +252,9 @@ func (m swoopTUIModel) viewRootPicker() string {
 			bracketed := fmt.Sprintf("[%s]", row.dirTag)
 			if len(bracketed) > maxDirTag {
 				maxDirTag = len(bracketed)
+			}
+			if len(row.target) > maxTarget {
+				maxTarget = len(row.target)
 			}
 			if len(row.ver) > maxVer {
 				maxVer = len(row.ver)
@@ -277,8 +284,14 @@ func (m swoopTUIModel) viewRootPicker() string {
 			paddedPath := fmt.Sprintf("%-*s", maxPath, row.path)
 			dirLabel := fmt.Sprintf("[%s]", row.dirTag)
 			paddedDir := fmt.Sprintf("%-*s", maxDirTag, dirLabel)
+			paddedTarget := fmt.Sprintf("%-*s", maxTarget, row.target)
 			paddedVer := fmt.Sprintf("%-*s", maxVer, row.ver)
 			paddedActivity := fmt.Sprintf("%-*s", maxActivity, row.activity)
+
+			target := paddedTarget
+			if row.target == "-" {
+				target = swoopDimStyle.Render(paddedTarget)
+			}
 
 			ver := paddedVer
 			if row.ver == "-" {
@@ -295,12 +308,13 @@ func (m swoopTUIModel) viewRootPicker() string {
 				modified = swoopDimStyle.Render(row.modified)
 			}
 
-			line := fmt.Sprintf("%s%s%s %s  %s  %s  %s  %s",
+			line := fmt.Sprintf("%s%s%s %s  %s  %s  %s  %s  %s",
 				cursor,
 				init,
 				dirty,
 				paddedPath,
 				paddedDir,
+				target,
 				ver,
 				activity,
 				modified,
