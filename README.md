@@ -171,6 +171,7 @@ helm:
 #       set: {}                       # helm --set key=value overrides
 #       server_side: true             # manifests: server-side apply as field manager kest
 #       deploy_scripts: null          # null inherits helm.deploy_scripts; [] skips them
+#       post_deploy_scripts: []       # run after a successful apply and its rollout wait
 #       snapshot_on_deploy: null      # null inherits snapshot.on_deploy
 #       snapshot_class: ""            # empty = each driver's default (or only) class
 #       snapshot_skip: []             # PVC globs, or namespace/name, to leave out

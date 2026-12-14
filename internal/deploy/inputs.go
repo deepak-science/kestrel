@@ -22,7 +22,7 @@ type inputs struct {
 	// chart is a local chart directory, read recursively. Empty for a chart that isn't in this repo.
 	chart string
 	// values and scripts are in the order config gives them.
-	values, scripts []string
+	values, scripts, postScripts []string
 }
 
 func deployInputs(cfg *config.Config, d config.Deploy) inputs {
@@ -41,6 +41,9 @@ func deployInputs(cfg *config.Config, d config.Deploy) inputs {
 	for _, p := range cfg.EffectiveDeployScriptsForDeploy(d) {
 		in.scripts = append(in.scripts, resolve(p))
 	}
+	for _, p := range d.PostDeployScripts {
+		in.postScripts = append(in.postScripts, resolve(p))
+	}
 	return in
 }
 
@@ -57,7 +60,7 @@ func (in inputs) has(file string) bool {
 	if in.chart != "" && (file == in.chart || strings.HasPrefix(file, in.chart+string(filepath.Separator))) {
 		return true
 	}
-	return slices.Contains(in.values, file) || slices.Contains(in.scripts, file)
+	return slices.Contains(in.values, file) || slices.Contains(in.scripts, file) || slices.Contains(in.postScripts, file)
 }
 
 // inputFile is one input on disk, labelled without reference to where the project is checked out.
@@ -124,6 +127,9 @@ func (in inputs) files() ([]inputFile, error) {
 	}
 	for i, p := range in.scripts {
 		out = append(out, inputFile{fmt.Sprintf("scripts/%d", i), p})
+	}
+	for i, p := range in.postScripts {
+		out = append(out, inputFile{fmt.Sprintf("post_scripts/%d", i), p})
 	}
 	return out, nil
 }

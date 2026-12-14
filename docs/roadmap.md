@@ -223,14 +223,10 @@ Scripts around `terraform apply` on a root, as `deploy_scripts` run before a dep
 
 ### Deploy scripts: same treatment
 
-Deploy scripts predate target resolution and don't match the above. No known consumer uses them, so the fixes below can change behaviour freely, and the two features can be designed as one.
+**DONE** ([deploy.md](deploy.md#deploy-scripts)): scripts run from the project root with the target's kube context, kubeconfig and AWS profile in the environment, one run loop serves kest and kestci, and `post_deploy_scripts` run after a successful apply and its rollout wait. Open:
 
-- **No resolved environment.** They run as `bash <script>` with the caller's environment: no kube context, kubeconfig or AWS profile for the deploy's target. A migration script has to find the cluster on its own, and can find a different one than the deploy uses.
-- **Working directory.** Config documents paths as relative to the project root, but the path is passed as written and the script runs in the caller's directory. Unverified from a subdirectory; resolve against the project root and run there.
-- **Two call sites.** The run loop is in `cmd/deploy.go` and again in `cmd/kestci/deploy.go`. Move it into `internal/deploy` beside `Execute`.
-- **Pre-only.** If roots get post-apply scripts, deploys want the matching post-deploy list (after the rollout wait).
-- **`helm.deploy_scripts` covers manifest deploys too.** The key's place under `helm:` is historical. With no users it can simply move.
-- **Or remove them.** If apply scripts never find a use case either, unused deploy scripts are a candidate for deletion rather than repair: they cost a fingerprint input, a `--changed` input and a symlink check.
+- **`helm.deploy_scripts` covers manifest deploys too.** The key's place under `helm:` is historical, and could move.
+- **Post-deploy scripts aren't inherited.** No global list yet; add one if a shared post step appears.
 
 ## One command line for `kest` and `kestci`
 

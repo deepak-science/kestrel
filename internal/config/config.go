@@ -133,6 +133,8 @@ type Deploy struct {
 	// DeployScripts overrides the top-level helm.deploy_scripts for this
 	// deploy. nil = inherit; [] = skip.
 	DeployScripts *[]string `yaml:"deploy_scripts,omitempty"`
+	// PostDeployScripts run after a successful apply, and after its rollout wait. Not inherited.
+	PostDeployScripts []string `yaml:"post_deploy_scripts,omitempty"`
 	// SnapshotClass is the VolumeSnapshotClass for `kest snapshot` / `deploy --snapshot`.
 	// Empty picks, per PVC, the default (or only) class for its storage driver.
 	SnapshotClass string `yaml:"snapshot_class,omitempty"`
