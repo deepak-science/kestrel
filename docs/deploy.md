@@ -62,6 +62,7 @@ Fields, per deploy:
 | `namespace` | both | `--namespace` (+ `--create-namespace` for helm) |
 | `target` | both | **required** — key in `targets:` |
 | `deploy_scripts` | both | override `helm.deploy_scripts` (`nil` = inherit, `[]` = skip) |
+| `post_deploy_scripts` | both | scripts run after a successful apply and its rollout wait; not inherited ([below](#deploy-scripts)) |
 | `snapshot_class` | both | VolumeSnapshotClass for `kest snapshot` / `--snapshot` (default: per-driver default class) |
 | `snapshot_skip` | both | PVCs to leave out of snapshots: globs on the PVC name, or `namespace/name` |
 | `snapshot_keep` | both | keep the newest N ready kest snapshots per PVC and delete older ones (default: top-level `snapshot.keep`; unset or `0` keeps all) |
@@ -113,7 +114,7 @@ kest deploy gitea --force            # bypass guards (CI-only, clean-worktree, b
 
 - its manifest directory: `.yaml`, `.yml` and `.json` files directly in it, which is what `kubectl apply -f` reads. Other files and subdirectories don't count.
 - a local chart directory, recursively. A chart with `repo:` or an `oci://` ref isn't in the repo.
-- its `values:` files and its deploy scripts, including inherited `helm.deploy_scripts`.
+- its `values:` files and its deploy scripts, including inherited `helm.deploy_scripts` and its `post_deploy_scripts`.
 - its own `.kestconfig` entry and its target's, compared field by field with the config at the ref. This is how a bumped `version:` on a third-party chart is seen. Snapshot settings don't count, since they change no object.
 
 What a deploy script reads isn't tracked, only the script itself.
@@ -404,6 +405,35 @@ What changes compared with client-side apply:
 For a deploy last applied client-side, the first server-side run is usually a no-op: kubectl hands the client-side `last-applied` ownership to `kest`. The exception is an atomic field whose live value has server defaults filled in, such as a StatefulSet's `volumeClaimTemplates` (the API adds `volumeMode: Filesystem`). Then apply and `--diff` fail with `conflict with "kubectl-client-side-apply"`, and kest says so. Preview with `--diff --force-conflicts` (empty when only ownership moves), then apply once with `--force-conflicts`; later runs need neither.
 
 Don't switch back to client-side afterwards. Client-side apply on a server-side-managed object warns about the missing annotation and re-adds it.
+
+### Deploy scripts
+
+`deploy_scripts` run before an apply, after the pre-deploy snapshot; `post_deploy_scripts` run after it succeeds, and after the rollout wait. `--diff` runs neither, and `--confirm` runs them only after you say yes. Each runs as `bash <script>` from the project root, with paths resolved against it, and stops the deploy at the first failure. A pre-deploy failure stops it before the apply. A post-deploy failure comes after it: the deploy reports `<app> deployed, but post-deploy script … failed`, exits non-zero, counts as failed in a batch, and skips snapshot retention.
+
+Scripts get the deploy's target, not the caller's ambient cluster:
+
+| Variable | Value |
+|---|---|
+| `KEST_DEPLOY`, `KEST_TARGET` | the deploy and its target |
+| `KEST_SCRIPT_PHASE` | `pre` or `post` |
+| `KUBE_CTX` | the target's context; empty means the current context |
+| `KUBECONFIG` | the target's `kubeconfig:`, when it sets one; otherwise the caller's is left alone |
+| `AWS_PROFILE` | the target's profile, as for the apply (kest only; kestci keeps ambient credentials) |
+
+kubectl reads no context from the environment, so a script passes it: `kubectl --context "$KUBE_CTX" …`.
+
+A post-deploy script suits a step the apply can't express. Restarting a workload whose config file changed, when the program only reads it at startup:
+
+```bash
+# Restart the exporter only when its ConfigMap changed since the last restart.
+set -euo pipefail
+k() { kubectl --context "$KUBE_CTX" -n monitoring "$@"; }
+want=$(k get configmap exporter -o jsonpath='{.data}' | sha256sum | cut -c1-16)
+have=$(k get deploy exporter -o jsonpath='{.spec.template.metadata.annotations.example\.com/config-hash}')
+[ "$want" = "$have" ] || k patch deploy exporter -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"example.com/config-hash\":\"$want\"}}}}}"
+```
+
+Script files count as deploy inputs for `--changed` and the fingerprint; what a script reads doesn't.
 
 ### Volume snapshots (`kest snapshot`, `--snapshot`)
 

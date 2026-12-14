@@ -226,6 +226,7 @@ func symlinkedInputs(cfg *config.Config, names []string) map[string][]string {
 	for _, name := range names {
 		d := cfg.Deploys[name]
 		inputs := append(slices.Clone(d.Values), cfg.EffectiveDeployScriptsForDeploy(d)...)
+		inputs = append(inputs, d.PostDeployScripts...)
 		if d.Manifests != "" {
 			inputs = append(inputs, d.Manifests)
 			entries, _ := os.ReadDir(cfg.ProjectPath(d.Manifests))

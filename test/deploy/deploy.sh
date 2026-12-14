@@ -292,6 +292,31 @@ if [[ -n $KESTCI && -x $KESTCI ]]; then
   assert_contains "kestci --only narrows the diff" "KUBECTL diff -f k8s-manifests/gitea/10-app.yaml" "$out"
 fi
 
+echo
+echo "▶ deploy scripts run around the apply, from the project root, with the target's context"
+proj=$(mkproject)
+mkdir -p "$proj/scripts" "$proj/sub"
+for phase in pre post; do
+  # shellcheck disable=SC2016 # expanded when the script runs, not here
+  printf 'echo "SCRIPT %s $KEST_SCRIPT_PHASE $KEST_DEPLOY ctx=$KUBE_CTX pwd=$PWD"\n' "$phase" >"$proj/scripts/$phase.sh"
+done
+cat >>"$proj/.kestconfig" <<'EOF'
+helm:
+  deploy_scripts: [scripts/pre.sh]
+EOF
+sed -i 's|^    manifests: k8s-manifests/gitea$|&\n    post_deploy_scripts: [scripts/post.sh]|' "$proj/.kestconfig"
+out=$(cd "$proj/sub" && "$KEST" deploy gitea --force 2>&1 || true)
+assert_contains "pre-deploy script runs with the target context" "SCRIPT pre pre gitea ctx=my-cluster pwd=$proj" "$out"
+assert_contains "post-deploy script runs with the target context" "SCRIPT post post gitea ctx=my-cluster pwd=$proj" "$out"
+order=$(grep -o -E 'SCRIPT pre|KUBECTL apply -f k8s-manifests/gitea|SCRIPT post' <<<"$out" | head -3 | tr '\n' ',')
+assert_contains "pre, apply, post in order" "SCRIPT pre,KUBECTL apply -f k8s-manifests/gitea,SCRIPT post," "$order"
+out=$(cd "$proj" && "$KEST" deploy gitea --diff 2>&1 || true)
+assert_not_contains "--diff runs no scripts" "SCRIPT" "$out"
+echo 'exit 4' >"$proj/scripts/post.sh"
+out=$(cd "$proj" && "$KEST" deploy gitea --force 2>&1) && rc=0 || rc=$?
+assert_contains "a failed post-deploy script fails the deploy" "gitea deployed, but post-deploy script scripts/post.sh failed" "$out"
+assert_contains "and exits non-zero" "rc=1" "rc=$rc"
+
 # ── summary ──────────────────────────────────────────────────────────────────
 echo
 printf "%d passed, %d failed\n" "$pass" "$fail"

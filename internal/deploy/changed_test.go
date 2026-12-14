@@ -17,7 +17,7 @@ func changedCfg(dir string) *config.Config {
 		Sources: config.Sources{Project: filepath.Join(dir, ".kestconfig")},
 		Helm:    config.HelmConfig{DeployScripts: []string{"scripts/shared.sh"}},
 		Deploys: map[string]config.Deploy{
-			"web":    {Target: "dev", Manifests: "k8s/web"},
+			"web":    {Target: "dev", Manifests: "k8s/web", PostDeployScripts: []string{"scripts/after.sh"}},
 			"local":  {Target: "dev", Chart: "charts/app", Values: []string{"deploys/local.yaml"}, DeployScripts: &scripts},
 			"remote": {Target: "dev", Chart: "charts/app", Repo: "https://charts.example.com", Version: "1.0.0"},
 			"oci":    {Target: "dev", Chart: "oci://registry.example.com/charts/app"},
@@ -43,6 +43,7 @@ func TestChangedDeploys_Files(t *testing.T) {
 		{"scripts/migrate.sh", "local"},
 		// Inherited helm.deploy_scripts; local overrides them.
 		{"scripts/shared.sh", "oci,remote,web"},
+		{"scripts/after.sh", "web"},
 		{"docs/notes.md", ""},
 	} {
 		got := changedDeploys(cfg, nil, nil, false, names, []string{filepath.Join(dir, tc.file)})
@@ -90,6 +91,11 @@ func TestChangedDeploys_Config(t *testing.T) {
 			old.Targets["dev"] = config.TargetConfig{Cluster: "eks-dev", Snapshot: config.TargetSnapshotConfig{SkipStorageClasses: []string{"nfs"}}}
 		}, ""},
 		{"inherited deploy scripts", func(old *config.Config) { old.Helm.DeployScripts = nil }, "oci,remote,web"},
+		{"post-deploy scripts", func(old *config.Config) {
+			d := old.Deploys["web"]
+			d.PostDeployScripts = nil
+			old.Deploys["web"] = d
+		}, "web"},
 	} {
 		cfg := changedCfg(dir)
 		var old *config.Config

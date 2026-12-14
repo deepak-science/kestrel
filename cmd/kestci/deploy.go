@@ -10,7 +10,6 @@ import (
 	"github.com/deepak-science/kestrel/internal/config"
 	"github.com/deepak-science/kestrel/internal/deploy"
 	"github.com/deepak-science/kestrel/internal/guard"
-	"github.com/deepak-science/kestrel/internal/runner"
 	"github.com/spf13/cobra"
 )
 
@@ -163,17 +162,20 @@ func ciDeploySingleApp(name string, extra []string) error {
 					return nil, fmt.Errorf("pre-deploy snapshot: %w", err)
 				}
 			}
-			for _, script := range cfg.EffectiveDeployScriptsForDeploy(d) {
-				fmt.Fprintf(os.Stderr, "info: running deploy script %s\n", script)
-				if err := runner.Run("bash", script); err != nil {
-					return nil, fmt.Errorf("deploy script %s failed: %w", script, err)
-				}
+			if err := deploy.RunScripts(cfg, name, d, res, deploy.Policy{Ambient: true}, deploy.PhasePre, cfg.EffectiveDeployScriptsForDeploy(d)); err != nil {
+				return nil, err
 			}
 		}
 		return deploy.Execute(cfg, name, d, res, action, pol, extra)
 	}()
 	if err = rec.Close(cfg, d, result, err); err != nil {
 		return err
+	}
+	if action == deploy.ActionApply {
+		// After the record and the rollout wait; a failure leaves the snapshots unpruned.
+		if err := deploy.RunScripts(cfg, name, d, res, deploy.Policy{Ambient: true}, deploy.PhasePost, d.PostDeployScripts); err != nil {
+			return fmt.Errorf("%s deployed, but %w", name, err)
+		}
 	}
 	// Only after a successful apply, so retries of a failing deploy can't rotate out the last good snapshots.
 	if snapshotted && keep > 0 {

@@ -11,7 +11,6 @@ import (
 	"github.com/deepak-science/kestrel/internal/cli"
 	"github.com/deepak-science/kestrel/internal/config"
 	"github.com/deepak-science/kestrel/internal/deploy"
-	"github.com/deepak-science/kestrel/internal/runner"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
@@ -173,7 +172,7 @@ func deploySingleApp(name string, extra []string) error {
 					return nil, fmt.Errorf("pre-deploy snapshot: %w", err)
 				}
 			}
-			if err := runDeployScripts(name, cfg.EffectiveDeployScriptsForDeploy(d)); err != nil {
+			if err := deploy.RunScripts(cfg, name, d, res, deploy.Policy{}, deploy.PhasePre, cfg.EffectiveDeployScriptsForDeploy(d)); err != nil {
 				return nil, err
 			}
 		}
@@ -182,6 +181,12 @@ func deploySingleApp(name string, extra []string) error {
 	}()
 	if err = rec.Close(cfg, d, result, err); err != nil {
 		return err
+	}
+	if action == deploy.ActionApply {
+		// After the record and the rollout wait; a failure leaves the snapshots unpruned.
+		if err := deploy.RunScripts(cfg, name, d, res, deploy.Policy{}, deploy.PhasePost, d.PostDeployScripts); err != nil {
+			return fmt.Errorf("%s deployed, but %w", name, err)
+		}
 	}
 	// Only after a successful apply, so retries of a failing deploy can't rotate out the last good snapshots.
 	if snapshotted && keep > 0 {
@@ -318,17 +323,6 @@ func removeEntry(entry config.Removed) error {
 	}
 	if err := deploy.Remove(cfg, entry, deploy.Policy{}, false); err != nil {
 		return fmt.Errorf("remove %s: %w", entry.Deploy, err)
-	}
-	return nil
-}
-
-func runDeployScripts(name string, scripts []string) error {
-	for _, script := range scripts {
-		slog.Info("running deploy script", "deploy", name, "script", script)
-		fmt.Fprintf(os.Stderr, "info: running deploy script %s\n", script)
-		if err := runner.Run("bash", script); err != nil {
-			return fmt.Errorf("deploy script %s failed: %w", script, err)
-		}
 	}
 	return nil
 }

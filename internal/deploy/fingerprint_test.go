@@ -35,6 +35,7 @@ func fingerprintTree(t *testing.T) (string, *config.Config) {
 		"deploys/local.yaml":                   "replicas: 1\n",
 		"scripts/migrate.sh":                   "#!/bin/sh\n",
 		"scripts/shared.sh":                    "#!/bin/sh\n",
+		"scripts/after.sh":                     "#!/bin/sh\n",
 	})
 	return dir, changedCfg(dir)
 }
@@ -76,6 +77,7 @@ func TestFingerprint_Files(t *testing.T) {
 		{"scripts/migrate.sh", "local"},
 		// An unpinned chart stays unpinned whatever its scripts do.
 		{"scripts/shared.sh", "remote,web"},
+		{"scripts/after.sh", "web"},
 		{"docs/notes.md", ""},
 	} {
 		p := filepath.Join(dir, tc.file)
