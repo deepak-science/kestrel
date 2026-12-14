@@ -194,6 +194,7 @@
                 pkgs.kestci
                 pkgs.bash
                 pkgs.gnused
+                pkgs.git
               ];
             }
             ''

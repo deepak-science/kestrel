@@ -112,12 +112,11 @@ func (p Posture) sweepPicked(pk Picked, flags DriftFlags) ([]drift.Item, error) 
 			return nil, err
 		}
 	}
-	cfg := p.Config()
-	filter := drift.Filter{Only: pk.only(), ExcludeRoots: flags.ExcludeRoots, ExcludeDeploys: flags.ExcludeDeploys, CI: p.CI()}
-	sel, err := drift.Select(cfg, pk.All, pk.Roots, pk.Deploys, filter)
+	sel, err := sweepSelection(p, pk, flags)
 	if err != nil {
 		return nil, err
 	}
+	cfg := p.Config()
 	if err := p.login(p.sweepProfiles(sel)); err != nil {
 		return nil, err
 	}
@@ -131,6 +130,12 @@ func (p Posture) sweepPicked(pk Picked, flags DriftFlags) ([]drift.Item, error) 
 		Ignore:      sel.Ignore,
 	}.Run(sel.Roots, sel.Deploys)
 	return append(items, sel.Skipped...), nil
+}
+
+// sweepSelection applies drift exclusions to what a Selector picked.
+func sweepSelection(p Posture, pk Picked, flags DriftFlags) (drift.Selection, error) {
+	filter := drift.Filter{Only: pk.only(), ExcludeRoots: flags.ExcludeRoots, ExcludeDeploys: flags.ExcludeDeploys, CI: p.CI()}
+	return drift.Select(p.Config(), pk.All, pk.Roots, pk.Deploys, filter)
 }
 
 func (p Posture) sweepProfiles(sel drift.Selection) []string {
