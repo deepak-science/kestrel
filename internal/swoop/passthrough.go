@@ -19,8 +19,8 @@ func SplitPassthrough(args []string, dash int) (positional, extra []string) {
 
 // managedFlags are set by kest itself, or would skip the review a saved plan gives.
 var managedFlags = map[string]string{
-	"out":          "use --out",
-	"auto-approve": "review with plan --out, then apply --plan",
+	"out":          "use --save",
+	"auto-approve": "review with plan --save, then apply --saved",
 	"chdir":        "kest already runs terraform in the root's directory",
 }
 

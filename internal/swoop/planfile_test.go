@@ -37,7 +37,7 @@ func TestCheckPlan_Fresh(t *testing.T) {
 func TestCheckPlan_Missing(t *testing.T) {
 	root := planRoot(t)
 	_, err := CheckPlan(root, Resolution{Effective: ""}, nil)
-	if err == nil || !strings.Contains(err.Error(), "kest swoop plan live/dev --out") {
+	if err == nil || !strings.Contains(err.Error(), "kest plan live/dev --save") {
 		t.Fatalf("want missing-plan error with replan command, got %v", err)
 	}
 }

@@ -35,7 +35,7 @@ func TestCheckPassthrough(t *testing.T) {
 		{args: []string{"--", "-unchecked.tfplan"}, wantErr: `"--"`},
 		{args: []string{"-auto-approve"}, wantErr: "-auto-approve"},
 		{args: []string{"--auto-approve=true"}, wantErr: "-auto-approve"},
-		{args: []string{"-out=x.tfplan"}, wantErr: "use --out"},
+		{args: []string{"-out=x.tfplan"}, wantErr: "use --save"},
 		{args: []string{"-chdir=../other"}, wantErr: "-chdir"},
 	}
 	for _, tt := range tests {

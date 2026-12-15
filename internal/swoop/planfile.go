@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// PlanPath is where `swoop plan --out` writes a root's planfile.
+// PlanPath is where `plan --save` writes a root's planfile.
 // .terraform/ is conventionally gitignored, which matters: planfiles hold sensitive values in plaintext.
 func PlanPath(root Root) string {
 	return filepath.Join(root.AbsPath, ".terraform", "kest.tfplan")
@@ -145,10 +145,10 @@ func writePlanMeta(root Root, res Resolution, kubeEnv map[string]string) error {
 
 // CheckPlan returns the saved plan's metadata, or an error if the planfile is missing or was made from different inputs.
 func CheckPlan(root Root, res Resolution, kubeEnv map[string]string) (planMeta, error) {
-	replan := fmt.Sprintf("re-run: kest swoop plan %s --out", root.Path)
+	replan := fmt.Sprintf("re-run: kest plan %s --save", root.Path)
 	if _, err := os.Stat(PlanPath(root)); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return planMeta{}, fmt.Errorf("no saved plan for %s — run: kest swoop plan %s --out", root.Path, root.Path)
+			return planMeta{}, fmt.Errorf("no saved plan for %s — run: kest plan %s --save", root.Path, root.Path)
 		}
 		return planMeta{}, err
 	}

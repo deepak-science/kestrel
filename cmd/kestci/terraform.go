@@ -158,9 +158,7 @@ func init() {
 	for _, c := range []*cobra.Command{tfInitCmd, tfPlanCmd, tfApplyCmd} {
 		posture.SelectorFlags(c, &tfSel, cli.KindRoots, cli.AliasDir)
 	}
-	tfPlanCmd.Flags().BoolVar(&tfSavePlan, "out", false, "save the plan to .terraform/kest.tfplan for apply --plan")
-	tfPlanCmd.Flags().BoolVar(&tfSummary, "summary", false, "print a resource-level summary instead of the full plan (implies --out)")
-	tfApplyCmd.Flags().BoolVar(&tfApplyPlan, "plan", false, "apply the saved plan from plan --out instead of re-planning")
+	cli.SavedPlanFlags(tfPlanCmd, tfApplyCmd, &tfSavePlan, &tfSummary, &tfApplyPlan)
 
 	rootCmd.AddCommand(tfInitCmd)
 	rootCmd.AddCommand(tfPlanCmd)

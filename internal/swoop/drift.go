@@ -37,7 +37,7 @@ func DriftPlan(cfg *config.Config, root Root, res Resolution, pol Policy) (Drift
 	if !root.Initialized {
 		return DriftResult{}, errors.New("not initialized (run kest swoop init, or drift --init)")
 	}
-	// Outside the root: .terraform/kest.tfplan may be a reviewed plan waiting for `apply --plan`.
+	// Outside the root: .terraform/kest.tfplan may be a reviewed plan waiting for `apply --saved`.
 	// Planfiles hold sensitive values in plaintext, so the directory is private and removed on return.
 	tmp, err := os.MkdirTemp("", "kest-drift-")
 	if err != nil {

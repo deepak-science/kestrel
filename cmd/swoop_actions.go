@@ -52,8 +52,8 @@ var swoopPlanCmd = &cobra.Command{
 
 ` + rootSelection + `
 
-Use --out to save the plan to .terraform/kest.tfplan in each root, for
-"kest apply --plan". --summary prints one line per changed resource
+Use --save to save the plan to .terraform/kest.tfplan in each root, for
+"kest apply --saved". --summary prints one line per changed resource
 (with changed attributes) instead of the full plan, and also saves it.`,
 	Args: targetArgs,
 	RunE: swoopActionRunE("plan"),
@@ -66,7 +66,7 @@ var swoopApplyCmd = &cobra.Command{
 
 ` + rootSelection + `
 
-Use --plan to apply the plan saved by "kest plan --out" instead of
+Use --saved to apply the plan saved by "kest plan --save" instead of
 re-planning. Terraform applies a saved plan without prompting. kest refuses
 if the planfile is missing, or if HEAD, the root's config, or the AWS
 profile changed since the plan.
@@ -398,9 +398,7 @@ func init() {
 		c.ValidArgsFunction = completeSwoopRoots
 	}
 
-	swoopPlanCmd.Flags().BoolVar(&swoopSavePlan, "out", false, "save the plan to .terraform/kest.tfplan for apply --plan")
-	swoopPlanCmd.Flags().BoolVar(&swoopSummary, "summary", false, "print a resource-level summary instead of the full plan (implies --out)")
-	swoopApplyCmd.Flags().BoolVar(&swoopApplyPlan, "plan", false, "apply the saved plan from plan --out instead of re-planning")
+	cli.SavedPlanFlags(swoopPlanCmd, swoopApplyCmd, &swoopSavePlan, &swoopSummary, &swoopApplyPlan)
 
 	swoopCmd.AddCommand(swoopInitCmd)
 	swoopCmd.AddCommand(swoopPlanCmd)

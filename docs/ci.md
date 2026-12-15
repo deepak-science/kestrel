@@ -88,7 +88,7 @@ Flags after `--` go to terraform, e.g.
 `kestci plan live/dev -- -detailed-exitcode -lock-timeout=5m`. Pass them as
 `-name=value`; a bare positional arg is refused, since `apply <planfile>` would
 skip the saved-plan checks. `-out`, `-auto-approve` and `-chdir` are refused
-too: use `--out`, or `plan --out` then `apply --plan`. With
+too: use `--save`, or `plan --save` then `apply --saved`. With
 `-detailed-exitcode`, plan exits 2 when any selected root has changes and none
 failed, as terraform does; a failure still exits 1. `kest swoop` takes the
 same `--` flags.
@@ -96,8 +96,9 @@ same `--` flags.
 Discovery honors `.kestconfig` (`terraform.command`, `terraform.iac_dir`), so
 commit it at the repo root.
 
-`kestci plan <target> --out` saves the plan to `.terraform/kest.tfplan` (plus a
-`.json` sidecar) and `kestci apply <target> --plan` applies exactly that file.
+`kestci plan <target> --save` saves the plan to `.terraform/kest.tfplan` (plus a
+`.json` sidecar) and `kestci apply <target> --saved` applies exactly that file.
+The earlier `--out` and `--plan` still work, hidden, and print a deprecation warning.
 To apply in a later job, carry both files across as an artifact. The apply job
 must check out the same commit, or kest refuses the plan as stale.
 `--summary` prints one line per changed resource, which fits in a PR comment.
