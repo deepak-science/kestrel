@@ -15,7 +15,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-var configInitForce bool
+var configInitOverwrite bool
 
 const configInitLong = `Walks the project and writes infrastructure facts to .kestconfig:
 
@@ -25,7 +25,7 @@ const configInitLong = `Walks the project and writes infrastructure facts to .ke
   - targets             one per env, when the …/live/<env>/ convention is used
   - deploys             helm charts and manifest dirs found in the repo
 
-An existing .kestconfig is merged into, not replaced; --force overwrites its mappings.
+An existing .kestconfig is merged into, not replaced; --overwrite overwrites its mappings.
 Nothing is written until you confirm the preview.
 
 Machine-side access (AWS profiles, kube contexts) lives in the global config: see 'kest config autoconfigure'.`
@@ -48,7 +48,11 @@ var swoopSetupCmd = &cobra.Command{
 
 func init() {
 	for _, c := range []*cobra.Command{configInitCmd, swoopSetupCmd} {
-		c.Flags().BoolVar(&configInitForce, "force", false, "overwrite existing mappings in .kestconfig")
+		f := c.Flags()
+		f.BoolVar(&configInitOverwrite, "overwrite", false, "overwrite existing mappings in .kestconfig")
+		// Local --force shadows the global guard-bypass --force, so it survives only as an alias.
+		f.BoolVar(&configInitOverwrite, "force", false, "overwrite existing mappings in .kestconfig")
+		_ = f.MarkDeprecated("force", "use --overwrite instead")
 	}
 	configCmd.AddCommand(configInitCmd)
 	swoopCmd.AddCommand(swoopSetupCmd)
@@ -184,7 +188,7 @@ func runConfigInit(cmd *cobra.Command, args []string) error {
 
 	// Merge with existing project config if present.
 	if existing != nil {
-		proposed = mergeSetupResult(existing, proposed, configInitForce)
+		proposed = mergeSetupResult(existing, proposed, configInitOverwrite)
 	}
 
 	// Step 5: Preview and confirm.
@@ -631,14 +635,14 @@ func stripOrderPrefix(name string) string {
 }
 
 // mergeSetupResult merges setup's proposed config into an existing config.
-func mergeSetupResult(existing, proposed *config.Config, force bool) *config.Config {
+func mergeSetupResult(existing, proposed *config.Config, overwrite bool) *config.Config {
 	result := *existing
 
-	// Set iac_dir if proposed and not already set (or force).
-	if proposed.Terraform.IACDir != "" && (result.Terraform.IACDir == "" || force) {
+	// Set iac_dir if proposed and not already set (or overwrite).
+	if proposed.Terraform.IACDir != "" && (result.Terraform.IACDir == "" || overwrite) {
 		result.Terraform.IACDir = proposed.Terraform.IACDir
 	}
-	if proposed.Terraform.Command != "" && (result.Terraform.Command == "" || force) {
+	if proposed.Terraform.Command != "" && (result.Terraform.Command == "" || overwrite) {
 		result.Terraform.Command = proposed.Terraform.Command
 	}
 
@@ -648,7 +652,7 @@ func mergeSetupResult(existing, proposed *config.Config, force bool) *config.Con
 			result.Deploys = make(map[string]config.Deploy)
 		}
 		for name, d := range proposed.Deploys {
-			if _, exists := result.Deploys[name]; !exists || force {
+			if _, exists := result.Deploys[name]; !exists || overwrite {
 				result.Deploys[name] = d
 			}
 		}
@@ -659,7 +663,7 @@ func mergeSetupResult(existing, proposed *config.Config, force bool) *config.Con
 		result.Targets = make(map[string]config.TargetConfig)
 	}
 	for name, tc := range proposed.Targets {
-		if existing, exists := result.Targets[name]; !exists || force {
+		if existing, exists := result.Targets[name]; !exists || overwrite {
 			result.Targets[name] = tc
 		} else {
 			// Enrich existing target with new fields if they were empty.
@@ -678,7 +682,7 @@ func mergeSetupResult(existing, proposed *config.Config, force bool) *config.Con
 		result.Directories = make(map[string]string)
 	}
 	for name, accountID := range proposed.Directories {
-		if _, exists := result.Directories[name]; !exists || force {
+		if _, exists := result.Directories[name]; !exists || overwrite {
 			result.Directories[name] = accountID
 		}
 	}

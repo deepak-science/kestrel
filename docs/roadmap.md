@@ -241,8 +241,9 @@ Scripts around `terraform apply` on a root, as `deploy_scripts` run before a dep
 - **One selector — DONE.** `cli.Selector` is the selection on every shared command: a positional name, `--changed[=<ref>]`, `--target` and `--all`, registered by `Posture.SelectorFlags`. The posture decides matching: kest takes exact, glob, then substring and (roots) fuzzy, asking before it acts on a fuzzy root or a substring deploy; kestci takes exact or glob and names what a looser match would have reached. `--target` is a `targets:` entry on both kinds (a root's comes from `roots:`). On `drift`, `status`, `list` and `versions` a name selects whichever kind it matches more closely; `drift` keeps its exclusions on top. `snapshot` takes batches, and `deploy`/`diff`/`snapshot` take a glob as a batch. `--dir` and `--only` are hidden aliases where a command had them.
 - **Old spellings warn — DONE.** `swoop init|plan|apply`, `swoop list`, `swoop versions`, `deploy list`, `deploy --diff` and the views' and root commands' `--dir`/`--only` still work, hidden, and print a one-line deprecation warning to stderr naming the new spelling; behaviour and exit codes are unchanged. `deploy --list` doesn't warn yet: nothing else prints bare names for a CI matrix.
 - **`plan --save` / `apply --saved` — DONE** on both binaries, registered once by `cli.SavedPlanFlags`; `--out` and `--plan` are hidden aliases that warn.
+- **`config init --overwrite` — DONE.** It no longer shadows the global `--force`; `config init --force` is a hidden alias that warns.
 
-Not yet: removing the old spellings, and a replacement for `deploy --list [--json]` before it can warn. The `profile`/`exec`/`-e` removal, `--force` moving onto `apply`/`deploy`, `use`, `config init --overwrite` are also still to do.
+Not yet: removing the old spellings, and a replacement for `deploy --list [--json]` before it can warn. The `profile`/`exec`/`-e` removal, `--force` moving onto `apply`/`deploy` and `use` are also still to do.
 
 ### What was wrong
 
