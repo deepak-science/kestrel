@@ -155,6 +155,10 @@ func fakeTerraform(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// Execute checks a saved plan against the caller's kube env, so the developer's must not leak in.
+	for _, name := range kubeEnvNames {
+		t.Setenv(name, "")
+	}
 	origState := xdg.StateHome
 	xdg.StateHome = t.TempDir()
 	t.Cleanup(func() { xdg.StateHome = origState })
