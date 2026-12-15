@@ -242,8 +242,9 @@ Scripts around `terraform apply` on a root, as `deploy_scripts` run before a dep
 - **Old spellings warn — DONE.** `swoop init|plan|apply`, `swoop list`, `swoop versions`, `deploy list`, `deploy --diff` and the views' and root commands' `--dir`/`--only` still work, hidden, and print a one-line deprecation warning to stderr naming the new spelling; behaviour and exit codes are unchanged. `deploy --list` doesn't warn yet: nothing else prints bare names for a CI matrix.
 - **`plan --save` / `apply --saved` — DONE** on both binaries, registered once by `cli.SavedPlanFlags`; `--out` and `--plan` are hidden aliases that warn.
 - **`config init --overwrite` — DONE.** It no longer shadows the global `--force`; `config init --force` is a hidden alias that warns.
+- **`use [context]` — DONE**, kest only. `kest use --list` lists; `context use` and `context list` are hidden aliases that warn.
 
-Not yet: removing the old spellings, and a replacement for `deploy --list [--json]` before it can warn. The `profile`/`exec`/`-e` removal, `--force` moving onto `apply`/`deploy` and `use` are also still to do.
+Not yet: removing the old spellings, and a replacement for `deploy --list [--json]` before it can warn. The `profile`/`exec`/`-e` removal and `--force` moving onto `apply`/`deploy` are also still to do.
 
 ### What was wrong
 

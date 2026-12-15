@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"bytes"
+	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -190,4 +192,108 @@ func TestConfigInitOverwriteSpellings(t *testing.T) {
 	if !configInitCmd.Flags().Lookup("force").Hidden {
 		t.Error("config init --force isn't hidden")
 	}
+}
+
+// kest use switches and lists contexts; context use and context list still do, hidden, with a warning.
+func TestUseSpellings(t *testing.T) {
+	dir := t.TempDir()
+	kubeconfig := filepath.Join(dir, "config")
+	if err := os.WriteFile(kubeconfig, []byte(`
+apiVersion: v1
+kind: Config
+current-context: my-cluster
+contexts:
+- name: my-cluster
+  context:
+    cluster: my-cluster
+- name: eks-dev
+  context:
+    cluster: eks-dev
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KUBECONFIG", kubeconfig)
+	calls := filepath.Join(dir, "kubectl-calls")
+	stub := "#!/bin/sh\necho \"$@\" >> " + calls + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(filepath.ListSeparator)+os.Getenv("PATH"))
+
+	cases := []struct {
+		args       []string
+		warn       string
+		wantSwitch bool
+	}{
+		{[]string{"use", "dev"}, "", true},
+		{[]string{"context", "use", "dev"}, `Command "use" is deprecated, use 'kest use'`, true},
+		{[]string{"use", "--list"}, "", false},
+		{[]string{"context", "list"}, `Command "list" is deprecated, use 'kest use --list'`, false},
+	}
+	pre, post, prevCfg := rootCmd.PersistentPreRunE, rootCmd.PersistentPostRun, cfg
+	t.Cleanup(func() {
+		rootCmd.PersistentPreRunE, rootCmd.PersistentPostRun, cfg = pre, post, prevCfg
+		rootCmd.SetOut(nil)
+		rootCmd.SetArgs(nil)
+	})
+	rootCmd.PersistentPreRunE, rootCmd.PersistentPostRun = nil, nil
+	cfg = &config.Config{}
+	for _, tc := range cases {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			t.Cleanup(func() {
+				useList = false
+				useCmd.Flags().VisitAll(func(f *pflag.Flag) { f.Changed = false })
+				_ = os.Remove(calls)
+			})
+			var warnings bytes.Buffer
+			rootCmd.SetOut(&warnings)
+			rootCmd.SetArgs(tc.args)
+			stdout := captureStdout(t, func() {
+				if err := rootCmd.Execute(); err != nil {
+					t.Fatal(err)
+				}
+			})
+
+			got, _ := os.ReadFile(calls)
+			if tc.wantSwitch && strings.TrimSpace(string(got)) != "config use-context eks-dev" {
+				t.Errorf("kubectl calls %q, want config use-context eks-dev", got)
+			}
+			if !tc.wantSwitch {
+				if len(got) != 0 {
+					t.Errorf("listing ran kubectl: %q", got)
+				}
+				if !strings.Contains(stdout, "* my-cluster") || !strings.Contains(stdout, "  eks-dev") {
+					t.Errorf("list output %q", stdout)
+				}
+			}
+			if tc.warn == "" && warnings.String() != "" {
+				t.Errorf("unexpected warning %q", warnings.String())
+			}
+			if !strings.Contains(warnings.String(), tc.warn) {
+				t.Errorf("warnings %q lack %q", warnings.String(), tc.warn)
+			}
+		})
+	}
+	if !contextCmd.Hidden || useCmd.Hidden {
+		t.Errorf("context hidden = %v, use hidden = %v", contextCmd.Hidden, useCmd.Hidden)
+	}
+}
+
+func captureStdout(t *testing.T, f func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := os.Stdout
+	os.Stdout = w
+	defer func() { os.Stdout = orig }()
+	done := make(chan string)
+	go func() {
+		b, _ := io.ReadAll(r)
+		done <- string(b)
+	}()
+	f()
+	_ = w.Close()
+	return <-done
 }

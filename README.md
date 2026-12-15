@@ -366,6 +366,19 @@ kest profile current      # show what's active
 eval "$(kest profile export)"
 ```
 
+### Kube context
+
+`kest use` switches the kubectl context, from kest's `kubernetes.contexts`
+and `~/.kube/config` together:
+
+```sh
+kest use                  # interactive picker
+kest use dev              # substring match; a single match switches, several open the picker
+kest use --list           # list contexts, * marks the current one
+```
+
+`kest context use` and `kest context list` still work and warn.
+
 ### Shared commands
 
 `kest` and `kestci` share these commands, with the same names, arguments and
