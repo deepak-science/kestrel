@@ -106,7 +106,7 @@ var useCmd = &cobra.Command{
 	Use:   "use [context]",
 	Short: "Switch kubectl context (picker when no arg, substring match when given)",
 	Long: `Lists contexts from kest's global config (kubernetes.contexts) merged with
-contexts from ~/.kube/config.
+contexts from your kubeconfig ($KUBECONFIG, else ~/.kube/config).
 
 With no argument, opens an interactive picker. With an argument, matches
 (case-insensitive substring) against the display name and the context's
@@ -154,7 +154,7 @@ var contextListCmd = &cobra.Command{
 func useContext(args []string) error {
 	entries := buildContextEntries(cfg)
 	if len(entries) == 0 {
-		return fmt.Errorf("no contexts found in kest global config or ~/.kube/config")
+		return fmt.Errorf("no contexts found in kest global config or your kubeconfig ($KUBECONFIG, else ~/.kube/config)")
 	}
 
 	if len(args) == 1 {
@@ -299,8 +299,8 @@ func runContextPicker(entries []ContextEntry) (ContextEntry, error) {
 	return result.(contextPickerModel).choice, nil
 }
 
-func completeContextNames(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
-	if cfg == nil {
+func completeContextNames(cmd *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+	if cfg == nil || len(args) > 0 || cmd.Flags().Changed("list") {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
 	entries := buildContextEntries(cfg)

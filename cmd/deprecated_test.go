@@ -274,6 +274,39 @@ contexts:
 			}
 		})
 	}
+
+	t.Run("use nope", func(t *testing.T) {
+		before, _ := os.ReadFile(kubeconfig)
+		var stderr bytes.Buffer
+		rootCmd.SetErr(&stderr)
+		t.Cleanup(func() { rootCmd.SetErr(nil) })
+		rootCmd.SetArgs([]string{"use", "nope"})
+		err := rootCmd.Execute()
+		if err == nil || !strings.Contains(err.Error(), "no contexts match") {
+			t.Errorf("err = %v, want no contexts match", err)
+		}
+		if _, statErr := os.Stat(calls); !os.IsNotExist(statErr) {
+			t.Error("kubectl ran on no match")
+		}
+		if after, _ := os.ReadFile(kubeconfig); !bytes.Equal(before, after) {
+			t.Error("kubeconfig changed on no match")
+		}
+	})
+
+	t.Run("completion", func(t *testing.T) {
+		t.Cleanup(func() { useCmd.Flags().Lookup("list").Changed = false })
+		if names, _ := completeContextNames(useCmd, nil, ""); len(names) != 2 {
+			t.Errorf("first arg completes %v, want both contexts", names)
+		}
+		if names, _ := completeContextNames(useCmd, []string{"eks-dev"}, ""); names != nil {
+			t.Errorf("second arg completes %v", names)
+		}
+		useCmd.Flags().Lookup("list").Changed = true
+		if names, _ := completeContextNames(useCmd, nil, ""); names != nil {
+			t.Errorf("--list completes %v", names)
+		}
+	})
+
 	if !contextCmd.Hidden || useCmd.Hidden {
 		t.Errorf("context hidden = %v, use hidden = %v", contextCmd.Hidden, useCmd.Hidden)
 	}

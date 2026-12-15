@@ -369,7 +369,7 @@ eval "$(kest profile export)"
 ### Kube context
 
 `kest use` switches the kubectl context, from kest's `kubernetes.contexts`
-and `~/.kube/config` together:
+and your kubeconfig (`$KUBECONFIG`, else `~/.kube/config`) together:
 
 ```sh
 kest use                  # interactive picker
