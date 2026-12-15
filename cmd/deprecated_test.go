@@ -8,6 +8,7 @@ import (
 
 	"github.com/deepak-science/kestrel/internal/cli"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 // Each old spelling names a current command in its warning.
@@ -71,5 +72,62 @@ func TestOldSpellingWarnsAndRuns(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("warnings %q lack %q", out.String(), want)
 		}
+	}
+}
+
+// plan --save and apply --saved set the saved-plan options; --out and --plan still do, hidden, with a warning.
+func TestSavedPlanSpellings(t *testing.T) {
+	cases := []struct {
+		args []string
+		flag *bool
+		warn string
+	}{
+		{[]string{"plan", "--save"}, &swoopSavePlan, ""},
+		{[]string{"plan", "--out"}, &swoopSavePlan, "Flag --out has been deprecated, use --save instead"},
+		{[]string{"apply", "--saved"}, &swoopApplyPlan, ""},
+		{[]string{"apply", "--plan"}, &swoopApplyPlan, "Flag --plan has been deprecated, use --saved instead"},
+	}
+	pre, post := rootCmd.PersistentPreRunE, rootCmd.PersistentPostRun
+	t.Cleanup(func() {
+		rootCmd.PersistentPreRunE, rootCmd.PersistentPostRun = pre, post
+		rootCmd.SetOut(nil)
+		rootCmd.SetArgs(nil)
+	})
+	rootCmd.PersistentPreRunE, rootCmd.PersistentPostRun = nil, nil
+	for _, tc := range cases {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			c, _, err := rootCmd.Find(tc.args[:1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := c.RunE
+			t.Cleanup(func() {
+				c.RunE = run
+				swoopSavePlan, swoopApplyPlan = false, false
+				c.Flags().VisitAll(func(f *pflag.Flag) { f.Changed = false })
+			})
+			set := false
+			c.RunE = func(*cobra.Command, []string) error { set = *tc.flag; return nil }
+
+			var out bytes.Buffer
+			rootCmd.SetOut(&out)
+			rootCmd.SetArgs(tc.args)
+			if err := rootCmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if !set {
+				t.Errorf("%v didn't set the saved-plan option", tc.args)
+			}
+			got := out.String()
+			if tc.warn == "" && got != "" {
+				t.Errorf("unexpected warning %q", got)
+			}
+			if !strings.Contains(got, tc.warn) {
+				t.Errorf("warnings %q lack %q", got, tc.warn)
+			}
+			if f := c.Flags().Lookup(strings.TrimPrefix(tc.args[1], "--")); f.Hidden != (tc.warn != "") {
+				t.Errorf("%s: hidden = %v", tc.args[1], f.Hidden)
+			}
+		})
 	}
 }

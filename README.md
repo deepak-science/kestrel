@@ -437,9 +437,9 @@ kest swoop list --dir prd       # filter by top-level directory
 kest swoop plan "live/dev/*"    # glob targeting
 kest swoop plan infra           # substring match
 kest swoop plan --changed       # only roots with git changes
-kest swoop plan dev/vpc --out     # save the plan to .terraform/kest.tfplan
+kest swoop plan dev/vpc --save    # save the plan to .terraform/kest.tfplan
 kest swoop plan dev/vpc --summary # one line per changed resource (also saves)
-kest swoop apply dev/vpc --plan   # apply exactly the saved plan, no prompt
+kest swoop apply dev/vpc --saved  # apply exactly the saved plan, no prompt
 kest plan dev/vpc               # init, plan and apply are also top-level, as in kestci
 kest swoop plan dev/vpc -- -detailed-exitcode  # forward flags to terraform (exit 2 on changes)
 kest swoop pin dev/vpc          # pin the root to the active terraform/tofu version
@@ -450,7 +450,7 @@ eval "$(kest swoop cd dev/vpc)" # cd into root directory
 
 `swoop list` has a `SINCE APPLY` column: whether a root's config (the same files a saved plan is checked against) has changed since this machine last applied it. It reads `no`, `changed`, `apply failed`, or `-` when there is no apply from this checkout to go by; applies made from CI or elsewhere aren't seen.
 
-`apply --plan` applies the reviewed plan instead of re-planning. Terraform rejects it if state has moved since, and kest also refuses if HEAD, the root's `.tf`/`.tfvars`/lock files, or the AWS profile changed. The planfile is removed once applied. Planfiles hold sensitive values in plaintext, so keep `.terraform/` gitignored. `--summary` masks sensitive values:
+`apply --saved` applies the reviewed plan instead of re-planning. The earlier `plan --out` and `apply --plan` still work, hidden, and print a deprecation warning. Terraform rejects it if state has moved since, and kest also refuses if HEAD, the root's `.tf`/`.tfvars`/lock files, or the AWS profile changed. The planfile is removed once applied. Planfiles hold sensitive values in plaintext, so keep `.terraform/` gitignored. `--summary` masks sensitive values:
 
 ```
 -/+ terraform_data.pinned

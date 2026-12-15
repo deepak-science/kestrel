@@ -39,7 +39,7 @@ sensitive values masked; `--json` carries those lines in `details`. Run
 state, so `kest swoop list` shows when roots were last checked.
 
 The sweep's planfile is written to a private temporary directory and deleted
-when the check ends. A plan saved with `kest swoop plan --out` is left alone.
+when the check ends. A plan saved with `kest plan --save` is left alone.
 
 ### Live kubectl edits
 

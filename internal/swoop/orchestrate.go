@@ -103,7 +103,7 @@ type Policy struct {
 	Summary bool
 	// ApplyPlan (apply only) applies the saved planfile instead of re-planning, refusing if it's missing or stale.
 	ApplyPlan bool
-	// ExtraArgs are forwarded to terraform after kest's own args (before the planfile on apply --plan). Check them with CheckPassthrough.
+	// ExtraArgs are forwarded to terraform after kest's own args (before the planfile on apply --saved). Check them with CheckPassthrough.
 	ExtraArgs []string
 	// Stdout receives the plan summary. Defaults to os.Stdout.
 	Stdout io.Writer
@@ -174,7 +174,7 @@ func Execute(cfg *config.Config, root Root, baseDir, action string, res Resoluti
 		err = finishSavedPlan(command, root, env, res, kubeEnv, pol, result)
 	}
 	if err == nil && applyPlan {
-		// Terraform won't reapply a used plan; removing it keeps `--plan` from pointing at one.
+		// Terraform won't reapply a used plan; removing it keeps `--saved` from pointing at one.
 		clearPlan(root)
 	}
 	if action == "apply" {

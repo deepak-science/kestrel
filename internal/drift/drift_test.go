@@ -73,7 +73,7 @@ func TestSweep(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(roots[1].AbsPath, "fake-show.json"), []byte(fakeShowJSON), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// A reviewed plan waiting for `apply --plan`, which a sweep must leave alone.
+	// A reviewed plan waiting for `apply --saved`, which a sweep must leave alone.
 	saved := swoop.PlanPath(roots[1])
 	if err := os.MkdirAll(filepath.Dir(saved), 0o755); err != nil {
 		t.Fatal(err)
