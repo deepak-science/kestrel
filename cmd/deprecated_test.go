@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/deepak-science/kestrel/internal/cli"
+	"github.com/deepak-science/kestrel/internal/config"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
@@ -129,5 +130,64 @@ func TestSavedPlanSpellings(t *testing.T) {
 				t.Errorf("%s: hidden = %v", tc.args[1], f.Hidden)
 			}
 		})
+	}
+}
+
+// config init --overwrite replaces existing mappings; --force still does, hidden, with a warning.
+func TestConfigInitOverwriteSpellings(t *testing.T) {
+	cases := []struct {
+		args []string
+		warn string
+	}{
+		{[]string{"config", "init", "--overwrite"}, ""},
+		{[]string{"config", "init", "--force"}, "Flag --force has been deprecated, use --overwrite instead"},
+		{[]string{"swoop", "setup", "--overwrite"}, `Command "setup" is deprecated, use 'kest config init'`},
+	}
+	pre, post := rootCmd.PersistentPreRunE, rootCmd.PersistentPostRun
+	t.Cleanup(func() {
+		rootCmd.PersistentPreRunE, rootCmd.PersistentPostRun = pre, post
+		rootCmd.SetOut(nil)
+		rootCmd.SetArgs(nil)
+	})
+	rootCmd.PersistentPreRunE, rootCmd.PersistentPostRun = nil, nil
+	existing := &config.Config{Directories: map[string]string{"dev": "111122223333"}}
+	proposed := &config.Config{Directories: map[string]string{"dev": "444455556666"}}
+	for _, tc := range cases {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			c, _, err := rootCmd.Find(tc.args[:2])
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := c.RunE
+			t.Cleanup(func() {
+				c.RunE = run
+				configInitOverwrite = false
+				c.Flags().VisitAll(func(f *pflag.Flag) { f.Changed = false })
+			})
+			var got string
+			c.RunE = func(*cobra.Command, []string) error {
+				got = mergeSetupResult(existing, proposed, configInitOverwrite).Directories["dev"]
+				return nil
+			}
+
+			var out bytes.Buffer
+			rootCmd.SetOut(&out)
+			rootCmd.SetArgs(tc.args)
+			if err := rootCmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if got != "444455556666" {
+				t.Errorf("%v kept the existing mapping %q", tc.args, got)
+			}
+			if tc.warn == "" && out.String() != "" {
+				t.Errorf("unexpected warning %q", out.String())
+			}
+			if !strings.Contains(out.String(), tc.warn) {
+				t.Errorf("warnings %q lack %q", out.String(), tc.warn)
+			}
+		})
+	}
+	if !configInitCmd.Flags().Lookup("force").Hidden {
+		t.Error("config init --force isn't hidden")
 	}
 }
