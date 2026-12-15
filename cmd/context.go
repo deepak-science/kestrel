@@ -20,7 +20,7 @@ var contextCmd = &cobra.Command{
 	Use:     "context",
 	Aliases: []string{"ctx"},
 	Short:   "Switch the current kubectl context",
-	GroupID: "config",
+	Hidden:  true,
 }
 
 // ContextEntry is one row in the union of global-config + kubeconfig contexts.
@@ -100,77 +100,109 @@ func matchContexts(entries []ContextEntry, query string) []ContextEntry {
 	return matches
 }
 
-var contextUseCmd = &cobra.Command{
-	Use:   "use [name|fuzzy-substring]",
-	Short: "Switch kubectl context (TUI when no arg, fuzzy match when given)",
+var useList bool
+
+var useCmd = &cobra.Command{
+	Use:   "use [context]",
+	Short: "Switch kubectl context (picker when no arg, substring match when given)",
 	Long: `Lists contexts from kest's global config (kubernetes.contexts) merged with
-contexts from ~/.kube/config.
+contexts from your kubeconfig ($KUBECONFIG, else ~/.kube/config).
 
 With no argument, opens an interactive picker. With an argument, matches
 (case-insensitive substring) against the display name and the context's
 short name. Unique match → switches immediately. Multiple matches → picker
 pre-filtered to those entries.
 
+--list prints the contexts instead, marking the current one.
+
 This does NOT touch the active kest profile (see 'kest profile use' for
 project-target selection).`,
-	Args: cobra.MaximumNArgs(1),
+	Args:              cobra.MaximumNArgs(1),
+	GroupID:           "config",
+	ValidArgsFunction: completeContextNames,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		entries := buildContextEntries(cfg)
-		if len(entries) == 0 {
-			return fmt.Errorf("no contexts found in kest global config or ~/.kube/config")
-		}
-
-		if len(args) == 1 {
-			matches := matchContexts(entries, args[0])
-			switch len(matches) {
-			case 0:
-				return fmt.Errorf("no contexts match %q", args[0])
-			case 1:
-				return switchContext(matches[0])
-			default:
-				entries = matches
+		if useList {
+			if len(args) > 0 {
+				return fmt.Errorf("--list takes no argument")
 			}
+			return listContexts()
 		}
+		return useContext(args)
+	},
+}
 
-		chosen, err := runContextPicker(entries)
-		if err != nil {
-			return err
-		}
-		if chosen.Context == "" {
-			return nil // cancelled
-		}
-		return switchContext(chosen)
+var contextUseCmd = &cobra.Command{
+	Use:               "use [name|fuzzy-substring]",
+	Short:             "Switch kubectl context",
+	Args:              cobra.MaximumNArgs(1),
+	Deprecated:        "use 'kest use'",
+	ValidArgsFunction: completeContextNames,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return useContext(args)
 	},
 }
 
 var contextListCmd = &cobra.Command{
-	Use:   "list",
-	Short: "List contexts kest is aware of (union of kest config + kubeconfig)",
+	Use:        "list",
+	Short:      "List contexts kest is aware of",
+	Deprecated: "use 'kest use --list'",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		entries := buildContextEntries(cfg)
-		if len(entries) == 0 {
-			fmt.Println("(no contexts)")
-			return nil
-		}
-		current, err := kubeconfig.CurrentContext()
-		if err != nil {
-			slog.Debug("could not read current kube context", "err", err)
-		}
-		for _, e := range entries {
-			marker := "  "
-			if e.Context == current {
-				marker = "* "
-			}
-			src := sourceLabel(e)
-			short := kubeconfig.ShortName(e.Context)
-			if short == e.DisplayName {
-				fmt.Printf("%s%-30s [%s]\n", marker, e.DisplayName, src)
-			} else {
-				fmt.Printf("%s%-30s [%s]  (context: %s)\n", marker, e.DisplayName, src, short)
-			}
-		}
-		return nil
+		return listContexts()
 	},
+}
+
+func useContext(args []string) error {
+	entries := buildContextEntries(cfg)
+	if len(entries) == 0 {
+		return fmt.Errorf("no contexts found in kest global config or your kubeconfig ($KUBECONFIG, else ~/.kube/config)")
+	}
+
+	if len(args) == 1 {
+		matches := matchContexts(entries, args[0])
+		switch len(matches) {
+		case 0:
+			return fmt.Errorf("no contexts match %q", args[0])
+		case 1:
+			return switchContext(matches[0])
+		default:
+			entries = matches
+		}
+	}
+
+	chosen, err := runContextPicker(entries)
+	if err != nil {
+		return err
+	}
+	if chosen.Context == "" {
+		return nil // cancelled
+	}
+	return switchContext(chosen)
+}
+
+func listContexts() error {
+	entries := buildContextEntries(cfg)
+	if len(entries) == 0 {
+		fmt.Println("(no contexts)")
+		return nil
+	}
+	current, err := kubeconfig.CurrentContext()
+	if err != nil {
+		slog.Debug("could not read current kube context", "err", err)
+	}
+	for _, e := range entries {
+		marker := "  "
+		if e.Context == current {
+			marker = "* "
+		}
+		src := sourceLabel(e)
+		short := kubeconfig.ShortName(e.Context)
+		if short == e.DisplayName {
+			fmt.Printf("%s%-30s [%s]\n", marker, e.DisplayName, src)
+		} else {
+			fmt.Printf("%s%-30s [%s]  (context: %s)\n", marker, e.DisplayName, src, short)
+		}
+	}
+	return nil
 }
 
 func sourceLabel(e ContextEntry) string {
@@ -267,8 +299,8 @@ func runContextPicker(entries []ContextEntry) (ContextEntry, error) {
 	return result.(contextPickerModel).choice, nil
 }
 
-func completeContextNames(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
-	if cfg == nil {
+func completeContextNames(cmd *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+	if cfg == nil || len(args) > 0 || cmd.Flags().Changed("list") {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
 	entries := buildContextEntries(cfg)
@@ -280,7 +312,8 @@ func completeContextNames(_ *cobra.Command, _ []string, _ string) ([]string, cob
 }
 
 func init() {
-	contextUseCmd.ValidArgsFunction = completeContextNames
+	useCmd.Flags().BoolVar(&useList, "list", false, "list contexts instead of switching")
+	rootCmd.AddCommand(useCmd)
 	contextCmd.AddCommand(contextUseCmd)
 	contextCmd.AddCommand(contextListCmd)
 	rootCmd.AddCommand(contextCmd)
