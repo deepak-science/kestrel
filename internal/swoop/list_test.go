@@ -63,3 +63,60 @@ func TestPrintRootTableNilConfig(t *testing.T) {
 		t.Errorf("row %q: want TARGET -", lines[1])
 	}
 }
+
+func TestProfileLabel(t *testing.T) {
+	tests := []struct {
+		name string
+		res  Resolution
+		want string
+	}{
+		{"none", Resolution{}, ""},
+		{"provider", Resolution{ProviderProfile: "dev-admin", Effective: "dev-admin"}, "dev-admin"},
+		{"provider with distinct backend", Resolution{ProviderProfile: "dev-admin", BackendProfile: "state-admin", Effective: "dev-admin"}, "dev-admin"},
+		{"backend only", Resolution{BackendProfile: "state-admin", Effective: "state-admin"}, "state-admin (state)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ProfileLabel(tt.res); got != tt.want {
+				t.Errorf("ProfileLabel(%+v) = %q, want %q", tt.res, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPrintRootTableAWSColumn(t *testing.T) {
+	cfg := cfgWithAccount("111122223333", "dev-admin")
+	provider := writeRoot(t, "infra", "terraform {}\n")
+	provider.AccountID = "111122223333"
+	roots := []Root{
+		provider,
+		writeRoot(t, "cloudflare", backendAssumeRoleTF),
+		writeRoot(t, "plain", "terraform {}\n"),
+	}
+
+	var buf bytes.Buffer
+	PrintRootTable(&buf, cfg, roots, nil, "")
+
+	want := map[string]string{
+		"infra":      "dev-admin",
+		"cloudflare": "dev-admin (state)",
+		"plain":      "-",
+	}
+	lines := strings.Split(strings.TrimRight(buf.String(), "\n"), "\n")
+	if len(lines) != len(roots)+1 {
+		t.Fatalf("got %d lines, want %d:\n%s", len(lines), len(roots)+1, buf.String())
+	}
+	for _, line := range lines[1:] {
+		f := strings.Fields(line)
+		if len(f) < 5 {
+			t.Fatalf("short row %q", line)
+		}
+		got := f[3]
+		if f[4] == "(state)" {
+			got += " " + f[4]
+		}
+		if got != want[f[0]] {
+			t.Errorf("%s: AWS = %q, want %q", f[0], got, want[f[0]])
+		}
+	}
+}

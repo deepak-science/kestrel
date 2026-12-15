@@ -165,6 +165,14 @@ func compareRecent(a, b Root, state *State) bool {
 	return a.Path < b.Path
 }
 
+// ProfileLabel renders res.Effective for display, suffixed " (state)" when it came only from the S3 backend, so it isn't mistaken for a provider profile.
+func ProfileLabel(res Resolution) string {
+	if res.ProviderProfile == "" && res.BackendProfile != "" {
+		return res.Effective + " (state)"
+	}
+	return res.Effective
+}
+
 // PrintRootTable writes the `swoop list` table, then a count to stderr. environment is the -e value profiles resolve with.
 func PrintRootTable(out io.Writer, cfg *config.Config, roots []Root, state *State, environment string) {
 	w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
@@ -193,8 +201,7 @@ func PrintRootTable(out io.Writer, cfg *config.Config, roots []Root, state *Stat
 
 		activity := LastActivity(state, r.Path)
 
-		// Effective profile the executor would use, incl. backend fallback.
-		aws := EffectiveProfiles(cfg, r, environment).Effective
+		aws := ProfileLabel(EffectiveProfiles(cfg, r, environment))
 		if aws == "" {
 			aws = "-"
 		}

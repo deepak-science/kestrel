@@ -39,7 +39,7 @@ type swoopTUIModel struct {
 	actionIdx  int // index into swoopActions
 	pickedRoot swoop.Root
 
-	// profiles maps root.Path to its effective AWS profile, precomputed once
+	// profiles maps root.Path to its effective AWS profile label (swoop.ProfileLabel), precomputed once
 	// (EffectiveProfiles reads backend .tf files) rather than per render.
 	profiles map[string]string
 	// sinceApply maps root.Path to its SinceApply reading, precomputed for the same reason: it hashes the root's config.
@@ -50,7 +50,7 @@ func newSwoopTUI(roots []swoop.Root, state *swoop.State) swoopTUIModel {
 	profiles := make(map[string]string, len(roots))
 	sinceApply := make(map[string]string, len(roots))
 	for _, r := range roots {
-		profiles[r.Path] = swoop.EffectiveProfiles(cfg, r, environment).Effective
+		profiles[r.Path] = swoop.ProfileLabel(swoop.EffectiveProfiles(cfg, r, environment))
 		if state != nil {
 			sinceApply[r.Path] = state.Entries[r.Path].SinceApply(r)
 		}
