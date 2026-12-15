@@ -14,20 +14,20 @@ schema = 3
     hash = 'sha256-6Bp0jBZ6npvsYcKZGHHIUSVSTAMEyieweAX2YAKDjjg='
 
   [mod.'github.com/charmbracelet/bubbles']
-    version = 'v1.0.0'
-    hash = 'sha256-Vz9QgctlzJqggPwfi48Lbn38ZJXu3Y71byp5uuuzUvU='
+    version = 'v1.0.1'
+    hash = 'sha256-yrR32Sklp/35cqzPvmqQweu6xq94zhRxCbfgqP6PjYM='
 
   [mod.'github.com/charmbracelet/bubbletea']
-    version = 'v1.3.10'
-    hash = 'sha256-7wr85TLszu1CHNEMv+o4w+r24Z0xdzCgecPv+ZtRX/A='
+    version = 'v1.3.11'
+    hash = 'sha256-ifK4TCpEyVv9lqwHt6pTkY0D035qJo4Hfz5e1ojtGwA='
 
   [mod.'github.com/charmbracelet/colorprofile']
     version = 'v0.4.1'
     hash = 'sha256-d/NjM/ybG+bGRRRMMcjbPCFGFS5noZRMaL05Ix5r/II='
 
   [mod.'github.com/charmbracelet/lipgloss']
-    version = 'v1.1.0'
-    hash = 'sha256-RHsRT2EZ1nDOElxAK+6/DC9XAaGVjDTgPvRh3pyCfY4='
+    version = 'v1.1.1'
+    hash = 'sha256-5DxLc8vWXt3iTI8RCfczzm8E2YPlSrzZGnH8T4n87TM='
 
   [mod.'github.com/charmbracelet/x/ansi']
     version = 'v0.11.6'
