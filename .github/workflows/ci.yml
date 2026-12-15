@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
-      - uses: DeterminateSystems/flakehub-cache-action@c06e3f8bbeba5b1490ec55614d991c4940c95aee # v3.24.4
+      - uses: DeterminateSystems/flakehub-cache-action@208b5513a5ebfdf1a10edbd6024fab3b403b66da # v3.24.5
       - name: Check gomod2nix.toml is current
         run: |
           nix develop .#ci --command gomod2nix
@@ -45,7 +45,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
-      - uses: DeterminateSystems/flakehub-cache-action@c06e3f8bbeba5b1490ec55614d991c4940c95aee # v3.24.4
+      - uses: DeterminateSystems/flakehub-cache-action@208b5513a5ebfdf1a10edbd6024fab3b403b66da # v3.24.5
       - run: nix flake check --print-build-logs
         if: startsWith(matrix.target, 'linux-')
       - name: Build kest
