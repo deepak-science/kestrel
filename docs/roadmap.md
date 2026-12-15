@@ -202,7 +202,7 @@ The original use case, one app on several clusters across accounts, wants a grid
 Open:
 - `kest config init` could scaffold `roots:` for `live/<env>` layouts, where the env dir already names a target.
 - **`swoop list` column for the bound target — DONE.** `TARGET`, after `DIR`; `-` when unbound.
-- TUI column for the bound target.
+- **TUI column for the bound target — DONE.** After the dir tag; `-` (dim) when unbound.
 - **`kest doctor` warning for a `roots:` key that matches no discovered root — DONE.**
 - **`KUBECONFIG` for a bound root — DONE.** Set to the same path(s) as `KUBE_CONFIG_PATH(S)`, with the same rules: only from a binding, a differing caller value is an error, and the saved-plan sidecar records it. `kubectl` doesn't read `KUBE_CTX`, so a `local-exec` still needs `--context "$KUBE_CTX"` unless the kubeconfig's current-context is the target's.
 - `roots:` is the natural home for declared dependency order (see the fleet section).
