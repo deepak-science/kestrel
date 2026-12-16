@@ -84,6 +84,12 @@ deploys:
 - A deploy's kind and its target's kind must agree (`nixos:` needs a `host:`
   target, `chart:` and `manifests:` a cluster one), checked by `Validate` and
   `kest doctor`.
+- **One `nixos:` deploy per `host:` target.** A host has one system, and each
+  `switch-to-configuration` replaces all of it, so two `nixos:` deploys to one
+  host would undo each other and `drift` would report one of them as DRIFT
+  forever. `Validate` refuses a second `nixos:` deploy on the same target, and
+  `kest doctor` warns when two `host:` targets resolve to the same machine (the
+  `/etc/machine-id` probe under [Where the switch runs](#where-the-switch-runs)).
 
 ### A `host:` target
 
@@ -93,12 +99,13 @@ today assumes a cluster, so each needs a rule:
 | Where | With a `host:` target |
 |---|---|
 | `cluster`, `kubeconfig`, `snapshot`, `record_namespace` on the target | refused by `Validate`: they mean nothing on a host |
-| `records` on the target | honoured: `false` writes no record file on the host |
+| `records` at the top level, on the target, or on the deploy | honoured, narrowest wins as for other deploys: `false` writes no record file on the host |
+| top-level `record_namespace:` and `snapshot:` defaults | ignored for `nixos:` deploys, not refused: they are project-wide, and the project's cluster deploys still use them |
 | `aws_account`, `region` on the target | honoured: they give deploy scripts an AWS profile, as on a cluster target |
 | a `roots: <path>: target:` binding | refused: a binding makes the target's cluster the root's `KUBE_CTX`, and a host has none |
 | `kest profile use <target>`, `kest exec` | refused, naming the target as a host. Both are slated for removal (roadmap, "Profiles go"), so they get no host behaviour |
 | `kest use` | unaffected: it switches kube contexts and takes no target |
-| `--target <name>` on `deploy`, `diff`, `list`, `status`, `drift`, `versions` | selects the deploys on that host, as for a cluster |
+| `--target <name>` on `deploy`, `diff`, `list`, `status`, `drift`, `versions` | selects the host's one `nixos:` deploy, as it selects a cluster's deploys |
 | `kest snapshot --target <name>` | skips a host target and says so |
 
 ### Deploy scripts
@@ -175,7 +182,7 @@ record.
   by comparing the remote `/etc/machine-id` with the local one.
 - **With B:** run the switch, the smoke checks, any rollback and the record
   write on the host inside one transient unit
-  (`systemd-run --unit=kest-deploy-<deploy> …`), and have kest wait on that
+  (`systemd-run --unit=kest-switch …`, one fixed name per host), and have kest wait on that
   unit and stream its journal. The deploy then survives the loss of kest's own
   process or SSH session, and the same unit is the natural home for
   confirm-or-revert (below). With this, deploying the local host is allowed.
@@ -215,8 +222,10 @@ myapp → app-vm (myapp-vm)
   `diffAndConfirm` checks for `DeployManifest` only; it would check the
   executor's result instead.
 - Copying in `diff` writes to the host's store, but changes nothing that runs,
-  and the paths are garbage once `nix.gc` runs; that is the price of a
-  dry-activate on the real host.
+  and the paths are garbage once `nix.gc` runs (unless `--save` roots them,
+  below); that is the price of a dry-activate on the real host.
+- **The diff result carries the built store path**, so `--confirm` and
+  `--save` can use it without evaluating again.
 
 ### Reviewed == applied
 
@@ -225,16 +234,36 @@ afresh. If git or an unlocked input moves between them, a plain `deploy`
 switches to a path nobody reviewed. Two ways to close that, matching what
 roots have:
 
-- **`deploy --confirm`**: one run builds, shows the diff, asks, and switches to
-  the path it just showed. This exists for other deploys and needs nothing new
-  beyond the no-changes result above.
+- **`deploy --confirm`**: one run builds, shows the diff, asks, and switches.
+  On master, `diffAndConfirm` runs its own diff `Execute`, then the deploy
+  scripts run, then a second `Execute` does the apply, and nothing passes what
+  the diff saw to the apply. For a `nixos:` deploy that second call would
+  evaluate and build again, so an edit while the prompt waits, or a deploy
+  script that writes into the flake dir, would change what gets switched. So
+  under `--confirm` the apply takes the store path from the diff result and
+  switches to it without evaluating again. A check after the deploy scripts
+  re-evaluates and refuses if the path now differs, so a script that edits the
+  flake fails loudly instead of being silently left out.
 - **`diff --save` / `deploy --saved`**, the deploy analog of `plan --save` /
-  `apply --saved`: `diff --save` writes the built store path, the commit and
-  the deploy's fingerprint to kest's local state (under
-  `$XDG_STATE_HOME/kest/`, keyed by checkout and deploy, as swoop state is).
-  `deploy --saved` switches to that path without evaluating, and refuses when
-  the deploy's fingerprint has changed since, as `apply --saved` refuses a
-  stale plan. For CI, the saved file is what a plan job hands an apply job.
+  `apply --saved`, for CI and for a diff reviewed in one run and applied in
+  another:
+  - `diff --save` writes a small file with the built store path, the commit,
+    the deploy's fingerprint and the host's `/etc/machine-id`. By default it
+    goes to `.kest/saved/<deploy>.json` in the project (git-ignored;
+    `kest doctor` checks that it is), and `--save=<file>` puts it elsewhere.
+    A plan job can upload that file as an artifact, and an apply job on
+    another runner can download it. `plan --save` puts its planfile in the
+    root's `.terraform/` for the same reason.
+  - `diff --save` also roots the path on the host,
+    `/nix/var/nix/gcroots/kest/<deploy>` as a symlink to the store path, so
+    `nix.gc` can't collect it. The next `diff --save` replaces that root, and
+    a deploy (saved or not) removes it once it has switched, since the system
+    profile roots the path from then on.
+  - `deploy --saved` reads the file. It refuses when the deploy's fingerprint
+    has changed since or the host's machine-id differs, as `apply --saved`
+    refuses a stale plan, and refuses with "saved path is gone from the host,
+    run diff --save again" when the store path is missing there. Otherwise it
+    switches to that path without evaluating.
 
 ### `kest deploy myapp` (the apply)
 
@@ -345,22 +374,43 @@ On the host, as a record does for a cluster:
   `/nix/var/nix/profiles/system` is what the next boot runs; generations are
   `/nix/var/nix/profiles/system-*-link`. Nothing kest writes is needed to know
   what runs.
-- **The record** is a small JSON file per deploy, written as root after a
-  successful deploy: `/var/lib/kest/records/<deploy>.json`, with the fields a
+- **The record** is a small JSON file per deploy on the host,
+  `/var/lib/kest/records/<deploy>.json`, written as root, with the fields a
   ConfigMap record has (project, deploy, commit, fingerprint, kest version,
-  `ci` or `local`, time, result) plus the store path, the generation and
-  `switch` or `boot`. Read with `ssh <host> cat`. `records: false` writes
-  none.
+  `ci` or `local`, time, result, `last_ok`) plus the store path, the
+  generation and `switch` or `boot`. Read with `ssh <host> cat`.
+  `records: false` writes none.
+- **It follows the manifest record's lifecycle**
+  ([records.md](records.md#failures)), since a stale record is the unsafe
+  case here too:
+  - The record is read and marked `result: attempting`, with the previous
+    good record kept as `last_ok`, before anything changes the host: ahead of
+    the deploy scripts, not just ahead of the switch. A record that exists
+    and can't be marked stops the deploy.
+  - A failed deploy writes `result: failed` with the attempted commit and
+    store path, and keeps `last_ok`. Failed means the command failed: a smoke
+    check that fails after a clean switch is a failed deploy, and the host is
+    left on the new system unless `check.rollback: true`. With it, the record
+    says `result: rolled back`, with the store path of the generation it went
+    back to, and keeps `last_ok`.
+  - `ok` is written once `deploy` is about to exit 0, after the post-deploy
+    scripts.
+  - A run killed midway leaves `attempting`, which reads as unknown.
+  - `diff`, `diff --save` and a declined `--confirm` write nothing.
 - **A deploy not done by kest** (a hand `nixos-rebuild`) reads as unknown the
   same way a foreign `helm upgrade` does: the record's store path no longer
   matches the system profile.
+- **`--changed=applied`** reads the record on the host and selects the deploy
+  when the record is missing, `attempting`, `failed` or `rolled back`, when
+  its fingerprint differs, and when its store path differs from the system
+  profile (unknown, as above).
 - `system.configurationRevision` (set from the flake's `self.rev`, or
   `self.dirtyRev`) is the commit on the system itself, readable with
   `nixos-version --configuration-revision`. It's a flake setting, not kest's;
   the guide recommends it, and `kest status` shows it when the record is
   missing.
 
-Locally, kest keeps only what `diff --save` writes.
+Locally, kest keeps only the file `diff --save` writes.
 
 ### Inputs and fingerprint
 
@@ -383,7 +433,7 @@ which hosts an edit reaches would mean evaluating each one.
 
 | Flag or key | On a `nixos:` deploy |
 |---|---|
-| `--confirm` | applies: diff, ask, switch to the shown path |
+| `--confirm` | applies: diff, ask, then switch to the store path the diff built, without evaluating again |
 | `--target`, `--all`, `--changed=<ref>` | apply |
 | `--changed=applied` | applies: reads the record on the host instead of the cluster |
 | `--wait`, `--wait-timeout` | apply: `--wait=false` skips smoke checks; the timeout bounds them |
@@ -391,7 +441,9 @@ which hosts an edit reaches would mean evaluating each one.
 | `--only` | refused: a system can't be partly switched |
 | `--force-conflicts` | refused: server-side apply only |
 | `--snapshot`, `--snapshot-timeout`, `--snapshot-keep`; `snapshot_on_deploy` and the other `snapshot_*` keys | refused: volume snapshots are a cluster feature; back up in `deploy_scripts` |
-| `namespace`, `values`, `set`, `prune`, `inventory`, `record_namespace`, `server_side` | refused by `Validate`, as it refuses manifest-only keys such as `prune` on a helm deploy now |
+| `namespace`, `values`, `set`, `prune`, `prune_protected`, `prune_limit`, `inventory`, `record_namespace`, `server_side` on the deploy | refused by `Validate`, as it refuses manifest-only keys such as `prune` on a helm deploy now |
+| `repo`, `version`, `release_name` on the deploy | refused: helm-only. Pinning NixOS inputs is `flake.lock`'s job |
+| `records` on the deploy | honoured (see [A `host:` target](#a-host-target)) |
 | `-- <args>` passthrough | refused in the first cut. With option A they could reach `nixos-rebuild`; with B there is no single command to give them to, and `--option`-style Nix settings belong in the user's Nix config |
 | new: `--boot`, `--rollback[=<n>]`, `diff --save`, `deploy --saved` | `nixos:` only |
 | a `removed:` entry naming a `nixos:` deploy | refused: removing a host's config deletes nothing on the host. Taking a host out of service is a terraform change to its root |
@@ -444,14 +496,14 @@ as with OIDC for AWS.
 
 ```
 kest diff myapp                    # build, copy, dry-activate, closure diff; exits 0
-kest diff myapp --save             # and keep the built path for deploy --saved
+kest diff myapp --save             # also write .kest/saved/myapp.json, root the path on the host
 kest deploy myapp --confirm        # diff, ask, switch to that path
 kest deploy myapp --saved          # switch to the saved path; refuse if inputs changed
 kest deploy myapp                  # build and switch; smoke checks; record
 kest deploy myapp --boot           # activate on next boot
 kest deploy myapp --rollback       # previous generation
 kest deploy myapp --rollback=39    # a given generation
-kest deploy --target app-vm        # everything on that host
+kest deploy --target app-vm        # the host's nixos deploy
 kest deploy --changed              # nixos deploys among the rest
 
 kest list                          # deploys table: KIND nixos, TARGET app-vm
@@ -503,10 +555,13 @@ own `helm rollback`, and a manifest deploy's rollback is a revert in git.
   `list` must never evaluate.
 - **Store garbage.** `diff` copies closures to the host; frequent diffs grow
   the store until `nix.gc` runs.
-- **Concurrency.** Two deploys to one host race on the system profile.
-  `nix-env --set` is atomic but the switch isn't; kest should take a lock on
-  the host (a `flock` on a file under `/var/lib/kest`, or the fixed transient
-  unit name, which systemd won't start twice) for the switch.
+- **Concurrency.** Two runs of the host's deploy (a laptop and CI, say)
+  race on the system profile. `nix-env --set` is atomic but the switch isn't.
+  The lock is per host, not per deploy: a `flock` on
+  `/var/lib/kest/switch.lock` in the first cut, then the fixed unit name
+  `kest-switch`, which systemd won't start twice. With one `nixos:` deploy per
+  host the two are the same today; naming it per host keeps it right if that
+  rule ever loosens.
 - **A second kind of target.** Every code path that assumes a target is a
   cluster (`snapshot`, records, orphan reporting, `roots:` bindings,
   `profile use`, `exec`) needs to refuse or skip a `host:` target cleanly; the
@@ -535,8 +590,10 @@ Each with the default this doc recommends; none is decided.
 3. **Where the host lives in config: `host:` on a target, or on the deploy?**
    Default: on a target, so `--target` and `kest list` group by host as they
    do by cluster.
-4. **Reviewed == applied.** Default: `deploy --confirm` for people, and
-   `diff --save` / `deploy --saved` for CI, as roots have.
+4. **Reviewed == applied.** Default: `deploy --confirm` switches to the path
+   its diff built, for people; `diff --save` / `deploy --saved` for CI, with
+   the saved file at a git-ignored `.kest/saved/<deploy>.json` (or
+   `--save=<file>`) and a GC root on the host until the deploy.
 5. **Rollback on a failed smoke check.** Default: off on both binaries;
    `check.rollback: true` opts a deploy without one-way state changes in.
 6. **Confirm-or-revert in the first cut?** Default: no; `--boot` and a
