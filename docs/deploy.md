@@ -104,9 +104,12 @@ deploys:
   deploy a cluster one; a host target has one `nixos:` deploy at most.
 - `removed:` and `drift.ignore` refuse a `nixos:` deploy (and `removed:` a
   host target); `drift.exclude_deploys` takes one.
-- `kest list` shows it with KIND `nixos` and RECORD `host`. `diff`, `deploy`
-  and `drift` say "not implemented yet" (a drift sweep marks it skipped);
-  `snapshot` refuses it; `versions` lists it as not covered.
+- `kest list` shows it with KIND `nixos` and RECORD `host`. Named on its own,
+  `diff` and `deploy` say "not implemented yet" and `snapshot` refuses it. In
+  a batch (`--all`, `--changed`, a glob) all three skip it and go on, so the
+  batch still exits 0. A drift sweep marks it skipped; `versions` lists it as
+  not covered. Its record reads as unknown, so `--changed=applied` always
+  selects it, and the batch skips it.
 - Commands that need a cluster (`exec`, `terraform -e`, `profile use` /
   `set` / `export`, a `roots:` binding) refuse a host target by name, and
   `profile use`'s picker leaves host targets out.
@@ -235,7 +238,7 @@ grafana  helm      prod    monitoring grafana/grafana     8.0.0    release
 2 deploy(s)
 ```
 
-`RECORD` is where the deploy's [record](#deploy-records) is kept: a namespace, `release` for helm, `off`, or `unplaced`.
+`RECORD` is where the deploy's [record](#deploy-records) is kept: a namespace, `release` for helm, `host` for a nixos deploy, `off`, or `unplaced`.
 
 `DIRTY` marks a deploy with uncommitted changes to one of its [inputs](#deploying-what-changed), staged or not, untracked files included. A `?` there means an input is a symlink, so kest can't tell. `--target` and `--changed[=<ref>]` narrow the table. It says nothing about the cluster; `kest drift` does that. For bare names in a script, use `kest deploy --list`.
 

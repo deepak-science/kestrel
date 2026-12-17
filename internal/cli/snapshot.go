@@ -61,7 +61,7 @@ func NewSnapshotCmd(p Posture) *cobra.Command {
 				}
 				if d.Kind() == config.DeployNixos {
 					if picked.Batch {
-						return deploy.Skip(deploy.NoSnapshot(name).Error())
+						return deploy.SkipNoSnapshot()
 					}
 					return deploy.NoSnapshot(name)
 				}

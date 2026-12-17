@@ -255,8 +255,10 @@ func (c *Config) validateDeployTargets() error {
 	}
 	nixos, _ := DeployAccepts(DeployNixos)
 	for i, r := range c.Removed {
-		if d, ok := c.Deploys[r.Deploy]; ok && d.Kind() == DeployNixos {
-			return fmt.Errorf("removed[%d]: %w", i, nixos.RefRefusal("removed", r.Deploy, DeployNixos))
+		if d, ok := c.Deploys[r.Deploy]; ok {
+			if a, known := DeployAccepts(d.Kind()); known && !a.TakesRef("removed") {
+				return fmt.Errorf("removed[%d]: %w", i, a.RefRefusal("removed", r.Deploy, d.Kind()))
+			}
 		}
 		if c.Targets[r.Target].IsHost() {
 			return fmt.Errorf("removed[%d]: target %s is a host: target; %s", i, r.Target, nixos.Why["removed"])

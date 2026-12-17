@@ -89,3 +89,18 @@ func TestNixos_Versions(t *testing.T) {
 		t.Errorf("report = %+v, %v", report, err)
 	}
 }
+
+// In a batch a nixos deploy is skipped, so the rest of the batch and its removals still run.
+func TestNixos_BatchSkip(t *testing.T) {
+	cfg := nixosFixture()
+	if err := SkipNotYet(cfg, "myapp-route", "diff and deploy"); err != nil {
+		t.Errorf("manifest deploy: %v", err)
+	}
+	err := SkipNotYet(cfg, "myapp", "diff and deploy")
+	if !IsSkip(err) || err.Error() != "diff and deploy on a nixos deploy: not implemented yet" {
+		t.Errorf("nixos deploy: %v", err)
+	}
+	if err := SkipNoSnapshot(); !IsSkip(err) || strings.HasPrefix(err.Error(), "myapp") {
+		t.Errorf("snapshot skip: %v", err)
+	}
+}

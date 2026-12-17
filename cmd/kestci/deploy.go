@@ -219,7 +219,12 @@ func ciDeployBatch(sel cli.PickedDeploys, extra []string) error {
 	if sel.Removals {
 		removals = cfg.RemovedFor("", deploySel.Target)
 	}
-	_, err := deploy.RunBatch(os.Stderr, deploy.DeploySteps(names, func(name string) error { return ciDeploySingleApp(name, extra) }), deploy.RemovalSteps(removals, ciRemoveEntry))
+	_, err := deploy.RunBatch(os.Stderr, deploy.DeploySteps(names, func(name string) error {
+		if err := deploy.SkipNotYet(cfg, name, "diff and deploy"); err != nil {
+			return err
+		}
+		return ciDeploySingleApp(name, extra)
+	}), deploy.RemovalSteps(removals, ciRemoveEntry))
 	return err
 }
 

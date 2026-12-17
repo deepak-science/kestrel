@@ -15,6 +15,9 @@ func TestNixosDeploy_Kind(t *testing.T) {
 	if err := d.Validate("myapp"); err != nil {
 		t.Errorf("nixos deploy: %v", err)
 	}
+	if err := (Deploy{Nixos: "nixos#myapp-vm", Target: "app-vm", Records: new(false)}).Validate("myapp"); err != nil {
+		t.Errorf("records: false on a nixos deploy: %v", err)
+	}
 	if err := (Deploy{Nixos: "nixos#myapp-vm", Target: "app-vm", DeployScripts: &[]string{"scripts/secrets.sh"}, PostDeployScripts: []string{"scripts/notify.sh"}}).Validate("myapp"); err != nil {
 		t.Errorf("scripts on a nixos deploy: %v", err)
 	}
@@ -102,13 +105,15 @@ func TestHostTarget(t *testing.T) {
 }
 
 func TestValidateDeployTargets(t *testing.T) {
-	targets := map[string]TargetConfig{"dev": {Cluster: "my-cluster"}, "app-vm": {Host: "myapp-vm"}, "db-vm": {Host: "db-vm"}}
+	targets := map[string]TargetConfig{"dev": {Cluster: "my-cluster"}, "prd": {Cluster: "eks-dev"}, "app-vm": {Host: "myapp-vm"}, "db-vm": {Host: "db-vm"}, "off-vm": {Host: "off-vm"}}
 	ok := &Config{Targets: targets, Deploys: map[string]Deploy{
 		"myapp":       {Nixos: "nixos#myapp-vm", Target: "app-vm"},
 		"db":          {Nixos: "nixos#db-vm", Target: "db-vm"},
 		"myapp-route": {Manifests: "k8s/myapp", Target: "dev"},
 		"elsewhere":   {Manifests: "k8s/x", Target: "not-configured"},
-	}, Removed: []Removed{{Deploy: "old", Target: "dev"}}}
+		"grafana":     {Chart: "grafana", Target: "dev"},
+		"off":         {Nixos: "nixos#off-vm", Target: "off-vm", Records: new(false)},
+	}, Removed: []Removed{{Deploy: "old", Target: "dev"}, {Deploy: "grafana", Target: "prd"}, {Deploy: "myapp-route", Target: "prd"}}}
 	if err := ok.validateDeployTargets(); err != nil {
 		t.Errorf("valid config: %v", err)
 	}

@@ -141,14 +141,7 @@ Selecting a target persists it as the active profile AND runs
 		if len(cfg.Targets) == 0 {
 			return fmt.Errorf("no targets configured in .kestconfig")
 		}
-		var targetNames, hosts []string
-		for _, name := range cfg.TargetNames() {
-			if cfg.Targets[name].IsHost() {
-				hosts = append(hosts, name)
-				continue
-			}
-			targetNames = append(targetNames, name)
-		}
+		targetNames, hosts := pickerTargets(cfg)
 		if len(args) == 0 && len(hosts) > 0 {
 			fmt.Fprintf(os.Stderr, "note: host targets left out, since a profile selects a cluster: %s\n", strings.Join(hosts, ", "))
 		}
@@ -353,4 +346,16 @@ func init() {
 	profileCmd.AddCommand(profileExportCmd)
 	profileCmd.AddCommand(profileUseCmd)
 	rootCmd.AddCommand(profileCmd)
+}
+
+// pickerTargets splits the targets into the cluster targets a profile can select and the host targets it can't.
+func pickerTargets(c *config.Config) (clusters, hosts []string) {
+	for _, name := range c.TargetNames() {
+		if c.Targets[name].IsHost() {
+			hosts = append(hosts, name)
+			continue
+		}
+		clusters = append(clusters, name)
+	}
+	return clusters, hosts
 }
