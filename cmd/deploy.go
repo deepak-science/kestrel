@@ -126,6 +126,9 @@ func deploySingleApp(name string, extra []string) error {
 	if err := d.Validate(name); err != nil {
 		return err
 	}
+	if d.Kind() == config.DeployNixos {
+		return deploy.NotYet(name, "diff and deploy")
+	}
 	// Before the record, snapshot and scripts, so a bad name stops the deploy while nothing has changed.
 	_, only, err := deploy.NarrowManifests(cfg, name, d, deployOnly)
 	if err != nil {

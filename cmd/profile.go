@@ -138,9 +138,22 @@ Selecting a target persists it as the active profile AND runs
 'kubectl config use-context' for the resolved kube context.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		targetNames := cfg.TargetNames()
-		if len(targetNames) == 0 {
+		if len(cfg.Targets) == 0 {
 			return fmt.Errorf("no targets configured in .kestconfig")
+		}
+		var targetNames, hosts []string
+		for _, name := range cfg.TargetNames() {
+			if cfg.Targets[name].IsHost() {
+				hosts = append(hosts, name)
+				continue
+			}
+			targetNames = append(targetNames, name)
+		}
+		if len(args) == 0 && len(hosts) > 0 {
+			fmt.Fprintf(os.Stderr, "note: host targets left out, since a profile selects a cluster: %s\n", strings.Join(hosts, ", "))
+		}
+		if len(args) == 0 && len(targetNames) == 0 {
+			return fmt.Errorf("no cluster targets configured in .kestconfig")
 		}
 
 		if len(args) == 1 {

@@ -108,7 +108,14 @@ func targetLines(c *config.Config) []string {
 		if cluster := c.Targets[name].Cluster; cluster != "" {
 			parts = append(parts, "cluster="+cluster)
 		}
-		if resolved, err := c.ResolveTarget(name); err == nil {
+		if t := c.Targets[name]; t.IsHost() {
+			parts = append(parts, "host="+t.Host)
+			if t.AWSAccount != "" {
+				if p := c.ResolveAccountProfile(t.AWSAccount); p != "" {
+					parts = append(parts, "aws="+p)
+				}
+			}
+		} else if resolved, err := c.ResolveTarget(name); err == nil {
 			if resolved.KubeContext != "" {
 				parts = append(parts, "context="+resolved.KubeContext)
 			}

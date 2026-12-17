@@ -21,12 +21,13 @@ func yamlKeys(v any) []string {
 
 // A new key or flag must be declared for the kinds that take it, or every use of it is refused.
 func TestKinds_Declared(t *testing.T) {
+	deploys := []string{DeployHelm, DeployManifest, DeployNixos}
 	for _, key := range yamlKeys(Deploy{}) {
-		if !slices.ContainsFunc([]string{DeployHelm, DeployManifest}, func(k string) bool { return slices.Contains(deployKinds[k].Keys, key) }) {
+		if !slices.ContainsFunc(deploys, func(k string) bool { return slices.Contains(deployKinds[k].Keys, key) }) {
 			t.Errorf("deploy key %s is accepted by no kind", key)
 		}
 	}
-	for _, kind := range []string{DeployHelm, DeployManifest} {
+	for _, kind := range deploys {
 		for _, key := range deployKinds[kind].Keys {
 			if !slices.Contains(yamlKeys(Deploy{}), key) {
 				t.Errorf("%s accepts %s, which is not a deploy key", kind, key)
@@ -38,8 +39,13 @@ func TestKinds_Declared(t *testing.T) {
 			}
 		}
 	}
-	if keys := yamlKeys(TargetConfig{}); !slices.Equal(keys, targetKinds[TargetCluster].Keys) {
-		t.Errorf("cluster target keys = %v, want every target key %v", targetKinds[TargetCluster].Keys, keys)
+	for _, key := range yamlKeys(TargetConfig{}) {
+		if !slices.Contains(targetKinds[TargetCluster].Keys, key) && !slices.Contains(targetKinds[TargetHost].Keys, key) {
+			t.Errorf("target key %s is accepted by no kind", key)
+		}
+	}
+	if keys := yamlKeys(TargetConfig{}); !slices.Equal(slices.DeleteFunc(keys, func(k string) bool { return k == "host" }), targetKinds[TargetCluster].Keys) {
+		t.Errorf("cluster target keys = %v, want every target key but host %v", targetKinds[TargetCluster].Keys, keys)
 	}
 }
 

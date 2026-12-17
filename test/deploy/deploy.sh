@@ -322,6 +322,34 @@ out=$(cd "$proj" && "$KEST" deploy gitea --force 2>&1) && rc=0 || rc=$?
 assert_contains "a failed post-deploy script fails the deploy" "gitea deployed, but post-deploy script scripts/post.sh failed" "$out"
 assert_contains "and exits non-zero" "rc=1" "rc=$rc"
 
+echo
+echo "▶ a nixos deploy on a host target: listed, refused, and never sent to kubectl"
+proj=$(mkproject)
+cat >>"$proj/.kestconfig" <<'EOF'
+  app-vm:
+    host: myapp-vm
+EOF
+sed -i 's|^deploys:$|&\n  myapp:\n    nixos: nixos#myapp-vm\n    target: app-vm|' "$proj/.kestconfig"
+out=$(cd "$proj" && "$KEST" list 2>&1 || true)
+assert_contains "list shows KIND nixos, the host target and the flake ref" "myapp" "$(grep -E 'myapp +nixos +app-vm +- +nixos#myapp-vm' <<<"$out")"
+out=$(cd "$proj" && "$KEST" deploy myapp --force 2>&1) && rc=0 || rc=$?
+assert_contains "deploy refuses a nixos deploy" "myapp: diff and deploy on a nixos deploy: not implemented yet" "$out"
+assert_contains "and exits non-zero" "rc=1" "rc=$rc"
+out=$(cd "$proj" && "$KEST" diff --all --target app-vm 2>&1 || true)
+assert_contains "--target selects the host's nixos deploy" "myapp: diff and deploy on a nixos deploy: not implemented yet" "$out"
+assert_not_contains "nothing reaches kubectl" "KUBECTL" "$out"
+out=$(cd "$proj" && "$KEST" deploy myapp --wait-timeout=5m 2>&1 || true)
+assert_contains "a tuning flag the kind refuses names it" "myapp: --wait-timeout does not apply to a nixos deploy" "$out"
+out=$(cd "$proj" && "$KEST" deploy '*' --diff --wait-timeout=5m 2>&1 || true)
+assert_contains "a batch applies a tuning flag where it can and names the deploys that ignore it" "note: --wait-timeout ignored by myapp (nixos)" "$out"
+out=$(cd "$proj" && "$KEST" snapshot myapp 2>&1 || true)
+assert_contains "snapshot refuses a nixos deploy" "kest snapshot does not apply to a nixos deploy" "$out"
+out=$(cd "$proj" && "$KEST" profile set app-vm 2>&1 || true)
+assert_contains "a cluster command refuses a host target by name" "target app-vm is a host: target, and this needs a cluster" "$out"
+sed -i 's|^    target: app-vm$|    target: homelab|' "$proj/.kestconfig"
+out=$(cd "$proj" && "$KEST" list 2>&1 || true)
+assert_contains "a nixos deploy on a cluster target is refused at load" 'deploy "myapp": a nixos deploy needs a host: target, and homelab is a cluster target' "$out"
+
 # ── summary ──────────────────────────────────────────────────────────────────
 echo
 printf "%d passed, %d failed\n" "$pass" "$fail"
