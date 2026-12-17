@@ -120,10 +120,10 @@ On the host, as one state machine:
 ```
 start kest-pre-switch.target ─ fails → outcome pre-switch-failed (nothing changed)
   → set profile → switch-to-configuration switch
-  → arm revert timer                       (every branch below leaves the new system live)
+  → arm revert timer: checks.timeout + confirmTimeout   (every branch below leaves the new system live)
   → start kest-healthy.service
       ├ fails, rollbackOnFailure → revert → outcome rolled-back
-      └ otherwise → state awaiting-confirm, wait for `confirm <path>`
+      └ otherwise → state awaiting-confirm, re-arm timer: confirmTimeout, wait for `confirm <path>`
            ├ no confirm before the timer → revert → outcome reverted
            └ confirmed → checks passed ? outcome switched : outcome checks-failed
   → on switched: drop the saved-path GC root if it points at <path>
@@ -135,6 +135,13 @@ Without `rollbackOnFailure` a failed check still leaves the new system live,
 so it still needs a confirm over a fresh connection to stay; unconfirmed, it
 is reverted like any other. With `--boot` nothing new runs until a reboot, so
 there is no timer, no health unit and no confirm.
+
+The timer's length is the host's, so the checks can never eat the confirm
+window. At the switch it is armed for `kest.checks.timeout` plus
+`kest.confirmTimeout`, which covers a health unit that hangs. On entering
+`awaiting-confirm` it is re-armed for `kest.confirmTimeout` alone (default
+`2min`), the time kest has to open a new connection and confirm, however
+long the checks took.
 
 The interface between kest and the activator is three versioned verbs, each
 taking and printing JSON:
@@ -520,6 +527,7 @@ kest = {
   checks.units = [ "myapp.service" ];             # Requires= and After= on the oneshot
   checks.http = "http://127.0.0.1:8080/health";   # curl on the host until 2xx
   checks.timeout = "2min";                        # the oneshot's TimeoutStartSec=
+  confirmTimeout = "2min";                        # the default: time to confirm once checks are done
   rollbackOnFailure = false;                      # the default; see below
 };
 # Backup first: the app's backup command as a oneshot on the pre-switch target.
@@ -562,7 +570,10 @@ than the failed deploy.
   kest runs `kest-activate confirm <path>` over a new SSH connection. It is
   armed on every branch that leaves the new system live, including failed
   checks without `rollbackOnFailure`: a confirmed run then records
-  `checks-failed` and stays, an unconfirmed one is `reverted`. This is the
+  `checks-failed` and stays, an unconfirmed one is `reverted`. The window is
+  `checks.timeout` + `confirmTimeout` from the switch, then re-armed to
+  `confirmTimeout` once the checks are done, so a slow but healthy check
+  never runs into it. This is the
   only protection against a change to SSH, the firewall or the network that
   locks kest out, and it works when kest can't reach the host. It is
   independent of `rollbackOnFailure`: reverting a system nobody can reach is
