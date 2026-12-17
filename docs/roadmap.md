@@ -383,5 +383,5 @@ Deliberately left for later:
   kubeconfig for the cluster before deploy (today: supply `KUBECONFIG` or a
   target `kubeconfig:`).
 - **`kustomize` executor** (`kubectl apply -k`) if a repo ever needs it.
-- **NixOS host executor** (`nixos:` deploys to a `host:` target): proposal, not agreed, in [nixos-deploys.md](nixos-deploys.md).
+- **NixOS host executor** (`nixos:` deploys to a `host:` target), for single-use appliance hosts: agreed in scope, details open, in [nixos-deploys.md](nixos-deploys.md). First slice: accept-lists per kind for the existing target and deploy kinds, then `nixos:` and `host:` as new entries.
 
