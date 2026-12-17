@@ -483,11 +483,15 @@ func ignoreRules(cfg *config.Config, deploys []string, f Filter) (map[string][]c
 	out := map[string][]config.DriftIgnore{}
 	for _, r := range cfg.Drift.Ignore {
 		d, ok := cfg.Deploys[r.Deploy]
-		switch {
-		case !ok:
+		if !ok {
 			return nil, fmt.Errorf("drift.ignore %q is not a configured deploy", r.Deploy)
-		case d.Kind() != config.DeployHelm:
-			return nil, fmt.Errorf("drift.ignore %q: only helm deploys take ignore rules; a manifest deploy's objects are in git", r.Deploy)
+		}
+		accepts, known := config.DeployAccepts(d.Kind())
+		if !known {
+			return nil, fmt.Errorf("drift.ignore %q: %w", r.Deploy, d.Validate(r.Deploy))
+		}
+		if !accepts.TakesRef("drift.ignore") {
+			return nil, accepts.RefRefusal("drift.ignore", r.Deploy, d.Kind())
 		}
 		if f.applies(r.Only) && slices.Contains(deploys, r.Deploy) {
 			out[r.Deploy] = append(out[r.Deploy], r)

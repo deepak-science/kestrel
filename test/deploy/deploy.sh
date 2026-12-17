@@ -233,10 +233,18 @@ out=$(cd "$proj" && "$KEST" deploy gitea --force --only nope 2>&1 || true)
 assert_contains "--only with an unknown file fails" "--only nope: no such manifest in k8s-manifests/gitea" "$out"
 assert_not_contains "--only with an unknown file runs nothing" "KUBECTL" "$out"
 out=$(cd "$proj" && "$KEST" deploy homepage --force --only app 2>&1 || true)
-assert_contains "--only refuses a helm deploy" "is a helm chart" "$out"
+assert_contains "--only refuses a helm deploy" "homepage: --only does not apply to a helm deploy" "$out"
 assert_not_contains "--only on helm runs nothing" "HELM" "$out"
 out=$(cd "$proj" && "$KEST" deploy --all --force --only 10-app 2>&1 || true)
 assert_contains "--only refuses --all" "name the app instead" "$out"
+# Refused before selection runs: the fixture is not a git repo, so a --changed selection would fail first.
+out=$(cd "$proj" && "$KEST" deploy --changed=no-such-ref --diff --only 10-app 2>&1 || true)
+assert_contains "--only refuses --changed before selecting" "name the app instead" "$out"
+out=$(cd "$proj" && "$KEST" deploy "*" --force --only 10-app 2>&1 || true)
+assert_contains "--only refuses a glob over several deploys" "name the app instead" "$out"
+assert_not_contains "--only on a glob over several runs nothing" "KUBECTL" "$out"
+out=$(cd "$proj" && "$KEST" deploy "git*" --diff --only 10-app 2>&1 || true)
+assert_contains "a glob matching one deploy takes --only" "KUBECTL diff -f k8s-manifests/gitea/10-app.yaml" "$out"
 out=$(cd "$proj" && "$KEST" deploy gitea --force --only "" 2>&1 || true)
 assert_contains "an empty --only is refused" "--only needs a manifest name" "$out"
 assert_not_contains "an empty --only applies nothing" "KUBECTL" "$out"
@@ -290,6 +298,16 @@ if [[ -n $KESTCI && -x $KESTCI ]]; then
   assert_contains "kestci diff resolves + runs kubectl diff" "KUBECTL diff -f k8s-manifests/gitea" "$out"
   out=$(cd "$proj" && CI=true "$KESTCI" deploy gitea --diff --only 10-app 2>&1 || true)
   assert_contains "kestci --only narrows the diff" "KUBECTL diff -f k8s-manifests/gitea/10-app.yaml" "$out"
+  out=$(cd "$proj" && CI=true "$KESTCI" deploy homepage --diff --only app 2>&1 || true)
+  assert_contains "kestci --only refuses a helm deploy" "homepage: --only does not apply to a helm deploy" "$out"
+  assert_not_contains "kestci --only on helm runs nothing" "HELM" "$out"
+  out=$(cd "$proj" && CI=true "$KESTCI" deploy "*" --diff --only 10-app 2>&1 || true)
+  assert_contains "kestci --only refuses a glob over several deploys" "name the app instead" "$out"
+  assert_not_contains "kestci --only on a glob over several runs nothing" "KUBECTL" "$out"
+  out=$(cd "$proj" && CI=true "$KESTCI" deploy --all --diff --only 10-app 2>&1 || true)
+  assert_contains "kestci --only refuses --all" "name the app instead" "$out"
+  out=$(cd "$proj" && CI=true "$KESTCI" deploy --changed=no-such-ref --diff --only 10-app 2>&1 || true)
+  assert_contains "kestci --only refuses --changed before selecting" "name the app instead" "$out"
 fi
 
 echo

@@ -1010,9 +1010,9 @@ outcome; where it changed the reasoning, the entry says so.
     *Scope:* an appliance is always that same three-piece shape (root, one
     `nixos:` deploy, route), which makes it a clean first case for that item.
 
-**Proposed in this revision, pending the owner's confirmation.** These follow
-from the direction (deeper mechanisms, appliance scope) but were not
-themselves agreed:
+**Confirmed by the owner after the doc merged (2026-12-17).** These follow
+from the direction (deeper mechanisms, appliance scope) and were proposed in
+the revision before being agreed:
 
 - [Mechanism 5](#5-each-kind-declares-what-it-accepts): one accept-list of
   keys and executor flags per kind, in place of the per-key and per-flag rule
@@ -1039,7 +1039,7 @@ Slices 1–2 are config only; 3–6 are the host side, testable on their own in 
 tests in kest's flake; 7 onward wire the client to it. Nothing is usable end
 to end until slice 9, and confirm-or-revert (slice 5) lands before it.
 
-1. **First slice: accept-lists per kind (mechanism 5), for today's kinds.**
+1. **Done. First slice: accept-lists per kind (mechanism 5), for today's kinds.**
    One declaration per target and deploy kind, one check for keys and
    executor flags, and the existing one-off checks (such as `prune` on a helm
    deploy, and `--only` refused in any batch (`--all`, `--changed`, or a glob that matches more than one deploy) as a single-deploy mode) moved onto it. No behaviour change. It comes first so that a

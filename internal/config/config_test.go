@@ -816,7 +816,7 @@ func TestInventoryOn(t *testing.T) {
 	if err := cfg.validateRecords(); err == nil || !strings.Contains(err.Error(), `deploy "silent": inventory: true needs records on`) {
 		t.Errorf("inventory with records off: %v", err)
 	}
-	if err := (Deploy{Target: "dev", Chart: "grafana", Inventory: &on}).Validate("grafana"); err == nil || !strings.Contains(err.Error(), "manifests: deploys only") {
+	if err := (Deploy{Target: "dev", Chart: "grafana", Inventory: &on}).Validate("grafana"); err == nil || !strings.Contains(err.Error(), "inventory does not apply to a helm deploy; a helm release already lists its objects") {
 		t.Errorf("inventory on a helm deploy: %v", err)
 	}
 	if err := (Deploy{Target: "dev", Chart: "grafana", Inventory: &off}).Validate("grafana"); err != nil {
@@ -887,7 +887,7 @@ func TestPruneOn(t *testing.T) {
 		t.Errorf("prune with records off: %v", err)
 	}
 	for want, d := range map[string]Deploy{
-		"manifests: deploys only":                 {Target: "dev", Chart: "grafana", Prune: true},
+		"prune does not apply to a helm deploy":   {Target: "dev", Chart: "grafana", Prune: true},
 		"inventory: false turns it off":           {Target: "dev", Manifests: "k8s/web", Prune: true, Inventory: &off},
 		"prune_protected does nothing without":    {Target: "dev", Manifests: "k8s/web", PruneProtected: []string{"PersistentVolume"}},
 		`"Deployment" is not a protected kind`:    {Target: "dev", Manifests: "k8s/web", Prune: true, PruneProtected: []string{"Deployment"}},

@@ -17,8 +17,9 @@ func NarrowManifests(cfg *config.Config, name string, d config.Deploy, only []st
 	if len(only) == 0 {
 		return d, nil, nil
 	}
-	if d.Kind() != config.DeployManifest {
-		return d, nil, fmt.Errorf("--only narrows a manifests: deploy, and %s is a helm chart", name)
+	// The command checks this first; this keeps Execute from narrowing a deploy of a kind without --only, whoever calls it.
+	if a, _ := config.DeployAccepts(d.Kind()); !a.TakesFlag("only") {
+		return d, nil, a.FlagRefusal(name, "only", d.Kind())
 	}
 	if strings.Contains(d.Manifests, ",") {
 		return d, nil, fmt.Errorf("--only: kubectl can't take the path %s, which has a comma", d.Manifests)
@@ -78,13 +79,11 @@ func NarrowManifests(cfg *config.Config, name string, d config.Deploy, only []st
 	return d, picked, nil
 }
 
-// CheckOnly rejects --only on a run that selects several apps, and a given --only that names nothing: that would deploy the whole app.
-func CheckOnly(set bool, only []string, all bool, changed string, list bool) error {
+// CheckOnly rejects a given --only that names nothing: that would deploy the whole app.
+// Which deploys take --only, and that it needs one named deploy, is the kinds' accept-lists (CheckModes, CheckFlags).
+func CheckOnly(set bool, only []string) error {
 	if set && len(only) == 0 {
 		return fmt.Errorf("--only needs a manifest name")
-	}
-	if len(only) > 0 && (all || changed != "" || list) {
-		return fmt.Errorf("--only narrows one app's manifests: name the app instead of using --all, --changed or --list")
 	}
 	return nil
 }

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -50,18 +49,31 @@ and exits non-zero if any failed.`,
 		if err := deploy.CheckBatchFlags(deploySel.Changed, deployList, deployJSON, len(args), cmd.ArgsLenAtDash()); err != nil {
 			return err
 		}
-		if err := deploy.CheckOnly(cmd.Flags().Changed("only"), deployOnly, deploySel.All, deploySel.Changed, deployList); err != nil {
+		if err := deploy.CheckOnly(cmd.Flags().Changed("only"), deployOnly); err != nil {
 			return err
 		}
 		var extra []string
 		deploySel.Name, extra = cli.DeployArgs(args, cmd.ArgsLenAtDash())
+		execFlags := cli.ExecutorFlagsSet(cmd, extra)
+		if err := deploy.CheckModes(execFlags, deploySel.All, deploySel.Changed, deployList); err != nil {
+			return err
+		}
 		sel := deploySel
 		sel.All = sel.All || deployList
 		picked, err := posture.PickDeploys(sel, cli.DeployCandidates(cfg))
 		if err != nil {
 			return err
 		}
+		notes, err := deploy.CheckFlags(cfg, picked.Names, picked.Batch, execFlags)
+		if err != nil {
+			return err
+		}
 		if picked.Batch {
+			if !deployList {
+				for _, note := range notes {
+					fmt.Fprintln(os.Stderr, note)
+				}
+			}
 			return ciDeployBatch(picked, extra)
 		}
 		return ciDeployNamedApp(picked.Names[0], extra)
@@ -190,9 +202,6 @@ func ciDeploySingleApp(name string, extra []string) error {
 
 // ciDeployBatch deploys what --all, --changed or a glob selected, keeping going past a failure; --list prints the selection instead.
 func ciDeployBatch(sel cli.PickedDeploys, extra []string) error {
-	if len(deployOnly) > 0 {
-		return errors.New("--only narrows one deploy; name a single app")
-	}
 	for _, note := range sel.Notes() {
 		fmt.Fprintln(os.Stderr, note)
 	}

@@ -68,6 +68,14 @@ Fields, per deploy:
 | `snapshot_keep` | both | keep the newest N ready kest snapshots per PVC and delete older ones (default: top-level `snapshot.keep`; unset or `0` keeps all) |
 | `snapshot_on_deploy` | both | snapshot before every apply, as if `--snapshot` were passed (default: top-level `snapshot.on_deploy`, else `false`) |
 
+Each kind of deploy declares the keys it accepts, and a key its kind doesn't
+accept is refused, naming the kind: `prune: true` on a helm deploy fails with
+`deploy "homepage": prune does not apply to a helm deploy; helm deletes what a
+chart stops rendering`. The kubectl-only keys (`server_side`,
+`record_namespace`, `inventory`, `prune`, `prune_protected`, `prune_limit`) are
+refused on a helm deploy; `server_side: false` and `inventory: false` ask for
+nothing and pass. A manifest deploy accepts the helm keys and ignores them.
+
 ### Target resolution (cluster-agnostic)
 
 A target's `cluster` is looked up in your global `kubernetes.contexts`; if it
@@ -107,6 +115,18 @@ kest versions --target homelab       # chart versions and manifest images on a t
 kest deploy gitea -- --validate=strict  # pass extra args straight to kubectl/helm
 kest deploy gitea --force            # bypass guards (CI-only, clean-worktree, branch)
 ```
+
+Flags that change how a deploy is carried out are checked against each
+deploy's kind, like keys. **Tuning flags** (`--wait`, `--wait-timeout`,
+`--wait-all`, `--force-conflicts`, `--snapshot*`, `-- <args>`) adjust a deploy
+that would run anyway; in a batch each applies to the deploys whose kind takes
+it, kest prints a note naming the ones that ignored it, and refuses it only if
+none takes it. Helm and manifest deploys take them all. **Single-deploy
+modes** (`--only`) change what the deploy does, so they need one named deploy:
+they are refused with `--all`, `--changed`, `--list`, or a glob that matches
+more than one deploy, even if `--target` narrows it to one. A glob that
+matches one deploy is a single deploy. Selection, output, guard and global
+flags are never checked.
 
 ### Deploying what changed
 
@@ -366,7 +386,7 @@ diff", not a failure). It's read-only and skips the guard stack.
 
 `--confirm` (kest only, not kestci) runs the diff, asks, and applies in the same run. Guards are checked before the diff, so you aren't asked about an apply they'd refuse. A manifest diff with no differences skips the apply; helm's dry-run can't tell, so it always asks. Snapshots and deploy scripts run only after you say yes. Without a terminal it refuses rather than guess. For helm this is "same invocation", not atomic: the release can still change between the dry-run and the upgrade.
 
-`--only <file>` applies part of a manifest deploy: files of its manifest dir, named with or without the extension, repeatable or comma-separated. It is for a dir that bundles several apps, so a bump to one needn't re-apply the rest. Only files `kubectl apply -f <dir>` would read count, so no subdirectories; a name that matches two files (`db.yaml` and `db.json`) must be given in full. The diff, change summary and rollout wait cover the named files only. Snapshots and deploy scripts run as for a whole deploy, but snapshot retention is skipped, since the wait checked only part of what the snapshots cover. It applies to one manifests deploy: not helm, a single-file `manifests:`, `--all`, `--changed` or `--list`. A narrowed deploy is partial, like one with passthrough arguments: its record lists the files (`flags.only`) and reads as changed to `--changed=applied`, its inventory is left as it was, nothing is pruned, and a `removed:` entry of the same name waits for a whole deploy.
+`--only <file>` applies part of a manifest deploy: files of its manifest dir, named with or without the extension, repeatable or comma-separated. It is for a dir that bundles several apps, so a bump to one needn't re-apply the rest. Only files `kubectl apply -f <dir>` would read count, so no subdirectories; a name that matches two files (`db.yaml` and `db.json`) must be given in full. The diff, change summary and rollout wait cover the named files only. Snapshots and deploy scripts run as for a whole deploy, but snapshot retention is skipped, since the wait checked only part of what the snapshots cover. It applies to one manifests deploy: not helm, a single-file `manifests:`, `--all`, `--changed`, `--list` or a glob that matches several deploys. A narrowed deploy is partial, like one with passthrough arguments: its record lists the files (`flags.only`) and reads as changed to `--changed=applied`, its inventory is left as it was, nothing is pruned, and a `removed:` entry of the same name waits for a whole deploy.
 
 After a manifest apply, kest waits for the rollout of the Deployments, StatefulSets and DaemonSets the apply created or changed, then prints a summary with every workload's images. It compares each workload with a snapshot taken before the apply and sorts it into one of four cases:
 

@@ -464,3 +464,29 @@ func TestExclusions(t *testing.T) {
 		t.Errorf("empty: %v", err)
 	}
 }
+
+func TestIgnoreRules_Kinds(t *testing.T) {
+	rule := func(deploy string) config.DriftIgnore {
+		return config.DriftIgnore{Deploy: deploy, Kind: "Secret", Reason: "generated"}
+	}
+	cfg := &config.Config{Deploys: map[string]config.Deploy{
+		"chart":  {Chart: "charts/x", Target: "dev"},
+		"web":    {Manifests: "k8s/web", Target: "dev"},
+		"broken": {Target: "dev"},
+	}}
+	for deploy, want := range map[string]string{
+		"chart":  "",
+		"web":    `drift.ignore "web": does not apply to a manifest deploy; a manifest deploy's objects are in git`,
+		"broken": `drift.ignore "broken": deploy "broken": set either chart:`,
+		"nope":   `drift.ignore "nope" is not a configured deploy`,
+	} {
+		cfg.Drift.Ignore = []config.DriftIgnore{rule(deploy)}
+		got, err := ignoreRules(cfg, []string{deploy}, Filter{})
+		switch {
+		case want == "" && (err != nil || len(got[deploy]) != 1):
+			t.Errorf("%s: %v %v", deploy, got, err)
+		case want != "" && (err == nil || !strings.Contains(err.Error(), want)):
+			t.Errorf("%s: %v, want %q", deploy, err, want)
+		}
+	}
+}
