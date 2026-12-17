@@ -200,7 +200,8 @@ for a summary of what each deploy's cluster last saw ([status.md](status.md)).
 Every one of them selects the same way:
 
 - **A name** (the positional): a root's path or a deploy's name. `kestci`
-  takes an exact name or a glob, and a glob over deploys is a batch. `kest`
+  takes an exact name or a glob, and a glob is a batch when it matches more
+  than one deploy. `kest`
   also takes a substring, and for roots a fuzzy segment match (`dev/gha` for
   `dev/services/gha-runners`); it asks before acting on a fuzzy root or a
   substring deploy, and a command that acts refuses a substring that matches
