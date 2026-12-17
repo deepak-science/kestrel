@@ -102,7 +102,7 @@ kest deploy gitea --snapshot         # snapshot the app's volumes first; abort i
 kest deploy gitea --snapshot=false   # skip the snapshot snapshot_on_deploy would take
 kest snapshot gitea                  # just the snapshots
 kest deploy --all                    # every app
-kest deploy 'web-*'                  # every app the glob matches, as a batch
+kest deploy 'web-*'                  # every app the glob matches; a batch if that's more than one
 kest deploy graf                     # a substring: kest asks before deploying grafana (kestci refuses)
 kest deploy --all --target homelab   # every app on a target
 kest deploy --changed                # apps whose inputs changed since the merge-base with main

@@ -43,12 +43,13 @@ the executor automatically. The deploy's target determines the cluster — no
 -e flag needed. Works against any cluster: named kube contexts, an explicit
 kubeconfig, or EKS.
 
-The app is an exact name, a glob (a batch), or a substring, which asks first.
-Use --all to deploy every app (optionally filtered by --target), --changed for
-only the apps whose inputs changed in git (--changed=applied: since each was
-last deployed, going by its deploy record), --list to print that selection
-without deploying, and --force to bypass guards. kest diff is the read-only
-preview (kubectl diff / helm --dry-run).
+The app is an exact name, a glob, or a substring, which asks first. A glob is
+a batch when it matches more than one deploy. Use --all to deploy every app
+(optionally filtered by --target), --changed for only the apps whose inputs
+changed in git (--changed=applied: since each was last deployed, going by its
+deploy record), --list to print that selection without deploying, and --force
+to bypass guards. kest diff is the read-only preview (kubectl diff / helm
+--dry-run).
 A batch (--all, --changed) keeps going past a failed app, prints a summary,
 and exits non-zero if any failed.
 Args after -- are passed through to helm/kubectl.`,

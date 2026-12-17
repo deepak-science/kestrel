@@ -37,7 +37,8 @@ var deployCmd = &cobra.Command{
 	Long: `Deploy an app defined under deploys: in .kestconfig, the non-interactive
 sibling of 'kest deploy'. Same resolution; credentials and kubeconfig come from
 the environment (ambient). Guards are always enforced — there is no --force.
-The app is an exact name or a glob (a batch); a substring is refused.
+The app is an exact name or a glob; a substring is refused. A glob is a batch
+when it matches more than one deploy.
 A batch (--all, --changed) keeps going past a failed app, prints a summary,
 and exits non-zero if any failed.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
