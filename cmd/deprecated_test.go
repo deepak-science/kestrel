@@ -12,6 +12,7 @@ import (
 	"github.com/deepak-science/kestrel/internal/config"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"gopkg.in/yaml.v3"
 )
 
 // Each old spelling names a current command in its warning.
@@ -23,17 +24,22 @@ func TestOldSpellingsNameCurrentCommand(t *testing.T) {
 		{"swoop list", "list"},
 		{"swoop versions", "versions"},
 		{"deploy list", "list"},
+		{"config targets", "config show"},
+		{"config envs", "config show"},
+		{"config accounts", "config show"},
 	}
 	for _, tc := range cases {
-		old, _, err := rootCmd.Find(strings.Fields(tc.old))
-		if err != nil || old.CommandPath() != "kest "+tc.old {
+		words := strings.Fields(tc.old)
+		last := words[len(words)-1]
+		old, _, err := rootCmd.Find(words)
+		if err != nil || (old.Name() != last && !old.HasAlias(last)) || old.Parent().CommandPath() != "kest "+strings.Join(words[:len(words)-1], " ") {
 			t.Fatalf("%s: found %q, %v", tc.old, old.CommandPath(), err)
 		}
 		if !strings.Contains(old.Deprecated, "'kest "+tc.current+"'") {
 			t.Errorf("%s: deprecation %q doesn't name kest %s", tc.old, old.Deprecated, tc.current)
 		}
-		cur, _, err := rootCmd.Find([]string{tc.current})
-		if err != nil || cur.Name() != tc.current || cur.Deprecated != "" {
+		cur, _, err := rootCmd.Find(strings.Fields(tc.current))
+		if err != nil || cur.CommandPath() != "kest "+tc.current || cur.Deprecated != "" {
 			t.Errorf("%s: kest %s isn't a current command", tc.old, tc.current)
 		}
 	}
@@ -309,6 +315,92 @@ contexts:
 
 	if !contextCmd.Hidden || useCmd.Hidden {
 		t.Errorf("context hidden = %v, use hidden = %v", contextCmd.Hidden, useCmd.Hidden)
+	}
+}
+
+// config show includes the target and account summaries; config targets / accounts still print theirs, hidden, with a warning.
+func TestConfigShowSpellings(t *testing.T) {
+	pre, post, prevCfg := rootCmd.PersistentPreRunE, rootCmd.PersistentPostRun, cfg
+	t.Cleanup(func() {
+		rootCmd.PersistentPreRunE, rootCmd.PersistentPostRun, cfg = pre, post, prevCfg
+		rootCmd.SetOut(nil)
+		rootCmd.SetArgs(nil)
+	})
+	rootCmd.PersistentPreRunE, rootCmd.PersistentPostRun = nil, nil
+	cfg = &config.Config{
+		Targets: map[string]config.TargetConfig{
+			"dev":  {Cluster: "my-cluster", AWSAccount: "444455556666"},
+			"prod": {Cluster: "eks-dev"},
+		},
+		Kubernetes: config.KubernetesConfig{Contexts: map[string]string{"my-cluster": "my-cluster"}},
+		AWS: config.AWSConfig{Accounts: map[string]config.AWSAccountConfig{
+			"444455556666": {AwsProfile: "dev"},
+			"111122223333": {AwsProfile: "prod"},
+		}},
+	}
+	targets := []string{
+		"dev  cluster=my-cluster  context=my-cluster  aws=dev",
+		"prod  cluster=eks-dev  (not fully configured)",
+	}
+	accounts := []string{
+		"111122223333  aws_profile=prod",
+		"444455556666  aws_profile=dev",
+	}
+	cases := []struct {
+		args []string
+		warn string
+		want string
+	}{
+		{[]string{"config", "targets"}, `Command "targets" is deprecated, use 'kest config show'`, strings.Join(targets, "\n") + "\n"},
+		{[]string{"config", "envs"}, `Command "targets" is deprecated, use 'kest config show'`, strings.Join(targets, "\n") + "\n"},
+		{[]string{"config", "accounts"}, `Command "accounts" is deprecated, use 'kest config show'`, strings.Join(accounts, "\n") + "\n"},
+	}
+	for _, tc := range cases {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			var warnings bytes.Buffer
+			rootCmd.SetOut(&warnings)
+			rootCmd.SetArgs(tc.args)
+			stdout := captureStdout(t, func() {
+				if err := rootCmd.Execute(); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if stdout != tc.want {
+				t.Errorf("stdout %q, want %q", stdout, tc.want)
+			}
+			if !strings.Contains(warnings.String(), tc.warn) {
+				t.Errorf("warnings %q lack %q", warnings.String(), tc.warn)
+			}
+		})
+	}
+
+	t.Run("config show", func(t *testing.T) {
+		var warnings bytes.Buffer
+		rootCmd.SetOut(&warnings)
+		rootCmd.SetArgs([]string{"config", "show"})
+		stdout := captureStdout(t, func() {
+			if err := rootCmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if warnings.String() != "" {
+			t.Errorf("unexpected warning %q", warnings.String())
+		}
+		want := "# Targets:\n#   " + strings.Join(targets, "\n#   ") + "\n# Accounts:\n#   " + strings.Join(accounts, "\n#   ") + "\n"
+		if !strings.HasSuffix(stdout, want) {
+			t.Errorf("stdout %q doesn't end with %q", stdout, want)
+		}
+		var parsed config.Config
+		if err := yaml.Unmarshal([]byte(stdout), &parsed); err != nil {
+			t.Fatalf("output isn't YAML: %v", err)
+		}
+		if parsed.AWS.Accounts["111122223333"].AwsProfile != "prod" || parsed.Targets["dev"].Cluster != "my-cluster" {
+			t.Errorf("parsed %+v", parsed)
+		}
+	})
+
+	if configTargetsCmd.IsAvailableCommand() || configAccountsCmd.IsAvailableCommand() || !configShowCmd.IsAvailableCommand() {
+		t.Error("config targets / accounts should be hidden from help, config show listed")
 	}
 }
 

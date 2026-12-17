@@ -491,10 +491,10 @@ This sets up the right AWS_PROFILE and kube context before running your command.
 
 ```sh
 kest config paths       # where config files are (and if they loaded)
-kest config show        # merged config as YAML
-kest config targets     # list all targets with resolved context/profile
-kest config accounts    # list account ID mappings
+kest config show        # merged config as YAML, then each target's resolved context/profile and the account ID mappings
 ```
+
+The summaries after the YAML are `#` comments, so the output still parses as YAML.
 
 ## How resolution works
 
