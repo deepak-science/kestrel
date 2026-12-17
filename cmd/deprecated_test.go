@@ -141,6 +141,84 @@ func TestSavedPlanSpellings(t *testing.T) {
 	}
 }
 
+// --force sets the guard bypass on the commands that guard; the global spelling still does anywhere, hidden, with a warning.
+func TestForceSpellings(t *testing.T) {
+	const warn = "Flag --force has been deprecated, use it on the command it bypasses: 'kest apply --force' or 'kest deploy --force'"
+	cases := []struct {
+		args []string
+		warn string
+	}{
+		{[]string{"apply", "--force"}, ""},
+		{[]string{"deploy", "app", "--force"}, ""},
+		{[]string{"swoop", "--force"}, ""},
+		{[]string{"--force", "deploy", "app"}, ""},
+		{[]string{"list", "--force"}, warn},
+		{[]string{"--force", "status"}, warn},
+	}
+	pre, post := rootCmd.PersistentPreRunE, rootCmd.PersistentPostRun
+	t.Cleanup(func() {
+		rootCmd.PersistentPreRunE, rootCmd.PersistentPostRun = pre, post
+		rootCmd.SetOut(nil)
+		rootCmd.SetArgs(nil)
+	})
+	rootCmd.PersistentPreRunE, rootCmd.PersistentPostRun = nil, nil
+	for _, tc := range cases {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			c, _, err := rootCmd.Find(tc.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := c.RunE
+			t.Cleanup(func() {
+				c.RunE = run
+				force = false
+				c.Flags().VisitAll(func(f *pflag.Flag) { f.Changed = false })
+				rootCmd.PersistentFlags().VisitAll(func(f *pflag.Flag) { f.Changed = false })
+			})
+			set := false
+			c.RunE = func(*cobra.Command, []string) error { set = force; return nil }
+
+			var out bytes.Buffer
+			rootCmd.SetOut(&out)
+			rootCmd.SetArgs(tc.args)
+			if err := rootCmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if !set {
+				t.Errorf("%v didn't set force", tc.args)
+			}
+			if got := strings.TrimSpace(out.String()); got != tc.warn {
+				t.Errorf("warnings %q, want %q", got, tc.warn)
+			}
+		})
+	}
+
+	visible := map[string]bool{}
+	var walk func(c *cobra.Command)
+	walk = func(c *cobra.Command) {
+		for _, fs := range []*pflag.FlagSet{c.LocalFlags(), c.InheritedFlags()} {
+			if f := fs.Lookup("force"); f != nil && !f.Hidden {
+				visible[c.CommandPath()] = true
+			}
+		}
+		for _, sub := range c.Commands() {
+			walk(sub)
+		}
+	}
+	walk(rootCmd)
+	want := map[string]bool{"kest apply": true, "kest deploy": true, "kest swoop": true, "kest swoop apply": true}
+	for p := range visible {
+		if !want[p] {
+			t.Errorf("%s shows --force in help", p)
+		}
+	}
+	for p := range want {
+		if !visible[p] {
+			t.Errorf("%s doesn't show --force in help", p)
+		}
+	}
+}
+
 // config init --overwrite replaces existing mappings; --force still does, hidden, with a warning.
 func TestConfigInitOverwriteSpellings(t *testing.T) {
 	cases := []struct {

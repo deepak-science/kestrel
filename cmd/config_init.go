@@ -50,7 +50,7 @@ func init() {
 	for _, c := range []*cobra.Command{configInitCmd, swoopSetupCmd} {
 		f := c.Flags()
 		f.BoolVar(&configInitOverwrite, "overwrite", false, "overwrite existing mappings in .kestconfig")
-		// Local --force shadows the global guard-bypass --force, so it survives only as an alias.
+		// Local --force shadows the old global guard-bypass --force, so it survives only as an alias.
 		f.BoolVar(&configInitOverwrite, "force", false, "overwrite existing mappings in .kestconfig")
 		_ = f.MarkDeprecated("force", "use --overwrite instead")
 	}

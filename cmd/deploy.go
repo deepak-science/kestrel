@@ -336,6 +336,7 @@ func init() {
 	deployCmd.Flags().BoolVar(&deployWait, "wait", true, "after a manifest apply, wait for the Deployments/StatefulSets/DaemonSets it changed to roll out and print each workload's images (--wait=false to skip)")
 	deployCmd.Flags().BoolVar(&deployWaitAll, "wait-all", false, "with --wait, wait on every workload in the manifests and fail on any that isn't ready, changed or not")
 	deployCmd.Flags().StringSliceVar(&deployOnly, "only", nil, "apply only these files of the app's manifest dir, named with or without the extension (repeatable or comma-separated); the deploy record marks the deploy partial, and nothing is pruned")
+	forceFlag(deployCmd)
 	deployCmd.Flags().BoolVar(&deployConfirm, "confirm", false, "show the diff, ask, then apply in one run (needs a terminal)")
 	deployCmd.Flags().DurationVar(&deployWaitTO, "wait-timeout", 5*time.Minute, "overall rollout deadline for --wait")
 	deployCmd.Flags().BoolVar(&deployForceConf, "force-conflicts", false, "server_side deploys: take ownership of fields another field manager holds, reverting live edits to them")
