@@ -73,10 +73,19 @@ state that has to live somewhere else first. Nix copies only the store paths
 the host doesn't already have and switches in place, so the image stays what
 it is now, the way a host is born.
 
+
 ## The deeper shape
 
-Four mechanisms, each of which removes a class of edge cases rather than
-handling them one at a time.
+Four mechanisms. Each is placed at the layer that already owns the concern, and
+each removes a class of edge cases rather than handling them one at a time.
+
+| Concern | Owner | Mechanism |
+|---|---|---|
+| what is deployed | Nix | 1. a store path |
+| the transition on the host | the host | 2. an activator, shipped as a NixOS module |
+| the deploy record and selection | kest | the manifest record's lifecycle, unchanged |
+| health, hooks and state | the host's systemd units | 3. two units the activator starts, and nothing more |
+| secrets | the host's config | 4. encrypted in the closure |
 
 ### 1. The unit of deploy is a store path
 
@@ -84,82 +93,124 @@ Every verb is about one store path, the system's toplevel, the way a
 container deploy is about an image digest. `diff` produces one, `--confirm`
 and `--saved` carry one, the activator switches to one, the record names one,
 `drift` compares one with the host's, and `--rollback` names an older one.
-The flake and git are how a path is made, not what is deployed. "Reviewed ==
-applied" is then a comparison of two hashes, not a rule about when to
-evaluate.
+The flake and git are how a path is made, not what is deployed.
+
+"Reviewed == applied" is then a comparison of two hashes: the path the diff
+built is the path the switch gets, and nothing evaluates in between. What
+guards the inputs between the two is the deploy's fingerprint, which hashes
+files and needs no evaluation ([below](#reviewed--applied)).
 
 ### 2. An activator on the host, shipped as a NixOS module
 
 kest's flake exports a NixOS module (`kest.nixosModules.host`) that a host
-imports. It declares everything a kest-managed host needs: the deploy user,
-its sudo rule and Nix trust, `/var/lib/kest` for records and locks, a GC-root
-directory, and an activator program, `kest-activate`, that is part of the
-system closure.
+imports. It declares what a kest-managed host needs: the deploy user, its
+sudo rule and Nix trust, `/var/lib/kest`, a GC-root directory, the two units
+of mechanism 3, and `kest-activate`, a small program in the system closure.
 
-kest, the client, builds the path, copies it, and starts
-`kest-activate <path> <metadata>` from the **new** closure in a transient
-unit (`systemd-run --unit=kest-switch`). The activator does the rest on the
-host, as one state machine:
+The activator owns **the transition and nothing else**. kest builds the path,
+copies it, and starts `kest-activate switch <path>` from the **new** closure
+in a transient unit:
 
 ```
-lock → mark record attempting → pre-switch hook → set profile → switch
-     → checks → arm revert timer → wait for confirm → record ok | revert → record failed / rolled back
+systemd-run --unit=kest-switch --collect --property=… <new path>/sw/bin/kest-activate switch <path> …
 ```
 
-kest streams the unit's journal, and, for confirm-or-revert, opens a new SSH
-connection after the switch to confirm. What this removes:
+On the host, as one state machine:
+
+```
+start kest-pre-switch.target ─ fails → outcome pre-switch-failed (nothing changed)
+  → set profile → switch-to-configuration switch|boot
+  → start kest-healthy.service ─ fails → outcome checks-failed, or reverted if rollbackOnFailure
+  → arm revert timer → wait for confirm ─ none → outcome reverted
+  → outcome switched; drop the saved-path GC root if it points at <path>
+```
+
+It writes one file, `/var/lib/kest/switch.json`: the path it switched from,
+the path it switched to, the outcome and the time. kest waits on the unit,
+streams its journal, confirms over a new SSH connection, then reads the
+outcome. `--collect` unloads the unit when it ends, failed or not, so a failed
+deploy never leaves a loaded `kest-switch` that blocks the next one; the
+outcome is in the file, not the unit.
+
+The activator does not write the deploy record, run scripts, take backups or
+decide what healthy means. Those belong to the layers in the table above.
+
+What this removes:
 
 | Edge case in the earlier draft | Gone because |
 |---|---|
 | kest killed mid-deploy when it runs on the target host | the transient unit isn't kest's process and isn't in the system config, so the switch doesn't touch it |
-| SSH dropping mid-switch | the activator finishes, checks and records on its own; kest reattaches to the unit's journal |
+| SSH dropping mid-switch | the activator finishes, checks and writes its outcome on its own; kest reattaches to the unit, or reads `switch.json` on the next run |
 | lockout by a network, SSH or firewall change | the revert timer runs on the host and needs no connection to fire |
-| two deploys racing on one host | `kest-switch` is one unit name per host and systemd won't start it twice |
-| a record left at the wrong state | one program on the host writes `attempting`, `ok`, `failed` and `rolled back`; a killed activator leaves `attempting` |
-| doctor probes for trusted users, sudo and record dirs | the module declares them; doctor checks only that the host's current system imports the module |
+| two switches overlapping on one host | one unit name per host; systemd won't start a second `kest-switch` while one runs |
 | the activator and the checks drifting from the system they check | both come from the closure being activated |
+
+Two whole deploys overlapping (each with its scripts and record writes) are
+the caller's to prevent, as they are for manifest deploys: a CI concurrency
+group per app. kest's final record write is a compare-and-swap, so an
+overtaken deploy loses the write and warns ([records.md](records.md#failures)
+has the same rule). No lock spans SSH sessions.
 
 Running the activator from the new closure is what deploy-rs does; the
 difference is that the node list, selection, guards and records stay kest's.
 A new system that doesn't import the module is refused before the switch,
-since nothing would be left on the host to record or revert the next one.
+since nothing would be left on the host to revert the next one.
 
-### 3. Checks and hooks live in the host's config
+### 3. Health, hooks and state are systemd units the host defines
 
-The checks (`units:`, `http:`, settle time), the rollback-on-failure choice
-and the pre-switch hook are module options in the host's Nix config,
-`kest.checks.*`, `kest.rollbackOnFailure` and `kest.preSwitch`, rather than
-keys in `.kestconfig`. The host knows its units and ports, the check ships
-with the version it checks, and a change to a check is a change to the
-closure, so it shows up in `diff` and `drift` like any other.
-`.kestconfig` keeps only where (`target`) and what (`nixos:`).
+kest's interface to the host's own policy is two units the module declares
+and the host's config fills in:
 
-### 4. State is declared apart from the system
+- **`kest-pre-switch.target`**, started before the switch. The host attaches
+  whatever must happen first by making a unit `requiredBy` it: the app's
+  backup command as a oneshot, a snapshot unit from an existing module
+  (sanoid or ZFS auto-snapshot, btrbk, snapper), or nothing. If the target
+  fails, the activator stops before changing anything. It runs on the
+  current system, which owns the data the new one will migrate.
+- **`kest-healthy.service`**, a oneshot started after the switch. The
+  module generates it from `kest.checks.units` (as `Requires=` and `After=`)
+  and `kest.checks.http` (a `curl` loop on the host), with its own
+  `TimeoutStartSec=` from `kest.checks.timeout`. The activator's whole check
+  is "start it; did it succeed".
 
-The one part a switch can't undo is data. The module declares it:
-`kest.state.paths` (the app's data dir) and `kest.state.backup` (a command,
-for an app that has its own backup). The activator runs the backup before a
-switch, when the closure diff touches a unit that owns a state path.
+Readiness is systemd's, not kest's. A unit with `Type=notify` that signals
+ready only after its migrations, or an `ExecStartPost=` probe, makes "active"
+mean ready, and `Requires=` on it means the oneshot can't pass while it is
+down. A `Type=simple` unit has no readiness signal; for it, `checks.http` is
+the check, and the guide says so.
 
-How far rollback reaches depends on where state lives, which is a host
-layout choice, not a kest one:
+The checks ship with the closure they check, so a change to a check shows in
+`diff` and `drift` like any other change. `.kestconfig` keeps only where
+(`target`) and what (`nixos:`).
 
-| State on | Before a switch | `--rollback` restores |
+**State stays with the host's tools.** kest declares no state paths and takes
+no snapshots; the pre-switch target is the one hook. How far a rollback can
+reach is then a host-layout choice:
+
+| State on | A pre-switch unit can | After a bad migration |
 |---|---|---|
-| the root disk (today) | the app's backup command, to the same disk | the system only; data needs a manual restore |
-| its own LVM thin volume, ZFS dataset or btrfs subvolume | a filesystem snapshot, taken by the activator | the system and the data together, from the snapshot taken before that switch |
-| its own disk the VM can lose and get back | either | either, and image replacement becomes possible, though still not recommended |
+| the root disk (today) | run the app's backup command, to the same disk | `--rollback` the system, then restore from the backup by hand |
+| its own volume or dataset | take a filesystem snapshot through an existing module | `--rollback` the system, then roll the volume back to the snapshot by hand |
 
-The second row is the deep answer to one-way migrations: a rollback that
-takes data back to the moment before the switch. It needs the host's storage
-laid out for it, so it is an open question, not a default.
+`--rollback` never restores data. A data restore discards every write since
+the snapshot, so it stays an explicit step in a runbook, not a side effect of
+a system rollback.
 
-### What stays edge-case handling
+### 4. Secrets are part of the closure
+
+sops-nix or agenix put the ciphertext in the store and decrypt it on the host
+with the host's own key at activation. A rotated secret is then a new store
+path: `diff` shows it, the switch restarts what reads it by NixOS's own
+rules, and `--rollback` takes the old secret back with the old system. The
+rules under [Secrets](#secrets) exist only for secrets still kept out of
+band.
+
+### Where kest's surface needs rules
 
 Everything about kest's own surface: which config keys and flags apply to a
 `nixos:` deploy, the `host:` target rules, one `nixos:` deploy per host, the
-fingerprint's inputs, and the saved file's location. Those are listed in the
-sections below and are ordinary validation.
+fingerprint's inputs, and the saved file. Those are in the sections below and
+are ordinary validation.
 
 ## How it fits kest's model
 
@@ -213,7 +264,7 @@ deploys:
   host would undo each other and `drift` would report one of them as DRIFT
   forever. `Validate` refuses a second `nixos:` deploy on the same target, and
   `kest doctor` warns when two `host:` targets resolve to the same machine (the
-  `/etc/machine-id` probe under [Where the switch runs](#where-the-switch-runs)).
+  `/etc/machine-id` probe under [`kest doctor` for a host](#kest-doctor-for-a-host)).
 
 ### A `host:` target
 
@@ -223,7 +274,7 @@ today assumes a cluster, so each needs a rule:
 | Where | With a `host:` target |
 |---|---|
 | `cluster`, `kubeconfig`, `snapshot`, `record_namespace` on the target | refused by `Validate`: they mean nothing on a host |
-| `records` at the top level, on the target, or on the deploy | honoured, narrowest wins as for other deploys: `false` writes no record file on the host |
+| `records` at the top level, on the target, or on the deploy | honoured, narrowest wins as for other deploys: `false` writes no new record, and marks an existing one `off` ([What kest keeps](#what-kest-keeps)) |
 | top-level `record_namespace:` and `snapshot:` defaults | ignored for `nixos:` deploys, not refused: they are project-wide, and the project's cluster deploys still use them |
 | `aws_account`, `region` on the target | honoured: they give deploy scripts an AWS profile, as on a cluster target |
 | a `roots: <path>: target:` binding | refused: a binding makes the target's cluster the root's `KUBE_CTX`, and a host has none |
@@ -233,6 +284,12 @@ today assumes a cluster, so each needs a rule:
 | `kest snapshot --target <name>` | skips a host target and says so |
 
 ### Deploy scripts
+
+One rule: **`deploy_scripts` and `post_deploy_scripts` are for work that
+needs the client's credentials**, such as fetching out-of-band secrets from a
+parameter store or notifying something off the host. Anything that runs on
+the host belongs in a unit on `kest-pre-switch.target`
+([mechanism 3](#3-health-hooks-and-state-are-systemd-units-the-host-defines)).
 
 - A `nixos:` deploy runs only its own `deploy_scripts:` and
   `post_deploy_scripts:`. It **does not inherit `helm.deploy_scripts`**: those
@@ -294,26 +351,26 @@ needs credentials on the building machine, which matters most in CI (below).
 ### Copy
 
 `nix copy --to ssh-ng://<host>` needs the SSH user to be a Nix trusted user on
-the host, or the paths to be signed by a key the host trusts. The guest config
-above already makes `wheel` trusted. kest documents the requirement and
-`kest doctor` checks it (`nix store ping --store ssh-ng://<host>` plus a
-trusted-user probe); kest doesn't sign paths.
+the host, or the paths to be signed by a key the host trusts. The module makes
+the deploy user trusted, but the copy runs before any activator, so a host
+that doesn't import the module yet (or has it misconfigured) fails here first.
+kest doesn't sign paths.
+
+### `kest doctor` for a host
+
+Three probes, in the order a deploy needs them: SSH reaches the host; the SSH
+user is a Nix trusted user there (`nix store ping --store ssh-ng://<host>`
+and a trust probe), since the copy needs it; and the host's current system
+imports the module with an activator protocol version this kest knows. It
+also warns when two `host:` targets have the same `/etc/machine-id`.
 
 ### Where the switch runs
 
 `switch-to-configuration` restarts every unit whose definition changed. If
 kest itself runs on the host it is deploying (from a job runner unit on that
-VM, or a self-hosted CI runner placed there to reach a LAN-only network), the
-switch can kill the process doing the deploy before its checks, rollback or
-record.
-
-The activator answers this: the switch, the checks, any rollback and the
-record write run on the host inside the `kest-switch` transient unit, which
-kest waits on and whose journal it streams. The deploy survives the loss of
-kest's own process or SSH session, so deploying the host kest runs on is
-allowed. Only with option A, if it were built as a stepping stone, would kest
-need to refuse that case, by comparing the remote `/etc/machine-id` with the
-local one.
+VM, or a self-hosted CI runner placed there to reach a LAN-only network), a
+switch run from kest's own process could kill it partway. The activator's
+transient unit answers this, so deploying the host kest runs on is allowed.
 
 ## Diff, deploy, rollback, smoke checks
 
@@ -353,25 +410,27 @@ myapp → app-vm (myapp-vm)
   and the paths are garbage once `nix.gc` runs (unless `--save` roots them,
   below); that is the price of a dry-activate on the real host.
 - **The diff result carries the built store path**, so `--confirm` and
-  `--save` can use it without evaluating again.
+  `--save` can use it without evaluating again, along with the fingerprint
+  taken at diff time.
 
 ### Reviewed == applied
 
 `kest diff` and `kest deploy` are separate runs, and each evaluates the flake
 afresh. If git or an unlocked input moves between them, a plain `deploy`
 switches to a path nobody reviewed. Two ways to close that, matching what
-roots have:
+roots have, and both follow one rule: **neither evaluates again**. Each
+switches to the path the diff built, and each recomputes the deploy's
+fingerprint after its deploy scripts and refuses if it differs from the
+fingerprint taken at diff time. The fingerprint hashes the flake's
+git-tracked files and the deploy's config ([below](#inputs-and-fingerprint)),
+so a script that writes into the flake fails the deploy instead of being
+silently left out, and no evaluation is needed to tell.
 
 - **`deploy --confirm`**: one run builds, shows the diff, asks, and switches.
   On master, `diffAndConfirm` runs its own diff `Execute`, then the deploy
   scripts run, then a second `Execute` does the apply, and nothing passes what
-  the diff saw to the apply. For a `nixos:` deploy that second call would
-  evaluate and build again, so an edit while the prompt waits, or a deploy
-  script that writes into the flake dir, would change what gets switched. So
-  under `--confirm` the apply takes the store path from the diff result and
-  switches to it without evaluating again. A check after the deploy scripts
-  re-evaluates and refuses if the path now differs, so a script that edits the
-  flake fails loudly instead of being silently left out.
+  the diff saw to the apply. For a `nixos:` deploy the diff result carries the
+  store path and the fingerprint, and the apply takes both from it.
 - **`diff --save` / `deploy --saved`**, the deploy analog of `plan --save` /
   `apply --saved`, for CI and for a diff reviewed in one run and applied in
   another:
@@ -384,31 +443,40 @@ roots have:
     root's `.terraform/` for the same reason.
   - `diff --save` also roots the path on the host,
     `/nix/var/nix/gcroots/kest/<deploy>` as a symlink to the store path, so
-    `nix.gc` can't collect it. The next `diff --save` replaces that root, and
-    a deploy (saved or not) removes it once it has switched, since the system
-    profile roots the path from then on.
-  - `deploy --saved` reads the file. It refuses when the deploy's fingerprint
-    has changed since or the host's machine-id differs, as `apply --saved`
-    refuses a stale plan, and refuses with "saved path is gone from the host,
-    run diff --save again" when the store path is missing there. Otherwise it
-    switches to that path without evaluating.
+    `nix.gc` can't collect it. The next `diff --save` replaces that root. The
+    activator removes it only after switching to the very path it points at,
+    since the system profile roots that path from then on. A deploy of
+    another path, or a `--rollback`, leaves it alone, so the saved path stays
+    deployable.
+  - `deploy --saved` reads the file and refuses when the host's machine-id
+    differs, or with "saved path is gone from the host, run diff --save
+    again" when the store path is missing there. Otherwise it runs the deploy
+    scripts, checks the fingerprint as above, and switches to that path.
 
 ### `kest deploy myapp` (the apply)
 
-1. Guards, as for any deploy: CI, clean worktree, default branch for prod.
-2. The deploy's own `deploy_scripts` (out-of-band secrets go here; see below).
-3. Build and copy (no-ops when the paths are already there).
-4. On the host, `kest-activate` from the new closure, in the `kest-switch`
-   unit: lock, mark the record, pre-switch backup or snapshot, set the system
-   profile, `switch-to-configuration switch`, smoke checks (below), arm the
-   revert timer. kest streams its journal.
-5. kest confirms over a new SSH connection; the activator writes the record.
-6. `post_deploy_scripts`.
+kest owns the steps that need the client and the record; the activator owns
+the transition in the middle.
 
-A `--boot` flag runs `switch-to-configuration boot` instead, for changes that
-shouldn't activate live (a kernel, or a unit that can't be restarted under
-load). The record says `boot`, and `drift` reads it as reboot pending
-(below), until the host is rebooted into it.
+1. Guards, as for any deploy: CI, clean worktree, default branch for prod.
+2. Read the record on the host and mark it `attempting` (or `off`, with
+   records off). This comes before anything changes the host.
+3. The deploy's own `deploy_scripts` (out-of-band secrets; see below).
+4. Build and copy, or take the path from `--confirm` / `--saved`; check the
+   fingerprint.
+5. Start the activator in `kest-switch` and stream it: pre-switch target,
+   switch, `kest-healthy.service`, revert timer.
+6. Confirm over a new SSH connection, then read the outcome from
+   `/var/lib/kest/switch.json`.
+7. `post_deploy_scripts`.
+8. Write the record: `ok` when every step passed, `failed` or `rolled back`
+   otherwise.
+
+A `--boot` flag has the activator run `switch-to-configuration boot` instead,
+for changes that shouldn't activate live (a kernel, or a unit that can't be
+restarted under load). It skips the health unit and the revert timer, since
+nothing new runs yet. The record says `boot`, and `drift` reads it as reboot
+pending (below), until the host is rebooted into it.
 
 ### Smoke checks
 
@@ -416,34 +484,35 @@ load). The record says `boot`, and `drift` reads it as reboot pending
 It reports units that are failed when activation ends, and a `Type=simple`
 unit with `Restart=on-failure` that crashes right after it starts (a failed
 migration on start, for example) is then `activating (auto-restart)` or
-briefly `active`, not failed. Two optional checks, which the activator runs
-after the switch. They are options of kest's module in the host's config
-([mechanism 3](#3-checks-and-hooks-live-in-the-hosts-config)), not
-`.kestconfig` keys:
+briefly `active`, not failed. The checks are `kest-healthy.service`
+([mechanism 3](#3-health-hooks-and-state-are-systemd-units-the-host-defines)),
+declared in the host's config:
 
 ```nix
 # the host's configuration.nix (sketch)
 imports = [ kest.nixosModules.host ];
 kest = {
-  checks.units = [ "myapp.service" ];
-  checks.http = "http://127.0.0.1:8080/health";
-  checks.settle = "20s";
-  rollbackOnFailure = false;   # the default; see below
-  state.paths = [ "/var/lib/myapp" ];
-  state.backup = "myapp-admin --backup";
+  checks.units = [ "myapp.service" ];             # Requires= and After= on the oneshot
+  checks.http = "http://127.0.0.1:8080/health";   # curl on the host until 2xx
+  checks.timeout = "2min";                        # the oneshot's TimeoutStartSec=
+  rollbackOnFailure = false;                      # the default; see below
+};
+# Backup first: the app's backup command as a oneshot on the pre-switch target.
+systemd.services.myapp-pre-switch-backup = {
+  serviceConfig.Type = "oneshot";
+  script = "myapp-admin --backup";
+  requiredBy = [ "kest-pre-switch.target" ];
+  before = [ "kest-pre-switch.target" ];
 };
 ```
 
-- **`units:`** passes when each unit is `ActiveState=active` and its
-  `NRestarts` hasn't moved for the whole `settle` period (default 15s), read
-  with `systemctl show -p ActiveState,NRestarts`. A unit that is active at one
-  instant and restarting the next fails it.
-- **`http:`** runs `curl` on the host, so it reaches a port the firewall keeps
-  closed to everything else, and passes on a 2xx within `--wait-timeout`. It
-  is the stronger check and the recommended one for any app with a health
-  endpoint.
-- Both run inside `--wait-timeout`, the same flag and default as a manifest
-  rollout wait.
+- `checks.http` runs on the host, so it reaches a port the firewall keeps
+  closed to everything else. It is the recommended check for any app with a
+  health endpoint, and the only meaningful one for a `Type=simple` unit.
+- The timeout is the host's (`checks.timeout`). `--wait-timeout` is refused for
+  a `nixos:` deploy, and so is `--wait=false`: the host
+  declared its checks, and with `rollbackOnFailure` on, skipping them would
+  silently skip its rollback too.
 
 ### Rollback
 
@@ -454,57 +523,43 @@ against the new schema; it may well pass its checks, and the result is worse
 than the failed deploy.
 
 - **`kest deploy myapp --rollback`** switches to the previous system
-  generation (`--rollback=<n>` to a given one) under the same guards, smoke
-  checks and record. It undoes the system, not data.
-- **`kest.rollbackOnFailure = true`** opts a host into rolling back when its
-  smoke checks fail, on both binaries. It is for hosts without one-way state
-  changes, or whose state is on a snapshot-capable volume (below). The deploy
-  still exits non-zero and the record says `rolled back`.
-- **A rollback across a schema change needs a restore,** unless the state is
-  on its own snapshot-capable volume, in which case the activator restores the
-  snapshot it took before that switch
-  ([mechanism 4](#4-state-is-declared-apart-from-the-system)). Otherwise the
-  output of `--rollback` and of an automatic rollback says a restore is needed.
-- **Backup before deploy** is `kest.state.backup`, which the activator runs
-  before a switch that touches a unit owning a state path. Until a host
-  imports the module, a `deploy_scripts` entry that runs the app's backup
-  command over `ssh "$KEST_HOST"` does the same. Either way the backup lands
-  on the VM's own disk, so it covers a bad migration, not a lost VM; the
-  VM-level backup the root manages covers that, as volume snapshots do for
-  clusters.
-- **Confirm-or-revert.** After the switch and checks, the activator arms a
-  timer that rolls back to the previous generation unless kest confirms over a
-  new SSH connection. This is the only protection against a change to SSH,
-  the firewall or the network that locks kest out, and it works when kest
-  can't reach the host. It is independent of `rollbackOnFailure`: reverting a
-  system nobody can reach is always the better outcome. With the activator it
-  is a few lines, so it belongs in the first version.
+  generation (`--rollback=<n>` to a given one) through the same activator,
+  guards, checks and record. It undoes the system, never data.
+- **`kest.rollbackOnFailure = true`** opts a host into rolling back when
+  `kest-healthy.service` fails. It is for hosts without one-way state
+  changes. The deploy still exits non-zero and the record says `rolled back`.
+- **A rollback across a schema change needs a data restore**, which is an
+  explicit step from whatever the pre-switch unit took
+  ([mechanism 3](#3-health-hooks-and-state-are-systemd-units-the-host-defines)).
+  The output of `--rollback` and of an automatic rollback says so.
+- **Confirm-or-revert.** After the checks, the activator arms a timer that
+  rolls back to the previous generation unless kest confirms over a new SSH
+  connection. This is the only protection against a change to SSH, the
+  firewall or the network that locks kest out, and it works when kest can't
+  reach the host. It is independent of `rollbackOnFailure`: reverting a system
+  nobody can reach is always the better outcome. With the activator it is a
+  few lines, so it belongs in the first version.
 
 ## Secrets
 
-kest doesn't move secrets to hosts. The deep answer is to make secrets part of
-the closure, encrypted: sops-nix or agenix put the ciphertext in the store and
-decrypt it on the host with the host's own key at activation. A rotated
-secret is then a new store path, so `diff` shows it, the switch restarts what
-reads it by NixOS's own rules, and rollback takes the old secret back with
-the old system. Every rule below about ordering and restarts exists only for
-secrets kept out of band, and goes away for a host that moves to this.
-
+kest doesn't move secrets to hosts. The deep answer is
+[mechanism 4](#4-secrets-are-part-of-the-closure): encrypted in the closure.
 The rules for out-of-band secrets in the meantime:
 
 - **Nothing secret in the flake.** The Nix store is world-readable on the host
   and in every cache the closure goes through. `kest doctor` can't check that,
   so the guide says it.
-- **Out-of-band copies go in `deploy_scripts`, before the switch.** Only that
-  order works. After the switch is too late: a version that needs a new secret
-  fails its smoke check before a post-deploy script could write it. Before the
-  switch is not enough by itself: `switch-to-configuration` restarts only
-  units whose definition changed, so a unit that is unchanged keeps the old
-  secret. So the script restarts the units that read a file whose content it
-  changed, as today's recipe does. Or the unit sets `restartTriggers` on a
-  rotation counter kept in git (never the secret or its hash, which would land
-  in the world-readable store), so a rotation changes the unit and the switch
-  restarts it.
+- **Out-of-band copies go in `deploy_scripts`, before the switch.** They need
+  the client's parameter-store credentials, which is what deploy scripts are
+  for. Only that order works. After the switch is too late: a version that
+  needs a new secret fails its checks before a post-deploy script could write
+  it. Before the switch is not enough by itself: `switch-to-configuration`
+  restarts only units whose definition changed, so a unit that is unchanged
+  keeps the old secret. So the script restarts the units that read a file
+  whose content it changed, as today's recipe does. Or the unit sets
+  `restartTriggers` on a rotation counter kept in git (never the secret or its
+  hash, which would land in the world-readable store), so a rotation changes
+  the unit and the switch restarts it.
 - **sops-nix or agenix** need no help from kest. A host already pulling from
   a parameter store can move secret by secret.
 
@@ -520,40 +575,47 @@ On the host, as a record does for a cluster:
   `/nix/var/nix/profiles/system` is what the next boot runs; generations are
   `/nix/var/nix/profiles/system-*-link`. Nothing kest writes is needed to know
   what runs.
-- **The record** is a small JSON file per deploy on the host,
-  `/var/lib/kest/records/<deploy>.json`, written as root, with the fields a
-  ConfigMap record has (project, deploy, commit, fingerprint, kest version,
-  `ci` or `local`, time, result, `last_ok`) plus the store path, the
-  generation and `switch` or `boot`. Read with `ssh <host> cat`.
-  `records: false` writes none.
-- **It follows the manifest record's lifecycle**
-  ([records.md](records.md#failures)), since a stale record is the unsafe
-  case here too:
-  - The record is read and marked `result: attempting`, with the previous
-    good record kept as `last_ok`, before anything changes the host: ahead of
-    the deploy scripts, not just ahead of the switch. A record that exists
-    and can't be marked stops the deploy.
+- **The switch outcome**, `/var/lib/kest/switch.json`, is the activator's:
+  from-path, to-path, outcome and time of the last switch. kest reads it; it
+  is not the record.
+- **The deploy record** is kest's: a small JSON file per deploy,
+  `/var/lib/kest/records/<deploy>.json`, with the fields a ConfigMap record
+  has (project, deploy, commit, fingerprint, kest version, `ci` or `local`,
+  time, result, `last_ok`) plus the store path, the generation and `switch`
+  or `boot`.
+- **One writer per file.** kest writes the record through
+  `kest-activate record` of the host's current system: a compare-and-swap of
+  opaque bytes (write if the file's hash is still the one kest read), with
+  no knowledge of the format. So the activator version on the host never
+  matters to the record, and the record format is kest's alone, as the
+  ConfigMap's is. The swap is what [records.md](records.md#failures) does
+  with a `resourceVersion`.
+- **The lifecycle is the manifest record's**, since a stale record is the
+  unsafe case here too:
+  - kest reads the record and marks it `result: attempting`, keeping the
+    previous good record as `last_ok`, before anything changes the host
+    (step 2 above). A record that exists and can't be marked stops the deploy.
+  - With `records: false`, a record found on the host is marked `result: off`
+    at the same point, and the deploy stops if it can't be. `off` reads as
+    unknown, so turning records back on can't trust a record that went stale
+    while they were off. With no record there, nothing is written.
   - A failed deploy writes `result: failed` with the attempted commit and
-    store path, and keeps `last_ok`. Failed means the command failed: a smoke
-    check that fails after a clean switch is a failed deploy, and the host is
-    left on the new system unless `kest.rollbackOnFailure` is set. With it,
-    the record says `result: rolled back`, with the store path of the
-    generation it went back to, and keeps `last_ok`.
+    store path, and keeps `last_ok`. Failed means the command failed: a
+    failed pre-switch target, a failed health unit, no confirm, or a failed
+    post-deploy script. With `rollbackOnFailure` and a failed health unit,
+    the record says `result: rolled back`, with the store path the host is
+    back on, and keeps `last_ok`.
   - `ok` is written once `deploy` is about to exit 0, after the post-deploy
     scripts.
-  - Only `kest-activate` writes the file, under the host's lock: kest calls
-    it to mark, the `kest-switch` unit writes the switch's outcome, and kest
-    calls it again to finish. One program owns the format and the
-    transitions, on the machine the record describes.
   - A run killed midway leaves `attempting`, which reads as unknown.
   - `diff`, `diff --save` and a declined `--confirm` write nothing.
 - **A deploy not done by kest** (a hand `nixos-rebuild`) reads as unknown the
   same way a foreign `helm upgrade` does: the record's store path no longer
   matches the system profile.
 - **`--changed=applied`** reads the record on the host and selects the deploy
-  when the record is missing, `attempting`, `failed` or `rolled back`, when
-  its fingerprint differs, and when its store path differs from the system
-  profile (unknown, as above).
+  when the record is missing, `attempting`, `failed`, `rolled back` or `off`,
+  when its fingerprint differs, and when its store path differs from the
+  system profile (unknown, as above).
 - `system.configurationRevision` (set from the flake's `self.rev`, or
   `self.dirtyRev`) is the commit on the system itself, readable with
   `nixos-version --configuration-revision`. It's a flake setting, not kest's;
@@ -584,14 +646,15 @@ which hosts an edit reaches would mean evaluating each one.
 
 | Flag or key | On a `nixos:` deploy |
 |---|---|
-| `--confirm` | applies: diff, ask, then switch to the store path the diff built, without evaluating again |
+| `--confirm` | applies: diff, ask, then switch to the store path the diff built, without evaluating again; refuses if the fingerprint changed after the deploy scripts |
 | `--target`, `--all`, `--changed=<ref>` | apply |
 | `--changed=applied` | applies: reads the record on the host instead of the cluster |
-| `--wait`, `--wait-timeout` | apply: `--wait=false` skips smoke checks; the timeout bounds them |
+| `--wait` | the default; `--wait=false` is refused, since the checks and any rollback are the host's |
+| `--wait-timeout` | refused: the timeout is the host's `checks.timeout` |
 | `--wait-all` | refused: it is about cluster workloads |
 | `--only` | refused: a system can't be partly switched |
 | `--force-conflicts` | refused: server-side apply only |
-| `--snapshot`, `--snapshot-timeout`, `--snapshot-keep`; `snapshot_on_deploy` and the other `snapshot_*` keys | refused: volume snapshots are a cluster feature; back up in `deploy_scripts` |
+| `--snapshot`, `--snapshot-timeout`, `--snapshot-keep`; `snapshot_on_deploy` and the other `snapshot_*` keys | refused: volume snapshots are a cluster feature; a host backs up or snapshots with a unit on `kest-pre-switch.target` |
 | `namespace`, `values`, `set`, `prune`, `prune_protected`, `prune_limit`, `inventory`, `record_namespace`, `server_side` on the deploy | refused by `Validate`, as it refuses manifest-only keys such as `prune` on a helm deploy now |
 | `repo`, `version`, `release_name` on the deploy | refused: helm-only. Pinning NixOS inputs is `flake.lock`'s job |
 | `records` on the deploy | honoured (see [A `host:` target](#a-host-target)) |
@@ -661,7 +724,7 @@ kest list                          # deploys table: KIND nixos, TARGET app-vm
 kest status --records              # last deploy from the host's record
 kest drift                         # evaluated toplevel vs current system and profile
 kest versions myapp                # NixOS release, nixpkgs rev: live vs git
-kest doctor                        # ssh, trusted user, nix on PATH
+kest doctor                        # ssh, Nix trust for the copy, module imported
 
 kestci deploy myapp                # CI: same, no prompts
 ```
@@ -690,32 +753,35 @@ own `helm rollback`, and a manifest deploy's rollback is a revert in git.
 ## Risks
 
 - **One-way migrations.** The deepest one. Rolling the system back doesn't
-  roll data back unless state is on a snapshot-capable volume, and an app
-  that doesn't refuse a newer schema runs against it silently. That is why
-  rollback on a failed check is opt-in per host, and why state layout is an
-  open question.
+  roll data back, and an app that doesn't refuse a newer schema runs against
+  it silently. That is why rollback on a failed check is opt-in per host, why
+  a data restore is always explicit, and why the pre-switch target exists.
+  The most useful fix is in the app: refusing to start on a schema newer than
+  it knows turns a silent bad rollback into a failed health check.
 - **The activator is root code on every host.** It is small, but a bug in it
   can leave a host half-switched. It ships in the closure it activates, so a
   broken activator is fixed by deploying a fixed one with `nixos-rebuild`
-  from a console, the break-glass path. The client and the activator talk
-  through a versioned command line and JSON, and kest refuses an activator
-  whose protocol version it doesn't know.
+  from a console, the break-glass path. kest and the activator talk through a
+  versioned command line (`switch`, `record`) and JSON, and kest refuses an
+  activator whose protocol version it doesn't know.
 - **Bootstrapping.** A host has to import the module before kest can deploy
   it. A new host gets it from its bootstrap image. An existing host gets one
   `nixos-rebuild switch` by hand that adds the import, after which kest takes
   over.
-- **Restart loops read as success.** A unit that crashes and restarts can be
-  `active` at the moment it is checked; `checks.units` needs the settle
-  period, and `checks.http` is the better check.
+- **Readiness.** A `Type=simple` unit that crashes and restarts can be
+  `active` at the moment it is checked. `checks.units` is only as good as the
+  unit's own readiness signal (`Type=notify`, `ExecStartPost=`); without one,
+  `checks.http` is the check.
 - **Eval cost.** Evaluating a NixOS system takes seconds to tens of seconds
   and fetches inputs on a cold cache. `drift` over many hosts gets slow, and
   `list` must never evaluate.
 - **Store garbage.** `diff` copies closures to the host; frequent diffs grow
-  the store until `nix.gc` runs. Saved paths are rooted until deployed.
+  the store until `nix.gc` runs. A saved path is rooted until it is deployed
+  or replaced.
 - **No reconciler.** Nothing converges a host between deploys. That is
   accepted: the closure can't drift on its own, and `drift` catches a hand
-  rebuild. What can drift is state and out-of-band secrets, which is why both
-  have mechanisms of their own above.
+  rebuild. What can drift is state and out-of-band secrets, which the host's
+  own tools and mechanism 4 cover.
 - **A second kind of target.** Every code path that assumes a target is a
   cluster (`snapshot`, records, orphan reporting, `roots:` bindings,
   `profile use`, `exec`) needs to refuse or skip a `host:` target cleanly; the
@@ -725,16 +791,15 @@ own `helm rollback`, and a manifest deploy's rollback is a revert in git.
 
 1. `nixos:` source and `host:` target in config, with validation, the flag
    table and `doctor`; no inherited `helm.deploy_scripts`.
-2. `kest.nixosModules.host` and `kest-activate`: lock, record, switch, checks,
-   confirm-or-revert. Testable on its own in a NixOS VM test in kest's flake.
+2. `kest.nixosModules.host`: `kest-activate switch` and `record`,
+   `kest-pre-switch.target`, `kest-healthy.service`, confirm-or-revert.
+   Testable on its own in a NixOS VM test in kest's flake.
 3. The client: `diff` (build, copy, dry-activate, closure diff) and `deploy`
-   (build, copy, start the activator, stream, confirm), with guards, scripts
-   and the no-changes result for `--confirm`.
+   (record mark, scripts, build, copy, start the activator, stream, confirm,
+   record), with guards and the no-changes result for `--confirm`.
 4. Records read back; the shared fingerprint; `list`, `status`, `drift`,
    `--changed=applied`.
 5. `diff --save` / `deploy --saved`, `--rollback`, `--boot`.
-6. State: `kest.state.backup`, then filesystem snapshots for hosts whose
-   state is on its own volume.
 
 ## Open questions
 
@@ -750,26 +815,31 @@ Each with the default this doc recommends; none is decided.
    `kest.nixosModules.host`, imported by every kest-managed host. It is a new
    kind of output for kest, and the price of moving the transition onto the
    host.
-4. **Checks and hooks: host config or `.kestconfig`?** Default: module
-   options in the host's config, so they ship with the system they check.
-5. **Where the host lives in config: `host:` on a target, or on the deploy?**
+4. **Who owns what.** Default: the activator owns the transition and its
+   outcome file; kest owns the deploy record, with the manifest lifecycle,
+   written through a format-blind compare-and-swap; the host's units own
+   health, pre-switch work and state.
+5. **Checks and hooks: host config or `.kestconfig`?** Default: the host's
+   config, as `kest-healthy.service` and units on `kest-pre-switch.target`;
+   `deploy_scripts` only for work that needs the client's credentials.
+6. **Where the host lives in config: `host:` on a target, or on the deploy?**
    Default: on a target, so `--target` and `kest list` group by host as they
    do by cluster.
-6. **Reviewed == applied.** Default: `deploy --confirm` switches to the path
-   its diff built, for people; `diff --save` / `deploy --saved` for CI, with
-   the saved file at a git-ignored `.kest/saved/<deploy>.json` (or
-   `--save=<file>`) and a GC root on the host until the deploy.
-7. **Rollback on a failed smoke check.** Default: off;
-   `kest.rollbackOnFailure = true` opts in a host without one-way state, or
-   with its state on a snapshot-capable volume.
-8. **State layout.** Default: no change for existing hosts (backup command
-   before the switch); new hosts with a database put it on its own LVM thin
-   volume or dataset, so rollback can include data.
-9. **Secrets.** Default: kest moves none; move hosts to sops-nix or agenix so
-   secrets are part of the closure; until then a `deploy_scripts` entry with
-   `KEST_HOST` copies them before the switch and restarts what reads them.
-10. **Where the record lives.** Default: a JSON file per deploy under
-    `/var/lib/kest/records/` on the host, written only by `kest-activate`.
+7. **Reviewed == applied.** Default: neither `--confirm` nor `--saved`
+   evaluates again; both switch to the path the diff built and refuse if the
+   fingerprint changed after the deploy scripts. `--saved` reads a git-ignored
+   `.kest/saved/<deploy>.json` (or `--save=<file>`), and the path keeps a GC
+   root on the host until it is deployed or replaced.
+8. **Rollback on a failed check.** Default: off; `kest.rollbackOnFailure =
+   true` opts in a host without one-way state changes. `--rollback` never
+   restores data.
+9. **State layout.** Default: advice, not a kest feature. Existing hosts run
+   the app's backup command on the pre-switch target; new hosts with a
+   database put it on its own volume and snapshot it there with an existing
+   NixOS module.
+10. **Secrets.** Default: kest moves none; move hosts to sops-nix or agenix so
+    secrets are part of the closure; until then a `deploy_scripts` entry with
+    `KEST_HOST` copies them before the switch and restarts what reads them.
 11. **CI for a LAN-only host.** Default: kestci on a self-hosted runner on that
     network with its own SSH key per host; no pull-based deploys.
 12. **Grouping the root, the NixOS deploy and the route as one app.** Default:
