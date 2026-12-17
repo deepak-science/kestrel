@@ -119,18 +119,42 @@ On the host, as one state machine:
 
 ```
 start kest-pre-switch.target ─ fails → outcome pre-switch-failed (nothing changed)
-  → set profile → switch-to-configuration switch|boot
-  → start kest-healthy.service ─ fails → outcome checks-failed, or reverted if rollbackOnFailure
-  → arm revert timer → wait for confirm ─ none → outcome reverted
-  → outcome switched; drop the saved-path GC root if it points at <path>
+  → set profile → switch-to-configuration switch
+  → arm revert timer                       (every branch below leaves the new system live)
+  → start kest-healthy.service
+      ├ fails, rollbackOnFailure → revert → outcome rolled-back
+      └ otherwise → state awaiting-confirm, wait for `confirm <path>`
+           ├ no confirm before the timer → revert → outcome reverted
+           └ confirmed → checks passed ? outcome switched : outcome checks-failed
+  → on switched: drop the saved-path GC root if it points at <path>
 ```
 
-It writes one file, `/var/lib/kest/switch.json`: the path it switched from,
-the path it switched to, the outcome and the time. kest waits on the unit,
-streams its journal, confirms over a new SSH connection, then reads the
-outcome. `--collect` unloads the unit when it ends, failed or not, so a failed
-deploy never leaves a loaded `kest-switch` that blocks the next one; the
-outcome is in the file, not the unit.
+The timer is armed straight after the switch, before the checks, because a
+system that breaks SSH or the network is also likely to fail its checks.
+Without `rollbackOnFailure` a failed check still leaves the new system live,
+so it still needs a confirm over a fresh connection to stay; unconfirmed, it
+is reverted like any other. With `--boot` nothing new runs until a reboot, so
+there is no timer, no health unit and no confirm.
+
+The interface between kest and the activator is three versioned verbs, each
+taking and printing JSON:
+
+| Verb | Run by kest | Does |
+|---|---|---|
+| `kest-activate switch <path> …` | in the `kest-switch` transient unit, from the new closure | the state machine above; writes `/var/lib/kest/switch.json` |
+| `kest-activate confirm <path>` | over a **new** SSH connection, from the current system | wakes the waiting `kest-switch`; fails if that unit isn't in `awaiting-confirm` for that path |
+| `kest-activate record …` | over SSH, from the current system | compare-and-swap of the deploy record ([What kest keeps](#what-kest-keeps)) |
+
+`confirm` is the one call whose transport matters: running it on a fresh
+connection is what proves the host is still reachable, so it can't be a
+message on the session that started the switch.
+
+From kest's side: start the unit and stream its journal; wait until the
+activator reports `awaiting-confirm` (or ends); open a new SSH connection and
+run `confirm`; wait for the unit to end; read the outcome from
+`/var/lib/kest/switch.json`. `--collect` unloads the unit when it ends,
+failed or not, so a failed deploy never leaves a loaded `kest-switch` that
+blocks the next one; the outcome is in the file, not the unit.
 
 The activator does not write the deploy record, run scripts, take backups or
 decide what healthy means. Those belong to the layers in the table above.
@@ -465,9 +489,10 @@ the transition in the middle.
 4. Build and copy, or take the path from `--confirm` / `--saved`; check the
    fingerprint.
 5. Start the activator in `kest-switch` and stream it: pre-switch target,
-   switch, `kest-healthy.service`, revert timer.
-6. Confirm over a new SSH connection, then read the outcome from
-   `/var/lib/kest/switch.json`.
+   switch, revert timer, `kest-healthy.service`.
+6. When it reports `awaiting-confirm`, run `kest-activate confirm <path>`
+   over a new SSH connection; then wait for the unit to end and read the
+   outcome from `/var/lib/kest/switch.json`.
 7. `post_deploy_scripts`.
 8. Write the record: `ok` when every step passed, `failed` or `rolled back`
    otherwise.
@@ -532,13 +557,17 @@ than the failed deploy.
   explicit step from whatever the pre-switch unit took
   ([mechanism 3](#3-health-hooks-and-state-are-systemd-units-the-host-defines)).
   The output of `--rollback` and of an automatic rollback says so.
-- **Confirm-or-revert.** After the checks, the activator arms a timer that
-  rolls back to the previous generation unless kest confirms over a new SSH
-  connection. This is the only protection against a change to SSH, the
-  firewall or the network that locks kest out, and it works when kest can't
-  reach the host. It is independent of `rollbackOnFailure`: reverting a system
-  nobody can reach is always the better outcome. With the activator it is a
-  few lines, so it belongs in the first version.
+- **Confirm-or-revert.** Straight after the switch, before the checks, the
+  activator arms a timer that rolls back to the previous generation unless
+  kest runs `kest-activate confirm <path>` over a new SSH connection. It is
+  armed on every branch that leaves the new system live, including failed
+  checks without `rollbackOnFailure`: a confirmed run then records
+  `checks-failed` and stays, an unconfirmed one is `reverted`. This is the
+  only protection against a change to SSH, the firewall or the network that
+  locks kest out, and it works when kest can't reach the host. It is
+  independent of `rollbackOnFailure`: reverting a system nobody can reach is
+  always the better outcome. With the activator it is a few lines, so it
+  belongs in the first version.
 
 ## Secrets
 
@@ -601,10 +630,12 @@ On the host, as a record does for a cluster:
     while they were off. With no record there, nothing is written.
   - A failed deploy writes `result: failed` with the attempted commit and
     store path, and keeps `last_ok`. Failed means the command failed: a
-    failed pre-switch target, a failed health unit, no confirm, or a failed
-    post-deploy script. With `rollbackOnFailure` and a failed health unit,
-    the record says `result: rolled back`, with the store path the host is
-    back on, and keeps `last_ok`.
+    failed pre-switch target, a failed health unit (`checks-failed`, with the
+    new system still live), or a failed post-deploy script. When the
+    activator went back to the previous system (`rolled-back` under
+    `rollbackOnFailure`, or `reverted` for want of a confirm), the record
+    says `result: rolled back`, with the store path the host is back on, and
+    keeps `last_ok`.
   - `ok` is written once `deploy` is about to exit 0, after the post-deploy
     scripts.
   - A run killed midway leaves `attempting`, which reads as unknown.
@@ -762,7 +793,7 @@ own `helm rollback`, and a manifest deploy's rollback is a revert in git.
   can leave a host half-switched. It ships in the closure it activates, so a
   broken activator is fixed by deploying a fixed one with `nixos-rebuild`
   from a console, the break-glass path. kest and the activator talk through a
-  versioned command line (`switch`, `record`) and JSON, and kest refuses an
+  versioned command line (`switch`, `confirm`, `record`) and JSON, and kest refuses an
   activator whose protocol version it doesn't know.
 - **Bootstrapping.** A host has to import the module before kest can deploy
   it. A new host gets it from its bootstrap image. An existing host gets one
@@ -791,7 +822,7 @@ own `helm rollback`, and a manifest deploy's rollback is a revert in git.
 
 1. `nixos:` source and `host:` target in config, with validation, the flag
    table and `doctor`; no inherited `helm.deploy_scripts`.
-2. `kest.nixosModules.host`: `kest-activate switch` and `record`,
+2. `kest.nixosModules.host`: `kest-activate switch`, `confirm` and `record`,
    `kest-pre-switch.target`, `kest-healthy.service`, confirm-or-revert.
    Testable on its own in a NixOS VM test in kest's flake.
 3. The client: `diff` (build, copy, dry-activate, closure diff) and `deploy`
