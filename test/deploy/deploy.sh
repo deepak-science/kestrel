@@ -237,6 +237,9 @@ assert_contains "--only refuses a helm deploy" "homepage: --only does not apply 
 assert_not_contains "--only on helm runs nothing" "HELM" "$out"
 out=$(cd "$proj" && "$KEST" deploy --all --force --only 10-app 2>&1 || true)
 assert_contains "--only refuses --all" "name the app instead" "$out"
+# Refused before selection runs: the fixture is not a git repo, so a --changed selection would fail first.
+out=$(cd "$proj" && "$KEST" deploy --changed=no-such-ref --diff --only 10-app 2>&1 || true)
+assert_contains "--only refuses --changed before selecting" "name the app instead" "$out"
 out=$(cd "$proj" && "$KEST" deploy "*" --force --only 10-app 2>&1 || true)
 assert_contains "--only refuses a glob over several deploys" "name the app instead" "$out"
 assert_not_contains "--only on a glob over several runs nothing" "KUBECTL" "$out"
@@ -303,6 +306,8 @@ if [[ -n $KESTCI && -x $KESTCI ]]; then
   assert_not_contains "kestci --only on a glob over several runs nothing" "KUBECTL" "$out"
   out=$(cd "$proj" && CI=true "$KESTCI" deploy --all --diff --only 10-app 2>&1 || true)
   assert_contains "kestci --only refuses --all" "name the app instead" "$out"
+  out=$(cd "$proj" && CI=true "$KESTCI" deploy --changed=no-such-ref --diff --only 10-app 2>&1 || true)
+  assert_contains "kestci --only refuses --changed before selecting" "name the app instead" "$out"
 fi
 
 echo

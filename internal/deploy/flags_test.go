@@ -36,7 +36,7 @@ func flagsFixture() *config.Config {
 	}}
 }
 
-// Today's kinds behave as before the accept-lists: --only is the one flag a kind refuses.
+// --only on helm is the one executor flag today's kinds refuse.
 func TestCheckFlags_TodaysKinds(t *testing.T) {
 	cfg := flagsFixture()
 	all := config.ExecutorFlags()
