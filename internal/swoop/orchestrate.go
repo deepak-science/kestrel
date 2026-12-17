@@ -101,6 +101,9 @@ type Policy struct {
 	SavePlan bool
 	// Summary (plan only) prints a resource-level summary instead of full plan output; implies SavePlan.
 	Summary bool
+	// SummaryRoot heads the summary on Stdout with the root, so a batch's summaries stay attributable without stderr.
+	// Runner sets it for several roots; set it for a batch selection that reached only one.
+	SummaryRoot bool
 	// ApplyPlan (apply only) applies the saved planfile instead of re-planning, refusing if it's missing or stale.
 	ApplyPlan bool
 	// ExtraArgs are forwarded to terraform after kest's own args (before the planfile on apply --saved). Check them with CheckPassthrough.
@@ -199,6 +202,9 @@ func finishSavedPlan(command string, root Root, env map[string]string, res Resol
 	}
 	result.PlanSummary = report.Summary(result.PlanSummary)
 	result.PlanResources = report.Lines()
+	if pol.SummaryRoot {
+		_, _ = fmt.Fprintf(pol.stdout(), "━━━ %s ━━━\n", root.Path)
+	}
 	_, _ = fmt.Fprint(pol.stdout(), report)
 	return nil
 }

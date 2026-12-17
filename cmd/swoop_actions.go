@@ -168,7 +168,7 @@ func runSwoopActionCmd(action, target string, extra []string) error {
 		Cfg:         cfg,
 		BaseDir:     baseDir,
 		Environment: environment,
-		Policy:      withPlanFlags(swoop.Policy{PrintContext: true, ExtraArgs: extra}),
+		Policy:      withPlanFlags(swoop.Policy{PrintContext: true, ExtraArgs: extra, SummaryRoot: sel.Batch()}),
 		Preflight:   localVersionPreflight,
 	}
 	return r.Run(action, matches)

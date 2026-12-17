@@ -102,20 +102,29 @@ The earlier `--out` and `--plan` still work, hidden, and print a deprecation war
 To apply in a later job, carry both files across as an artifact. The apply job
 must check out the same commit, or kest refuses the plan as stale.
 `--summary` prints one line per changed resource, which fits in a PR comment.
+It masks sensitive values, so put its output in a job summary, never the raw
+plan text. When the selection is a glob, `--all` or `--changed`, each root's
+summary is headed `━━━ <root> ━━━` on stdout; the rest of the output goes to stderr.
 
 ## Patterns
 
 - **PR plan → apply on merge** — [`examples/ci/github-plan-apply.yml`](examples/ci/github-plan-apply.yml).
   Plan every PR (read-only), apply on push to `master` behind an optional
   protected Environment.
+- **Plan and apply only the changed roots** — [`examples/ci/github-plan-changed.yml`](examples/ci/github-plan-changed.yml).
+  The same flow in one job each: `kestci plan --changed --summary` on the PR,
+  with the summary written into `$GITHUB_STEP_SUMMARY`, and
+  `kestci apply --changed="${{ github.event.before }}"` on push.
 - **Scheduled drift detection** — [`examples/ci/github-drift-detection.yml`](examples/ci/github-drift-detection.yml).
   Cron `kestci plan -- -detailed-exitcode` and alert on exit 2.
 - **Drift sweep** — `kestci drift --init` checks every root and deploy in one
   step and exits 2 on drift. See [drift.md](drift.md).
 
-The first two fan out one job per root via a matrix, which keeps each root's logs and
-status separate. `kestci plan --changed` in a single job is the simpler
-alternative for PR plans. Keep the matrix list scoped to Tier-3 stacks.
+The plan → apply and drift-detection examples fan out one job per root via a
+matrix, which keeps each root's logs and status separate. `kestci plan
+--changed` in a single job, as in the changed-roots example, is the simpler
+alternative for PR plans and needs no root list. Keep the matrix list, or the
+glob the changed-roots example selects with, scoped to Tier-3 stacks.
 
 ### Deploying changed apps on push
 

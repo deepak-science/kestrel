@@ -100,6 +100,11 @@ func (s Selector) check() error {
 	return fmt.Errorf("--only must be terraform or deploys, not %q", s.Only)
 }
 
+// Batch reports whether the selection may reach several roots, however many it reaches today.
+func (s Selector) Batch() bool {
+	return s.All || s.Changed != "" || s.Dir != "" || s.Target != "" || swoop.IsGlob(s.Name)
+}
+
 func (s Selector) changedRef() string {
 	if s.Changed == "true" {
 		return ""
@@ -229,8 +234,7 @@ func (p Posture) PickRoots(s Selector, all []swoop.Root, baseDir string) ([]swoo
 	if len(matches) == 0 {
 		return nil, swoop.ErrNoMatches
 	}
-	batch := s.All || s.Changed != "" || s.Dir != "" || s.Target != ""
-	if len(matches) > 1 && !batch && mt != swoop.MatchGlob {
+	if len(matches) > 1 && !s.Batch() && mt != swoop.MatchGlob {
 		return nil, swoop.AmbiguousError(matches, s.Name)
 	}
 	if mt == swoop.MatchFuzzy {
