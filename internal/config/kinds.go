@@ -47,7 +47,7 @@ var deployKinds = map[string]Accepts{
 	DeployHelm: {
 		Keys:  append([]string{"chart", "repo", "version", "release_name", "set", "values"}, commonDeployKeys...),
 		Flags: slices.Clone(TuningFlags),
-		Refs:  []string{"drift.ignore", "drift.exclude_deploys"},
+		Refs:  []string{"drift.ignore"},
 		Why: map[string]string{
 			"record_namespace": "a helm deploy's record is its release",
 			"inventory":        "a helm release already lists its objects",
@@ -58,13 +58,12 @@ var deployKinds = map[string]Accepts{
 		},
 	},
 	DeployManifest: {
-		// repo, version, release_name, set and values do nothing on a manifest deploy, and were accepted before this list existed.
+		// repo, version, release_name, set and values are helm's; kubectl ignores them, and they were accepted before this list existed.
 		Keys: append([]string{
 			"manifests", "server_side", "record_namespace", "inventory", "prune", "prune_protected", "prune_limit",
 			"repo", "version", "release_name", "set", "values",
 		}, commonDeployKeys...),
 		Flags: append(slices.Clone(TuningFlags), SingleDeployModes...),
-		Refs:  []string{"drift.exclude_deploys"},
 		Why: map[string]string{
 			"drift.ignore": "a manifest deploy's objects are in git",
 		},
