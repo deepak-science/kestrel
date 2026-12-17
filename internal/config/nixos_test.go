@@ -15,8 +15,11 @@ func TestNixosDeploy_Kind(t *testing.T) {
 	if err := d.Validate("myapp"); err != nil {
 		t.Errorf("nixos deploy: %v", err)
 	}
-	if err := (Deploy{Nixos: "nixos#myapp-vm", Target: "app-vm", Records: new(false)}).Validate("myapp"); err != nil {
-		t.Errorf("records: false on a nixos deploy: %v", err)
+	// records: false counts as unset to the key check, so records: true is what reaches the accept-list.
+	for _, on := range []bool{true, false} {
+		if err := (Deploy{Nixos: "nixos#myapp-vm", Target: "app-vm", Records: new(on)}).Validate("myapp"); err != nil {
+			t.Errorf("records: %v on a nixos deploy: %v", on, err)
+		}
 	}
 	if err := (Deploy{Nixos: "nixos#myapp-vm", Target: "app-vm", DeployScripts: &[]string{"scripts/secrets.sh"}, PostDeployScripts: []string{"scripts/notify.sh"}}).Validate("myapp"); err != nil {
 		t.Errorf("scripts on a nixos deploy: %v", err)
