@@ -1,11 +1,13 @@
 # NixOS host deploys — design
 
-Status: **proposal, not agreed.** Nothing here is built. It sketches how kest
-could deploy an app that ships as a NixOS host configuration instead of as
-Kubernetes objects. [How deep the problem is](#how-deep-the-problem-is) and
-[The deeper shape](#the-deeper-shape) carry the argument; the sections after
-them are detail. Open questions, each with a recommended default, are at the
-end.
+Status: **agreed in scope, details open.** Nothing here is built. It describes
+how kest deploys an app that ships as a NixOS host configuration instead of as
+Kubernetes objects, for the [scope](#scope) below. [How deep the problem
+is](#how-deep-the-problem-is) and [The deeper shape](#the-deeper-shape) carry
+the argument; the sections after them are detail. What was decided is under
+[Decisions](#decisions), the details still open under [Details
+open](#details-open), and the build order under [Order of
+work](#order-of-work).
 
 ## Problem
 
@@ -38,6 +40,38 @@ How the root and the flake fit together today:
 So the guest is the one piece of the app with no guards, no record, no
 `--changed`, no drift check and no CI path. A rebuild from a dirty tree, or
 from a laptop that is behind the default branch, leaves no trace.
+
+## Scope
+
+**In scope: single-use appliance hosts.** One NixOS host, VM or bare metal,
+that runs one application or service: a media server, a job server, an app
+VM like `myapp-vm` above. The host exists for the app, so the host's system
+*is* the app's deploy:
+
+- one `nixos:` deploy per host, and one host per `nixos:` deploy;
+- the app's health is the host's health, so the host's checks are the app's
+  checks;
+- the app's state is the host's state, so one pre-switch hook (the app's
+  backup or a snapshot of its volume) covers it;
+- one rollback policy per host is one rollback policy per app.
+
+**Out of scope:**
+
+- **A NixOS host that runs a hypervisor.** A switch there restarts the
+  hypervisor's units and, through them, every guest; a revert takes them all
+  down again; and the guests' own lifecycles are a second set of state the
+  host's checks can't speak for. The guests themselves can be in scope, each
+  as its own appliance.
+- **A general multi-purpose box.** Several apps sharing one system means
+  several owners of one `switch-to-configuration`, several checks and
+  rollback policies for one transition, and a deploy of one app that
+  restarts another. kest's model gives each of those apps its own deploy,
+  which one system can't honour.
+
+Nothing below refuses such a host by inspecting it; kest can't tell what a
+system runs. The design simply makes no promise for them, and nothing in it
+exists to serve them: no per-app checks, no partial switch, no more than one
+`nixos:` deploy per host.
 
 ## How deep the problem is
 
@@ -76,7 +110,7 @@ it is now, the way a host is born.
 
 ## The deeper shape
 
-Four mechanisms. Each is placed at the layer that already owns the concern, and
+Five mechanisms. Each is placed at the layer that already owns the concern, and
 each removes a class of edge cases rather than handling them one at a time.
 
 | Concern | Owner | Mechanism |
@@ -86,6 +120,7 @@ each removes a class of edge cases rather than handling them one at a time.
 | the deploy record and selection | kest | the manifest record's lifecycle, unchanged |
 | health, hooks and state | the host's systemd units | 3. two units the activator starts, and nothing more |
 | secrets | the host's config | 4. encrypted in the closure |
+| which keys and flags mean something | kest's config | 5. each kind declares what it accepts |
 
 ### 1. The unit of deploy is a store path
 
@@ -168,7 +203,7 @@ decide what healthy means. Those belong to the layers in the table above.
 
 What this removes:
 
-| Edge case in the earlier draft | Gone because |
+| Edge case | Gone because |
 |---|---|
 | kest killed mid-deploy when it runs on the target host | the transient unit isn't kest's process and isn't in the system config, so the switch doesn't touch it |
 | SSH dropping mid-switch | the activator finishes, checks and writes its outcome on its own; kest reattaches to the unit, or reads `switch.json` on the next run |
@@ -236,12 +271,36 @@ rules, and `--rollback` takes the old secret back with the old system. The
 rules under [Secrets](#secrets) exist only for secrets still kept out of
 band.
 
-### Where kest's surface needs rules
+### 5. Each kind declares what it accepts
 
-Everything about kest's own surface: which config keys and flags apply to a
-`nixos:` deploy, the `host:` target rules, one `nixos:` deploy per host, the
-fingerprint's inputs, and the saved file. Those are in the sections below and
-are ordinary validation.
+A `host:` target is a second kind of target and `nixos:` a third kind of
+deploy, and nearly every key and flag kest has was written for a cluster.
+Listing, per key and per flag, what a host does with it is the edge-case
+approach. Instead each target kind and each deploy kind declares the keys and
+flags it **accepts**, and one check refuses everything else, naming the kind:
+
+```
+myapp: --wait-timeout does not apply to a nixos deploy (accepted: --confirm, --boot, --rollback, --saved, …)
+```
+
+That one check covers keys, flags and commands alike:
+
+- **Keys** on a target or deploy that its kind doesn't accept are refused by
+  `Validate`. Project-wide defaults (top-level `record_namespace:`,
+  `snapshot:`, `helm.deploy_scripts`) apply only to kinds that accept the key,
+  so a `nixos:` deploy neither inherits nor trips over them.
+- **Flags** a deploy's kind doesn't accept are refused before anything runs.
+  In a multi-deploy run (`--all`, `--changed`) a flag that only some kinds
+  accept is refused if a selected deploy doesn't, rather than silently
+  applied to some.
+- **Commands** that need a cluster (`kest snapshot`, `kest exec`,
+  `kest profile use`, a `roots:` binding) refuse a `host:` target by name;
+  a sweep across targets skips it and says so.
+
+What each kind accepts is under [A `host:` target](#a-host-target) and
+[Flags and config on a `nixos:` deploy](#flags-and-config-on-a-nixos-deploy).
+The same declaration lets the existing kinds drop their own one-off checks
+(such as `prune` on a helm deploy).
 
 ## How it fits kest's model
 
@@ -290,29 +349,28 @@ deploys:
 - A deploy's kind and its target's kind must agree (`nixos:` needs a `host:`
   target, `chart:` and `manifests:` a cluster one), checked by `Validate` and
   `kest doctor`.
-- **One `nixos:` deploy per `host:` target.** A host has one system, and each
-  `switch-to-configuration` replaces all of it, so two `nixos:` deploys to one
-  host would undo each other and `drift` would report one of them as DRIFT
-  forever. `Validate` refuses a second `nixos:` deploy on the same target, and
-  `kest doctor` warns when two `host:` targets resolve to the same machine (the
-  `/etc/machine-id` probe under [`kest doctor` for a host](#kest-doctor-for-a-host)).
+- **One `nixos:` deploy per `host:` target**, which is the [scope](#scope)
+  stated as config: a host has one system, each `switch-to-configuration`
+  replaces all of it, and an appliance's system is its one app. `Validate`
+  refuses a second `nixos:` deploy on the same target, and `kest doctor` warns
+  when two `host:` targets resolve to the same machine (the `/etc/machine-id`
+  probe under [`kest doctor` for a host](#kest-doctor-for-a-host)).
 
 ### A `host:` target
 
-A target sets `cluster:` or `host:`, not both. Every place that reads a target
-today assumes a cluster, so each needs a rule:
+A target sets `cluster:` or `host:`, not both. Under
+[mechanism 5](#5-each-kind-declares-what-it-accepts) a `host:` target
+accepts:
 
-| Where | With a `host:` target |
+| Key | Meaning |
 |---|---|
-| `cluster`, `kubeconfig`, `snapshot`, `record_namespace` on the target | refused by `Validate`: they mean nothing on a host |
-| `records` at the top level, on the target, or on the deploy | honoured, narrowest wins as for other deploys: `false` writes no new record, and marks an existing one `off` ([What kest keeps](#what-kest-keeps)) |
-| top-level `record_namespace:` and `snapshot:` defaults | ignored for `nixos:` deploys, not refused: they are project-wide, and the project's cluster deploys still use them |
-| `aws_account`, `region` on the target | honoured: they give deploy scripts an AWS profile, as on a cluster target |
-| a `roots: <path>: target:` binding | refused: a binding makes the target's cluster the root's `KUBE_CTX`, and a host has none |
-| `kest profile use <target>`, `kest exec` | refused, naming the target as a host. Both are slated for removal (roadmap, "Profiles go"), so they get no host behaviour |
-| `kest use` | unaffected: it switches kube contexts and takes no target |
-| `--target <name>` on `deploy`, `diff`, `list`, `status`, `drift`, `versions` | selects the host's one `nixos:` deploy, as it selects a cluster's deploys |
-| `kest snapshot --target <name>` | skips a host target and says so |
+| `host` | the SSH destination (`~/.ssh/config` Host, or `user@host`) |
+| `records` | as for other targets, narrowest wins: `false` writes no new record and marks an existing one `off` ([What kest keeps](#what-kest-keeps)) |
+| `aws_account`, `region` | an AWS profile for deploy scripts, as on a cluster target |
+
+Everything else (`cluster`, `kubeconfig`, `snapshot`, `record_namespace`) is
+refused. `--target <name>` selects the host's one `nixos:` deploy on every
+command that takes it, as it selects a cluster's deploys.
 
 ### Deploy scripts
 
@@ -321,12 +379,11 @@ needs the client's credentials**, such as fetching out-of-band secrets from a
 parameter store or notifying something off the host. Anything that runs on
 the host belongs in a unit on `kest-pre-switch.target`
 ([mechanism 3](#3-health-hooks-and-state-are-systemd-units-the-host-defines)).
+A `nixos:` deploy runs only its own scripts: `helm.deploy_scripts` is the
+project's default for cluster deploys (migrations through
+`kubectl --context "$KUBE_CTX"` and the like), only the cluster kinds accept
+it, so it doesn't reach a host ([mechanism 5](#5-each-kind-declares-what-it-accepts)).
 
-- A `nixos:` deploy runs only its own `deploy_scripts:` and
-  `post_deploy_scripts:`. It **does not inherit `helm.deploy_scripts`**: those
-  are the project's cluster scripts (migrations through
-  `kubectl --context "$KUBE_CTX"` and the like), and running them on a host
-  deploy would be wrong at best.
 - Scripts get `KEST_DEPLOY`, `KEST_TARGET` and `KEST_SCRIPT_PHASE` as today,
   `KEST_HOST` (the SSH destination), and the AWS profile a target with
   `aws_account` resolves. `KUBE_CTX` and `KUBECONFIG` are not set. A script
@@ -397,11 +454,11 @@ also warns when two `host:` targets have the same `/etc/machine-id`.
 
 ### Where the switch runs
 
-`switch-to-configuration` restarts every unit whose definition changed. If
-kest itself runs on the host it is deploying (from a job runner unit on that
-VM, or a self-hosted CI runner placed there to reach a LAN-only network), a
-switch run from kest's own process could kill it partway. The activator's
-transient unit answers this, so deploying the host kest runs on is allowed.
+On the host, in the activator's transient unit
+([mechanism 2](#2-an-activator-on-the-host-shipped-as-a-nixos-module)). That
+is also why kest may run on the host it deploys (from a job runner on that
+host, or a self-hosted CI runner placed there to reach a LAN-only network):
+the switch isn't kest's process, so restarting kest doesn't stop it.
 
 ## Diff, deploy, rollback, smoke checks
 
@@ -686,23 +743,33 @@ which hosts an edit reaches would mean evaluating each one.
 
 ## Flags and config on a `nixos:` deploy
 
-| Flag or key | On a `nixos:` deploy |
+What a `nixos:` deploy accepts, under
+[mechanism 5](#5-each-kind-declares-what-it-accepts); everything else is
+refused, naming the kind.
+
+| Accepted | On a `nixos:` deploy |
 |---|---|
-| `--confirm` | applies: diff, ask, then switch to the store path the diff built, without evaluating again; refuses if the fingerprint changed after the deploy scripts |
-| `--target`, `--all`, `--changed=<ref>` | apply |
-| `--changed=applied` | applies: reads the record on the host instead of the cluster |
-| `--wait` | the default; `--wait=false` is refused, since the checks and any rollback are the host's |
-| `--wait-timeout` | refused: the timeout is the host's `checks.timeout` |
-| `--wait-all` | refused: it is about cluster workloads |
-| `--only` | refused: a system can't be partly switched |
-| `--force-conflicts` | refused: server-side apply only |
-| `--snapshot`, `--snapshot-timeout`, `--snapshot-keep`; `snapshot_on_deploy` and the other `snapshot_*` keys | refused: volume snapshots are a cluster feature; a host backs up or snapshots with a unit on `kest-pre-switch.target` |
-| `namespace`, `values`, `set`, `prune`, `prune_protected`, `prune_limit`, `inventory`, `record_namespace`, `server_side` on the deploy | refused by `Validate`, as it refuses manifest-only keys such as `prune` on a helm deploy now |
-| `repo`, `version`, `release_name` on the deploy | refused: helm-only. Pinning NixOS inputs is `flake.lock`'s job |
-| `records` on the deploy | honoured (see [A `host:` target](#a-host-target)) |
-| `-- <args>` passthrough | refused: kest runs several commands (build, copy, the activator), so there is no single one to give them to, and `--option`-style Nix settings belong in the user's Nix config |
+| keys `nixos`, `target`, `records`, `deploy_scripts`, `post_deploy_scripts` | as described above |
+| `--confirm` | diff, ask, then switch to the store path the diff built, without evaluating again; refuses if the fingerprint changed after the deploy scripts |
+| `--target`, `--all`, `--changed=<ref>` | as for any deploy |
+| `--changed=applied` | reads the record on the host instead of the cluster |
 | new: `--boot`, `--rollback[=<n>]`, `diff --save`, `deploy --saved` | `nixos:` only |
-| a `removed:` entry naming a `nixos:` deploy | refused: removing a host's config deletes nothing on the host. Taking a host out of service is a terraform change to its root |
+
+Some refusals are worth knowing the reason for, since the flag looks as if it
+should apply:
+
+- `--wait=false`, `--wait-timeout`: the checks, their timeout and any rollback
+  are the host's ([mechanism 3](#3-health-hooks-and-state-are-systemd-units-the-host-defines)).
+- `--only`: a system can't be partly switched.
+- `--snapshot` and the `snapshot_*` keys: a host backs up or snapshots with a
+  unit on `kest-pre-switch.target`.
+- `repo`, `version`: pinning NixOS inputs is `flake.lock`'s job.
+- `-- <args>`: kest runs several commands (build, copy, the activator), so
+  there is no single one to pass them to; Nix settings belong in the user's
+  Nix config.
+- a `removed:` entry naming a `nixos:` deploy: removing a host's config
+  deletes nothing on the host. Taking an appliance out of service is a
+  terraform change to its root.
 
 ## Drift, status, versions
 
@@ -826,63 +893,121 @@ own `helm rollback`, and a manifest deploy's rollback is a revert in git.
   own tools and mechanism 4 cover.
 - **A second kind of target.** Every code path that assumes a target is a
   cluster (`snapshot`, records, orphan reporting, `roots:` bindings,
-  `profile use`, `exec`) needs to refuse or skip a `host:` target cleanly; the
-  table under [A `host:` target](#a-host-target) is the list to work from.
+  `profile use`, `exec`) has to go through
+  [mechanism 5](#5-each-kind-declares-what-it-accepts) rather than read
+  `cluster:` directly. A path that bypasses it is the bug to look for in
+  review.
+- **Scope creep.** A host that starts as an appliance can grow a second app.
+  Nothing stops that, and the design's promises (one owner of the switch, one
+  set of checks, one rollback policy) quietly stop holding. The guide says so;
+  the fix is a second appliance.
 
-## Order of work, if agreed
+## Decisions
 
-1. `nixos:` source and `host:` target in config, with validation, the flag
-   table and `doctor`; no inherited `helm.deploy_scripts`.
-2. `kest.nixosModules.host`: `kest-activate switch`, `confirm` and `record`,
-   `kest-pre-switch.target`, `kest-healthy.service`, confirm-or-revert.
-   Testable on its own in a NixOS VM test in kest's flake.
-3. The client: `diff` (build, copy, dry-activate, closure diff) and `deploy`
-   (record mark, scripts, build, copy, start the activator, stream, confirm,
-   record), with guards and the no-changes result for `--confirm`.
-4. Records read back; the shared fingerprint; `list`, `status`, `drift`,
-   `--changed=applied`.
-5. `diff --save` / `deploy --saved`, `--rollback`, `--boot`.
+The twelve questions the proposal left open, resolved to its recommended
+defaults. The [scope](#scope) changed no outcome; where it changed the
+reasoning, the entry says so.
 
-## Open questions
-
-Each with the default this doc recommends; none is decided.
-
-1. **A deploy source or a new kind of thing?** Default: a third deploy source,
+1. **A deploy source, not a new kind of thing.** A third deploy source,
    `nixos:`, beside `chart:` and `manifests:`, so every deploy command and
    selector carries over.
-2. **Delivery.** Default: build and copy from kest, switch through an
-   activator on the host (option B with mechanism 2). No first version that
+2. **Delivery: build, copy, activator.** kest builds and copies; an activator
+   on the host switches (option B with mechanism 2). No first version that
    wraps `nixos-rebuild`.
-3. **Ship a NixOS module from kest's flake?** Default: yes,
-   `kest.nixosModules.host`, imported by every kest-managed host. It is a new
-   kind of output for kest, and the price of moving the transition onto the
-   host.
-4. **Who owns what.** Default: the activator owns the transition and its
-   outcome file; kest owns the deploy record, with the manifest lifecycle,
-   written through a format-blind compare-and-swap; the host's units own
-   health, pre-switch work and state.
-5. **Checks and hooks: host config or `.kestconfig`?** Default: the host's
-   config, as `kest-healthy.service` and units on `kest-pre-switch.target`;
-   `deploy_scripts` only for work that needs the client's credentials.
-6. **Where the host lives in config: `host:` on a target, or on the deploy?**
-   Default: on a target, so `--target` and `kest list` group by host as they
-   do by cluster.
-7. **Reviewed == applied.** Default: neither `--confirm` nor `--saved`
-   evaluates again; both switch to the path the diff built and refuse if the
-   fingerprint changed after the deploy scripts. `--saved` reads a git-ignored
+3. **kest's flake ships a NixOS module**, `kest.nixosModules.host`, imported
+   by every kest-managed host.
+4. **Who owns what.** The activator owns the transition and its outcome file;
+   kest owns the deploy record, with the manifest lifecycle, written through a
+   format-blind compare-and-swap; the host's units own health, pre-switch work
+   and state.
+5. **Checks and hooks live in the host's config**, as `kest-healthy.service`
+   and units on `kest-pre-switch.target`; `deploy_scripts` only for work that
+   needs the client's credentials. *Scope:* on an appliance the host's checks
+   and the app's checks are the same thing, so there is no per-app check to
+   want in `.kestconfig`.
+6. **The host lives on a target**, `host:` beside `cluster:`, so `--target`,
+   `kest list` and the target's `aws_account` work as they do for a cluster.
+   *Scope:* with one `nixos:` deploy per host, grouping by host is no longer
+   part of the reason; consistency with cluster targets and the target-level
+   keys are.
+7. **Reviewed == applied.** Neither `--confirm` nor `--saved` evaluates again;
+   both switch to the path the diff built and refuse if the fingerprint
+   changed after the deploy scripts. `--saved` reads a git-ignored
    `.kest/saved/<deploy>.json` (or `--save=<file>`), and the path keeps a GC
    root on the host until it is deployed or replaced.
-8. **Rollback on a failed check.** Default: off; `kest.rollbackOnFailure =
-   true` opts in a host without one-way state changes. `--rollback` never
-   restores data.
-9. **State layout.** Default: advice, not a kest feature. Existing hosts run
-   the app's backup command on the pre-switch target; new hosts with a
-   database put it on its own volume and snapshot it there with an existing
-   NixOS module.
-10. **Secrets.** Default: kest moves none; move hosts to sops-nix or agenix so
-    secrets are part of the closure; until then a `deploy_scripts` entry with
+8. **Rollback on a failed check is off by default**; `kest.rollbackOnFailure
+   = true` opts in a host without one-way state changes. `--rollback` never
+   restores data. *Scope:* a per-host switch is exactly a per-app switch on an
+   appliance, so it is set at the right granularity with no per-app override.
+9. **State layout is advice, not a kest feature.** Existing hosts run the
+   app's backup command on the pre-switch target; new hosts with a database
+   put it on its own volume and snapshot it there with an existing NixOS
+   module. *Scope:* one app means one pre-switch hook covers the host's
+   state; there is no ordering between several apps' backups to design.
+10. **Secrets: kest moves none.** Hosts move to sops-nix or agenix so secrets
+    are part of the closure; until then a `deploy_scripts` entry with
     `KEST_HOST` copies them before the switch and restarts what reads them.
-11. **CI for a LAN-only host.** Default: kestci on a self-hosted runner on that
-    network with its own SSH key per host; no pull-based deploys.
-12. **Grouping the root, the NixOS deploy and the route as one app.** Default:
-    not here; it is the "groups and order" item in the roadmap's fleet section.
+11. **CI for a LAN-only host**: kestci on a self-hosted runner on that network
+    with its own SSH key per host; no pull-based deploys.
+12. **Grouping the root, the NixOS deploy and the route as one app**: not
+    here; it is the "groups and order" item in the roadmap's fleet section.
+    *Scope:* an appliance is always that same three-piece shape (root, one
+    `nixos:` deploy, route), which makes it a clean first case for that item.
+
+Also decided with the scope: [mechanism 5](#5-each-kind-declares-what-it-accepts)
+replaces the per-key and per-flag rule tables with one accept-list per kind.
+
+## Details open
+
+Left for the slice that builds each one, not blocking the design:
+
+- The activator's protocol version: how it is numbered and where kest reads
+  it (a `kest-activate version` verb, or a file in the closure).
+- `checks.http`: one URL, or a list with expected status codes.
+- The closure diff: `nix store diff-closures` only, or `nvd` when present.
+- The deploy user's name and whether the module creates it or takes an
+  existing one.
+- The record file's exact fields beyond the ConfigMap record's.
+
+## Order of work
+
+Small slices, each one reviewable PR, each leaving master working. Slices 1–2
+are config only; 3–6 are the host side, testable on their own in NixOS VM
+tests in kest's flake; 7 onward wire the client to it. Nothing is usable end
+to end until slice 9, and confirm-or-revert (slice 5) lands before it.
+
+1. **First slice: `nixos:` source and `host:` target in config.** Parse both;
+   `Validate` checks kind agreement and one `nixos:` deploy per `host:`
+   target; `kest list` shows KIND `nixos` and the host target; `diff` and
+   `deploy` on a `nixos:` deploy refuse with "not implemented yet". No SSH,
+   no Nix.
+2. **Accept-lists per kind (mechanism 5).** One declaration per target and
+   deploy kind, one check for keys and flags, cluster-only commands refusing
+   or skipping a `host:` target. Moves the existing one-off checks (such as
+   `prune` on a helm deploy) onto it.
+3. **Module skeleton.** `kest.nixosModules.host`: deploy user, sudo rule, Nix
+   trust, `/var/lib/kest`, the GC-root directory, and `kest-activate version`.
+   A VM test imports it.
+4. **Activator `switch`, without confirm.** `kest-pre-switch.target`, profile,
+   `switch-to-configuration`, `kest-healthy.service` from `kest.checks.*`,
+   `rollbackOnFailure`, `switch.json`. VM tests for each outcome.
+5. **Confirm-or-revert.** The revert timer, its re-arm on `awaiting-confirm`,
+   `kest-activate confirm`. A VM test where the new system breaks SSH and the
+   host reverts.
+6. **Activator `record`.** The format-blind compare-and-swap, with a VM test
+   for a lost race.
+7. **`kest doctor` for a host.** SSH, Nix trust, module and protocol version,
+   duplicate machine-id.
+8. **`kest diff`.** Build, copy, dry-activate, closure diff; the no-changes
+   result.
+9. **`kest deploy`.** Guards, record mark, scripts, build and copy, start and
+   stream the activator, confirm, final record; `--confirm` carrying the
+   path and fingerprint from the diff.
+10. **Fingerprint and records read back.** The shared enumerator for `nixos:`
+    inputs; `status --records`, `--changed=applied`.
+11. **`drift` and `versions`.**
+12. **`--rollback` and `--boot`.**
+13. **`diff --save` / `deploy --saved`**, with the GC root.
+14. **User guide and example.** A section in [deploy.md](deploy.md) (scope,
+    bootstrapping, secrets, CI) and an example appliance under
+    [examples/](examples/).
