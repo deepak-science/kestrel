@@ -97,6 +97,12 @@ jobs:
       # Apply every root in ROOTS, not --changed: a push's diff misses roots
       # from a cancelled, rejected or failed earlier apply, and terraform roots
       # have no record of what was last applied to diff against instead.
-      # Unchanged roots apply as no-ops. kestci enforces a clean worktree on apply.
+      # Unchanged roots apply as no-ops.
+      # A plain apply asks for approval on stdin and fails in CI, and kestci
+      # refuses -auto-approve, so apply the plan saved a step earlier. A root
+      # whose plan failed has no saved plan and fails; the rest still apply.
+      # The planfile lives under the gitignored .terraform/, so the clean-worktree
+      # check on apply still passes.
       - run: kestci init "$ROOTS"
-      - run: kestci apply "$ROOTS"
+      - run: kestci plan "$ROOTS" --save
+      - run: kestci apply "$ROOTS" --saved

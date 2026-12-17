@@ -113,8 +113,8 @@ summary is headed `━━━ <root> ━━━` on stdout; the rest of the output
   protected Environment.
 - **Plan the changed roots in one job** — [`examples/ci/github-plan-changed.yml`](examples/ci/github-plan-changed.yml).
   The same flow without a matrix: `kestci plan --changed --summary` on the PR,
-  with the summary written into `$GITHUB_STEP_SUMMARY`, and `kestci apply`
-  over the whole glob on push. Apply doesn't use `--changed="${{ github.event.before }}"`:
+  with the summary written into `$GITHUB_STEP_SUMMARY`, and `plan --save` then
+  `apply --saved` over the whole glob on push. Apply doesn't use `--changed="${{ github.event.before }}"`:
   `before` is all zeros on a branch's first push, and a root whose apply was
   cancelled, rejected or failed wouldn't be retried until it changed again.
 - **Scheduled drift detection** — [`examples/ci/github-drift-detection.yml`](examples/ci/github-drift-detection.yml).
