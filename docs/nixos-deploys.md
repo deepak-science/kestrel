@@ -315,9 +315,11 @@ kind-independent and never checked.
   whose checks and any rollback are the host's.
   - With one deploy named, a flag its kind doesn't accept is refused before
     anything runs.
-  - A single-deploy mode is refused with `--all` or `--changed`, as `--only`
-    is today, whatever kinds the run selects.
-  - In a multi-deploy run (`--all`, `--changed`, `--target`) a tuning flag
+  - A single-deploy mode is refused in any batch (`--all`, `--changed` or a
+    glob, whatever it matches), as `--only` is today, whatever kinds the run
+    selects.
+  - In a multi-deploy run (`--all`, `--changed`, or a glob; `--target`
+    narrows either) a tuning flag
     applies to the selected deploys whose kind accepts it, and kest prints
     which deploys ignored it. It is refused only when no selected deploy
     accepts it. An appliance project always pairs a `nixos:` deploy with a
@@ -796,16 +798,17 @@ refused, naming the kind.
 | `--confirm` | diff, ask, then switch to the store path the diff built, without evaluating again; refuses if the fingerprint changed after the deploy scripts |
 | `--target`, `--all`, `--changed=<ref>` | as for any deploy |
 | `--changed=applied` | reads the record on the host instead of the cluster |
-| new: `--boot`, `--rollback[=<n>]`, `diff --save`, `deploy --saved`, `--take-over` | `nixos:` only; single-deploy modes (`--boot`, `--rollback`, `--saved`, `--take-over`) need one named deploy and are refused with `--all` or `--changed` |
+| new: `--boot`, `--rollback[=<n>]`, `diff --save`, `deploy --saved`, `--take-over` | `nixos:` only; single-deploy modes (`--boot`, `--rollback`, `--saved`, `--take-over`) need one named deploy and are refused in any batch (`--all`, `--changed` or a glob) |
 
 Selection, output, guard and global flags (`--list`, `--json`, `--force`,
 `-e`, `--config`, `-v`, …) are kind-independent and work as for any deploy.
 
 Some refusals are worth knowing the reason for, since the flag looks as if it
 should apply. A tuning flag is refused for a single named deploy and
-ignored, with a printed note, for a `nixos:` deploy in a multi-deploy run; a
-single-deploy mode (`--only` here) needs one named deploy, so it is always
-refused; a key is always refused by `Validate`:
+ignored, with a printed note, for a `nixos:` deploy in a multi-deploy run.
+`--only` is a single-deploy mode, so it is refused in any batch (`--all`,
+`--changed` or a glob) as today, and a `nixos:` deploy doesn't accept it, so
+it is refused for one named deploy too. A key is always refused by `Validate`:
 
 - `--wait=false`, `--wait-timeout`: the checks, their timeout and any rollback
   are the host's ([mechanism 3](#3-health-hooks-and-state-are-systemd-units-the-host-defines)).
@@ -1039,7 +1042,7 @@ to end until slice 9, and confirm-or-revert (slice 5) lands before it.
 1. **First slice: accept-lists per kind (mechanism 5), for today's kinds.**
    One declaration per target and deploy kind, one check for keys and
    executor flags, and the existing one-off checks (such as `prune` on a helm
-   deploy, and `--only` refused with `--all` or `--changed` as a single-deploy mode) moved onto it. No behaviour change. It comes first so that a
+   deploy, and `--only` refused in any batch (`--all`, `--changed` or a glob) as a single-deploy mode) moved onto it. No behaviour change. It comes first so that a
    `host:` target never exists on master without the refusals: without them
    a target with no `cluster:` resolves an empty kube context, and kubectl
    acts on whatever context is current.
