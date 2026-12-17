@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -81,20 +82,19 @@ func showConfig(w io.Writer, c *config.Config) error {
 	if err != nil {
 		return fmt.Errorf("marshalling config: %w", err)
 	}
-	if _, err := w.Write(out); err != nil {
-		return err
-	}
-	fmt.Fprintln(w)
-	fmt.Fprintln(w, "# Targets:")
-	writeLines(w, "#   ", targetLines(c))
-	fmt.Fprintln(w, "# Accounts:")
-	writeLines(w, "#   ", accountLines(c))
-	return nil
+	var b bytes.Buffer
+	b.Write(out)
+	b.WriteString("\n# Targets:\n")
+	writeLines(&b, "#   ", targetLines(c))
+	b.WriteString("# Accounts:\n")
+	writeLines(&b, "#   ", accountLines(c))
+	_, err = b.WriteTo(w)
+	return err
 }
 
 func writeLines(w io.Writer, prefix string, lines []string) {
 	for _, l := range lines {
-		fmt.Fprintln(w, prefix+l)
+		_, _ = fmt.Fprintln(w, prefix+l)
 	}
 }
 
