@@ -1,7 +1,11 @@
 package cmd
 
 import (
+	"bytes"
 	"fmt"
+	"io"
+	"os"
+	"sort"
 	"strings"
 
 	"github.com/deepak-science/kestrel/internal/config"
@@ -45,68 +49,94 @@ var configPathsCmd = &cobra.Command{
 
 var configShowCmd = &cobra.Command{
 	Use:   "show",
-	Short: "Show the resolved (merged) configuration",
+	Short: "Show the merged configuration, resolved targets and account mappings",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		out, err := yaml.Marshal(cfg)
-		if err != nil {
-			return fmt.Errorf("marshalling config: %w", err)
-		}
-		fmt.Print(string(out))
-		return nil
+		return showConfig(os.Stdout, cfg)
 	},
 }
 
 var configTargetsCmd = &cobra.Command{
-	Use:     "targets",
-	Aliases: []string{"envs"},
-	Short:   "List configured targets",
+	Use:        "targets",
+	Aliases:    []string{"envs"},
+	Short:      "List configured targets",
+	Deprecated: "use 'kest config show'",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if len(cfg.Targets) == 0 {
-			fmt.Println("No targets configured.")
-			return nil
-		}
-
-		targetNames := cfg.TargetNames()
-		for _, name := range targetNames {
-			tc := cfg.Targets[name]
-			parts := []string{name}
-
-			if tc.Cluster != "" {
-				parts = append(parts, fmt.Sprintf("cluster=%s", tc.Cluster))
-			}
-
-			if resolved, err := cfg.ResolveTarget(name); err == nil {
-				if resolved.KubeContext != "" {
-					parts = append(parts, fmt.Sprintf("context=%s", resolved.KubeContext))
-				}
-				if resolved.AwsProfile != "" {
-					parts = append(parts, fmt.Sprintf("aws=%s", resolved.AwsProfile))
-				}
-			} else {
-				parts = append(parts, "(not fully configured)")
-			}
-
-			fmt.Println(strings.Join(parts, "  "))
-		}
-
+		writeLines(os.Stdout, "", targetLines(cfg))
 		return nil
 	},
 }
 
 var configAccountsCmd = &cobra.Command{
-	Use:   "accounts",
-	Short: "List configured AWS account mappings",
+	Use:        "accounts",
+	Short:      "List configured AWS account mappings",
+	Deprecated: "use 'kest config show'",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if len(cfg.AWS.Accounts) == 0 {
-			fmt.Println("No accounts configured.")
-			return nil
-		}
-
-		for id, acct := range cfg.AWS.Accounts {
-			fmt.Printf("%s  aws_profile=%s\n", id, acct.AwsProfile)
-		}
+		writeLines(os.Stdout, "", accountLines(cfg))
 		return nil
 	},
+}
+
+// showConfig writes the merged YAML, then the target and account summaries as YAML comments so the output still parses.
+func showConfig(w io.Writer, c *config.Config) error {
+	out, err := yaml.Marshal(c)
+	if err != nil {
+		return fmt.Errorf("marshalling config: %w", err)
+	}
+	var b bytes.Buffer
+	b.Write(out)
+	b.WriteString("\n# Targets:\n")
+	writeLines(&b, "#   ", targetLines(c))
+	b.WriteString("# Accounts:\n")
+	writeLines(&b, "#   ", accountLines(c))
+	_, err = b.WriteTo(w)
+	return err
+}
+
+func writeLines(w io.Writer, prefix string, lines []string) {
+	for _, l := range lines {
+		_, _ = fmt.Fprintln(w, prefix+l)
+	}
+}
+
+func targetLines(c *config.Config) []string {
+	if len(c.Targets) == 0 {
+		return []string{"No targets configured."}
+	}
+	var lines []string
+	for _, name := range c.TargetNames() {
+		parts := []string{name}
+		if cluster := c.Targets[name].Cluster; cluster != "" {
+			parts = append(parts, "cluster="+cluster)
+		}
+		if resolved, err := c.ResolveTarget(name); err == nil {
+			if resolved.KubeContext != "" {
+				parts = append(parts, "context="+resolved.KubeContext)
+			}
+			if resolved.AwsProfile != "" {
+				parts = append(parts, "aws="+resolved.AwsProfile)
+			}
+		} else {
+			parts = append(parts, "(not fully configured)")
+		}
+		lines = append(lines, strings.Join(parts, "  "))
+	}
+	return lines
+}
+
+func accountLines(c *config.Config) []string {
+	if len(c.AWS.Accounts) == 0 {
+		return []string{"No accounts configured."}
+	}
+	ids := make([]string, 0, len(c.AWS.Accounts))
+	for id := range c.AWS.Accounts {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	lines := make([]string, 0, len(ids))
+	for _, id := range ids {
+		lines = append(lines, fmt.Sprintf("%s  aws_profile=%s", id, c.AWS.Accounts[id].AwsProfile))
+	}
+	return lines
 }
 
 func init() {
