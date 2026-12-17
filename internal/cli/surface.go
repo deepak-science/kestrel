@@ -15,8 +15,9 @@ var Shared = []string{"init", "plan", "apply", "diff", "deploy", "snapshot", "dr
 // PostureFlags are the flags one binary has on a shared command because of its posture, keyed by command, then flag.
 // The value names the binary that has it.
 var PostureFlags = map[string]map[string]string{
-	// kestci never prompts.
-	"deploy": {"confirm": Kest},
+	// kestci never prompts, and always enforces its guards.
+	"apply":  {"force": Kest},
+	"deploy": {"confirm": Kest, "force": Kest},
 }
 
 // SurfaceDiff compares the shared commands of two roots and describes each difference that isn't posture.

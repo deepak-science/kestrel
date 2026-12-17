@@ -131,10 +131,19 @@ func init() {
 
 	rootCmd.PersistentFlags().StringVarP(&environment, "environment", "e", "", "target environment (dev, stage, prod)")
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "enable verbose/debug output")
-	rootCmd.PersistentFlags().BoolVar(&force, "force", false, "bypass all safety guards (CI-only, clean worktree, branch restrictions)")
+	// The global spelling still parses on every command; apply, deploy and the swoop picker shadow it with forceFlag.
+	rootCmd.PersistentFlags().BoolVar(&force, "force", false, forceUsage)
+	_ = rootCmd.PersistentFlags().MarkDeprecated("force", "use it on the command it bypasses: 'kest apply --force' or 'kest deploy --force'")
 	rootCmd.PersistentFlags().StringVar(&globalConfigPath, "config", "", "override global config path (default: ~/.config/kest/config.yaml)")
 
 	_ = rootCmd.RegisterFlagCompletionFunc("environment", completeTargetNames)
+}
+
+const forceUsage = "bypass all safety guards (CI-only, clean worktree, branch restrictions)"
+
+// forceFlag registers --force on a command that runs applyGuards.
+func forceFlag(c *cobra.Command) {
+	c.Flags().BoolVar(&force, "force", false, forceUsage)
 }
 
 // Root is kest's root command, for tests that compare it with kestci's.

@@ -399,6 +399,7 @@ func init() {
 	}
 
 	cli.SavedPlanFlags(swoopPlanCmd, swoopApplyCmd, &swoopSavePlan, &swoopSummary, &swoopApplyPlan)
+	forceFlag(swoopApplyCmd)
 
 	swoopCmd.AddCommand(swoopInitCmd)
 	swoopCmd.AddCommand(swoopPlanCmd)

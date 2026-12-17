@@ -170,6 +170,9 @@ func init() {
 	swoopListCmd.ValidArgsFunction = completeSwoopRoots
 	_ = swoopListCmd.RegisterFlagCompletionFunc("dir", completeSwoopDirs)
 
+	// The picker can apply.
+	forceFlag(swoopCmd)
+
 	swoopCmd.AddCommand(swoopListCmd)
 	rootCmd.AddCommand(swoopCmd)
 }
