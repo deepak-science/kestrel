@@ -1,0 +1,122 @@
+# Example: PR plan -> apply-on-merge for kestci in one job each. The PR plans
+# only the roots it touches; the push applies every root in the glob.
+# github-plan-apply.yml does the same with one job per root; this one needs no
+# root list to maintain.
+#
+# Scope: PUBLIC-API terraform stacks only (internet-reachable providers like
+# Cloudflare, AWS SES). Do NOT use a hosted runner for LAN/foundational stacks
+# (cluster foundation, in-cluster) — see docs/ci.md "Match CI to the blast radius".
+# The ROOTS glob keeps the selection to those stacks; on PRs --changed narrows it.
+#
+# Prereqs:
+#   - .kestconfig committed at the repo root (command + iac_dir).
+#   - .terraform.lock.hcl committed and .terraform/ gitignored in each root:
+#     --changed counts untracked files, so a lock file init writes would make
+#     plan select a root init didn't.
+#   - GitHub OIDC -> an AWS role (AWS_CI_ROLE_ARN) whose trust policy is scoped
+#     to this repo and (for apply) ref=refs/heads/master. That trust policy is
+#     the authority boundary — kestci does not gate branches itself.
+#   - Provider tokens as repo/environment secrets.
+#
+# The runner supplies git and the aws CLI; the steps below add tofu and kestci.
+# Swap setup-opentofu for hashicorp/setup-terraform if the repo uses terraform.
+name: terraform
+on:
+  pull_request:
+    paths: ["iac-live/**"]
+  push:
+    branches: [master]
+    paths: ["iac-live/**"]
+permissions:
+  id-token: write # mint the OIDC token for AWS
+  contents: read
+env:
+  # Provider credentials (not AWS — those come from OIDC below).
+  CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+  # Root paths as `kest list` shows them, relative to iac_dir.
+  ROOTS: "public/*"
+jobs:
+  plan:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          # --changed diffs against the merge-base with origin/master.
+          fetch-depth: 0
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_wrapper: false
+      - name: Install kestci
+        run: |
+          curl -fsSL https://github.com/deepak-science/kestrel/releases/latest/download/install.sh | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - uses: aws-actions/configure-aws-credentials@e7f100cf4c008499ea8adda475de1042d6975c7b # v6.2.0
+        with:
+          role-to-assume: ${{ secrets.AWS_CI_ROLE_ARN }}
+          aws-region: us-east-2
+      # CI=true is set automatically by Actions, satisfying kestci's CI guard.
+      # With no changed roots, both steps print so and exit 0.
+      - id: init
+        run: kestci init "$ROOTS" --changed
+      # --summary prints one masked line per changed resource on stdout, each
+      # root under a "━━━ <root> ━━━" header; logs and the per-root status
+      # table go to stderr. Only stdout goes into the job summary: raw plan
+      # text would leak values that aren't marked sensitive.
+      # Runs after a failed init, not a failed setup step, so the roots that
+      # did init still get a summary; the step fails if any root's plan failed,
+      # after planning the rest.
+      - name: Plan changed roots
+        if: ${{ !cancelled() && steps.init.outcome != 'skipped' }}
+        run: |
+          status=0
+          kestci plan "$ROOTS" --changed --summary >"$RUNNER_TEMP/plan.txt" || status=$?
+          cat "$RUNNER_TEMP/plan.txt"
+          {
+            echo '### Terraform plan'
+            echo '```'
+            cat "$RUNNER_TEMP/plan.txt"
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+          exit "$status"
+  apply:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    # Optional human gate: point this at a protected GitHub Environment with
+    # required reviewers to require approval before apply.
+    environment: production
+    # One apply at a time. A newer push cancels a run still pending in the
+    # group, which is safe only because every run applies the whole selection.
+    concurrency: terraform-apply
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_wrapper: false
+      - name: Install kestci
+        run: |
+          curl -fsSL https://github.com/deepak-science/kestrel/releases/latest/download/install.sh | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - uses: aws-actions/configure-aws-credentials@e7f100cf4c008499ea8adda475de1042d6975c7b # v6.2.0
+        with:
+          role-to-assume: ${{ secrets.AWS_CI_ROLE_ARN }}
+          aws-region: us-east-2
+      # Apply every root in ROOTS, not --changed: a push's diff misses roots
+      # from a cancelled, rejected or failed earlier apply, and terraform roots
+      # have no record of what was last applied to diff against instead.
+      # Unchanged roots apply as no-ops.
+      # A plain apply asks for approval on stdin and fails in CI, and kestci
+      # refuses -auto-approve, so apply the plan saved a step earlier.
+      # A batch exits 1 if any root failed, so plan and apply run after a failed
+      # init or plan: a root whose init or plan failed has no saved plan and
+      # fails its apply, the rest still apply, and the job still ends red. A
+      # failed setup step skips init, and with it plan and apply. The runner is
+      # fresh, so the only saved plans are this job's.
+      # The planfile lives under the gitignored .terraform/, so the clean-worktree
+      # check on apply still passes.
+      - id: init
+        run: kestci init "$ROOTS"
+      - if: ${{ !cancelled() && steps.init.outcome != 'skipped' }}
+        run: kestci plan "$ROOTS" --save
+      - if: ${{ !cancelled() && steps.init.outcome != 'skipped' }}
+        run: kestci apply "$ROOTS" --saved

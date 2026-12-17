@@ -6,6 +6,8 @@
 #
 # Prereqs:
 #   - .kestconfig committed at the repo root (command + iac_dir).
+#   - .terraform.lock.hcl committed and .terraform/ gitignored in each root,
+#     so init and the saved plan leave the worktree clean for apply.
 #   - GitHub OIDC -> an AWS role (AWS_CI_ROLE_ARN) whose trust policy is scoped
 #     to this repo and (for apply) ref=refs/heads/master. That trust policy is
 #     the authority boundary — kestci does not gate branches itself.
@@ -30,8 +32,9 @@ jobs:
   plan:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    # One job per root: kestci takes a single target, so fan out rather than
-    # globbing. Keep this list to the public-API stacks only.
+    # One job per root keeps each root's log and status separate. For one job
+    # over the changed roots instead, see github-plan-changed.yml. Keep this
+    # list to the public-API stacks only.
     strategy:
       fail-fast: false
       matrix:
@@ -76,6 +79,9 @@ jobs:
         with:
           role-to-assume: ${{ secrets.AWS_CI_ROLE_ARN }}
           aws-region: us-east-2
+      # A plain apply asks for approval on stdin and fails in CI, and kestci
+      # refuses -auto-approve, so apply the plan saved a step earlier.
       # kestci enforces a clean worktree on apply (no --force in CI).
       - run: kestci init "${{ matrix.root }}"
-      - run: kestci apply "${{ matrix.root }}"
+      - run: kestci plan "${{ matrix.root }}" --save
+      - run: kestci apply "${{ matrix.root }}" --saved

@@ -145,6 +145,7 @@ func (r Runner) runOne(action string, root Root, batch bool) batchResult {
 	pol := r.Policy
 	if batch {
 		pol.PrintContext = r.BatchContext
+		pol.SummaryRoot = true
 	}
 	slog.Info("swoop action", "action", action, "root", root.Path, "dir", root.Dir, "aws_profile", res.Effective, "tf_version", root.TFVersion, "batch", batch, "extra_args", execlog.Redact(pol.ExtraArgs))
 

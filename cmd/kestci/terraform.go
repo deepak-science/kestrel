@@ -102,6 +102,7 @@ func runTerraformAction(action, target string, extra []string) error {
 			PrintContext: true,
 			SavePlan:     tfSavePlan,
 			Summary:      tfSummary,
+			SummaryRoot:  sel.Batch(),
 			ApplyPlan:    tfApplyPlan,
 			ExtraArgs:    extra,
 		},
