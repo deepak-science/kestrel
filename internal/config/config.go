@@ -219,8 +219,8 @@ func (d Deploy) UsesServerSide() bool {
 	return d.Kind() == DeployManifest && (d.ServerSide == nil || *d.ServerSide)
 }
 
-// Validate returns an error if the deploy is not exactly one of helm/manifest
-// or is missing a target. name is the deploy's key, for the message.
+// Validate returns an error if the deploy is not exactly one of helm/manifest,
+// is missing a target, or sets a key its kind doesn't accept. name is the deploy's key, for the message.
 func (d Deploy) Validate(name string) error {
 	switch {
 	case d.Chart == "" && d.Manifests == "":
@@ -229,23 +229,16 @@ func (d Deploy) Validate(name string) error {
 		return fmt.Errorf("deploy %q: set only one of chart: or manifests:, not both", name)
 	case d.Target == "":
 		return fmt.Errorf("deploy %q: target is required", name)
-	case d.ServerSide != nil && *d.ServerSide && d.Chart != "":
-		return fmt.Errorf("deploy %q: server_side applies to manifests: deploys only", name)
 	}
-	if d.RecordNamespace != "" {
-		if d.Chart != "" {
-			return fmt.Errorf("deploy %q: record_namespace applies to manifests: deploys only; a helm deploy's record is its release", name)
-		}
-		if !IsDNSLabel(d.RecordNamespace) {
-			return fmt.Errorf("deploy %q: record_namespace %q is not a namespace name", name, d.RecordNamespace)
-		}
+	kind := d.Kind()
+	accepts, _ := DeployAccepts(kind)
+	if err := accepts.checkKeys(fmt.Sprintf("deploy %q", name), kind, "deploy", d); err != nil {
+		return err
 	}
-	if d.Inventory != nil && *d.Inventory && d.Chart != "" {
-		return fmt.Errorf("deploy %q: inventory applies to manifests: deploys only; a helm release already lists its objects", name)
+	if d.RecordNamespace != "" && !IsDNSLabel(d.RecordNamespace) {
+		return fmt.Errorf("deploy %q: record_namespace %q is not a namespace name", name, d.RecordNamespace)
 	}
 	switch {
-	case d.Prune && d.Chart != "":
-		return fmt.Errorf("deploy %q: prune applies to manifests: deploys only; helm deletes what a chart stops rendering", name)
 	case d.Prune && d.Inventory != nil && !*d.Inventory:
 		return fmt.Errorf("deploy %q: prune: true goes by the inventory, and inventory: false turns it off", name)
 	case len(d.PruneProtected) > 0 && !d.Prune:
@@ -559,6 +552,9 @@ func Load() (*Config, error) {
 	if err := project.validateRoots(); err != nil {
 		return nil, fmt.Errorf("loading project config: %s: %w", projectPath, err)
 	}
+	if err := project.validateTargets(); err != nil {
+		return nil, fmt.Errorf("loading project config: %s: %w", projectPath, err)
+	}
 	if err := project.validateRecords(); err != nil {
 		return nil, fmt.Errorf("loading project config: %s: %w", projectPath, err)
 	}
@@ -819,6 +815,18 @@ func (c *Config) validateRoots() error {
 		seen[norm] = p
 		if _, ok := c.Targets[r.Target]; !ok {
 			return fmt.Errorf("roots.%s: target %q is not defined under targets", p, r.Target)
+		}
+	}
+	return nil
+}
+
+// validateTargets refuses a key a target's kind doesn't accept.
+func (c *Config) validateTargets() error {
+	for _, name := range sortedKeys(c.Targets) {
+		t := c.Targets[name]
+		accepts, _ := TargetAccepts(t.Kind())
+		if err := accepts.checkKeys("targets."+name, t.Kind(), "target", t); err != nil {
+			return err
 		}
 	}
 	return nil

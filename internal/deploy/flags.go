@@ -1,0 +1,96 @@
+package deploy
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/deepak-science/kestrel/internal/config"
+)
+
+func spellFlag(f string) string {
+	if f == config.ArgsFlag {
+		return "-- <args>"
+	}
+	return "--" + f
+}
+
+func modeRefusal(mode string) error {
+	return fmt.Errorf("%s needs one named deploy: name the app instead of using --all, --changed, --list or a glob that matches several", spellFlag(mode))
+}
+
+// CheckModes refuses a single-deploy mode on a run that is a batch whatever it matches: --all, --changed or --list.
+// A glob is checked by CheckFlags, once it is known how many deploys it matched. set is the executor flags the user gave.
+func CheckModes(set []string, all bool, changed string, list bool) error {
+	if !all && changed == "" && !list {
+		return nil
+	}
+	for _, f := range set {
+		if slices.Contains(config.SingleDeployModes, f) {
+			return modeRefusal(f)
+		}
+	}
+	return nil
+}
+
+// CheckFlags checks the executor flags the user gave against the kinds of the deploys a run selected.
+// A single-deploy mode is refused in a batch. With one deploy, a flag its kind doesn't accept is refused.
+// In a batch a tuning flag applies to the deploys whose kind accepts it; notes name the ones that ignore it, and it is refused only when none accepts it.
+// Names that aren't under deploys: (removed: entries) take no executor flags and are not checked here.
+func CheckFlags(cfg *config.Config, names []string, batch bool, set []string) (notes []string, err error) {
+	return checkFlags(cfg, names, batch, set, config.DeployAccepts)
+}
+
+func checkFlags(cfg *config.Config, names []string, batch bool, set []string, accepts func(string) (config.Accepts, bool)) ([]string, error) {
+	if batch {
+		for _, f := range set {
+			if slices.Contains(config.SingleDeployModes, f) {
+				return nil, modeRefusal(f)
+			}
+		}
+	}
+	type deployKind struct {
+		name, kind string
+		accepts    config.Accepts
+	}
+	var picked []deployKind
+	for _, name := range names {
+		d, ok := cfg.Deploys[name]
+		if !ok {
+			continue
+		}
+		a, known := accepts(d.Kind())
+		if !known {
+			// An invalid deploy, which Validate refuses when it runs.
+			continue
+		}
+		picked = append(picked, deployKind{name, d.Kind(), a})
+	}
+	if !batch {
+		for _, p := range picked {
+			for _, f := range set {
+				if !p.accepts.TakesFlag(f) {
+					return nil, p.accepts.FlagRefusal(p.name, f, p.kind)
+				}
+			}
+		}
+		return nil, nil
+	}
+	var notes []string
+	for _, f := range set {
+		var ignored []string
+		for _, p := range picked {
+			if !p.accepts.TakesFlag(f) {
+				ignored = append(ignored, fmt.Sprintf("%s (%s)", p.name, p.kind))
+			}
+		}
+		switch {
+		case len(ignored) == 0:
+		case len(ignored) == len(picked):
+			return nil, fmt.Errorf("%s applies to none of the selected deploys: %s", spellFlag(f), strings.Join(ignored, ", "))
+		default:
+			notes = append(notes, fmt.Sprintf("note: %s ignored by %s", spellFlag(f), strings.Join(ignored, ", ")))
+		}
+	}
+	return notes, nil
+}

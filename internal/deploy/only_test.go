@@ -80,7 +80,6 @@ func TestNarrowManifests(t *testing.T) {
 		{"not a manifest", "bundle", []string{"README.md"}, "no such manifest"},
 		{"symlink to a directory", "bundle", []string{"linked"}, "no such manifest"},
 		{"empty", "bundle", []string{""}, "needs a manifest name"},
-		{"helm", "chart", []string{"web"}, "chart is a helm chart"},
 		{"single file", "single", []string{"single"}, "needs single.yaml to be a directory"},
 		{"comma in the dir", "comma", []string{"web"}, "has a comma"},
 	} {
@@ -94,25 +93,15 @@ func TestNarrowManifests(t *testing.T) {
 }
 
 func TestCheckOnly(t *testing.T) {
-	only := []string{"web"}
-	if err := CheckOnly(true, only, false, "", false); err != nil {
+	if err := CheckOnly(true, []string{"web"}); err != nil {
 		t.Error(err)
 	}
-	if err := CheckOnly(false, nil, true, "true", true); err != nil {
+	if err := CheckOnly(false, nil); err != nil {
 		t.Error(err)
 	}
 	// `--only ""` parses to no names; it must not fall through to a whole deploy.
-	if err := CheckOnly(true, nil, false, "", false); err == nil {
+	if err := CheckOnly(true, nil); err == nil {
 		t.Error("an empty --only was allowed")
-	}
-	for _, tc := range []struct {
-		all     bool
-		changed string
-		list    bool
-	}{{true, "", false}, {false, "true", false}, {false, "", true}} {
-		if err := CheckOnly(true, only, tc.all, tc.changed, tc.list); err == nil {
-			t.Errorf("--only with %+v was allowed", tc)
-		}
 	}
 }
 
