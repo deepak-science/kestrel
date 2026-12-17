@@ -253,8 +253,8 @@ func (c *Config) validateDeployTargets() error {
 			nixosOn[d.Target] = name
 		}
 	}
+	nixos, _ := DeployAccepts(DeployNixos)
 	for i, r := range c.Removed {
-		nixos, _ := DeployAccepts(DeployNixos)
 		if d, ok := c.Deploys[r.Deploy]; ok && d.Kind() == DeployNixos {
 			return fmt.Errorf("removed[%d]: %w", i, nixos.RefRefusal("removed", r.Deploy, DeployNixos))
 		}
