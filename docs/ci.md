@@ -111,10 +111,12 @@ summary is headed `━━━ <root> ━━━` on stdout; the rest of the output
 - **PR plan → apply on merge** — [`examples/ci/github-plan-apply.yml`](examples/ci/github-plan-apply.yml).
   Plan every PR (read-only), apply on push to `master` behind an optional
   protected Environment.
-- **Plan and apply only the changed roots** — [`examples/ci/github-plan-changed.yml`](examples/ci/github-plan-changed.yml).
-  The same flow in one job each: `kestci plan --changed --summary` on the PR,
-  with the summary written into `$GITHUB_STEP_SUMMARY`, and
-  `kestci apply --changed="${{ github.event.before }}"` on push.
+- **Plan the changed roots in one job** — [`examples/ci/github-plan-changed.yml`](examples/ci/github-plan-changed.yml).
+  The same flow without a matrix: `kestci plan --changed --summary` on the PR,
+  with the summary written into `$GITHUB_STEP_SUMMARY`, and `kestci apply`
+  over the whole glob on push. Apply doesn't use `--changed="${{ github.event.before }}"`:
+  `before` is all zeros on a branch's first push, and a root whose apply was
+  cancelled, rejected or failed wouldn't be retried until it changed again.
 - **Scheduled drift detection** — [`examples/ci/github-drift-detection.yml`](examples/ci/github-drift-detection.yml).
   Cron `kestci plan -- -detailed-exitcode` and alert on exit 2.
 - **Drift sweep** — `kestci drift --init` checks every root and deploy in one

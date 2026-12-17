@@ -1,11 +1,12 @@
-# Example: PR plan -> apply-on-merge for kestci in one job each, over the
-# roots a change touches. github-plan-apply.yml does the same with one job per
-# root; this one needs no root list to maintain.
+# Example: PR plan -> apply-on-merge for kestci in one job each. The PR plans
+# only the roots it touches; the push applies every root in the glob.
+# github-plan-apply.yml does the same with one job per root; this one needs no
+# root list to maintain.
 #
 # Scope: PUBLIC-API terraform stacks only (internet-reachable providers like
 # Cloudflare, AWS SES). Do NOT use a hosted runner for LAN/foundational stacks
 # (cluster foundation, in-cluster) — see docs/ci.md "Match CI to the blast radius".
-# The ROOTS glob keeps the selection to those stacks; --changed narrows it.
+# The ROOTS glob keeps the selection to those stacks; on PRs --changed narrows it.
 #
 # Prereqs:
 #   - .kestconfig committed at the repo root (command + iac_dir).
@@ -77,13 +78,11 @@ jobs:
     # Optional human gate: point this at a protected GitHub Environment with
     # required reviewers to require approval before apply.
     environment: production
-    # One apply at a time; a later push waits rather than racing on state.
+    # One apply at a time. A newer push cancels a run still pending in the
+    # group, which is safe only because every run applies the whole selection.
     concurrency: terraform-apply
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          # Deep enough to reach the push's previous commit.
-          fetch-depth: 0
       - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
         with:
           tofu_wrapper: false
@@ -95,7 +94,9 @@ jobs:
         with:
           role-to-assume: ${{ secrets.AWS_CI_ROLE_ARN }}
           aws-region: us-east-2
-      # On master the merge-base default is HEAD itself, so pass the commit
-      # the push moved from. kestci enforces a clean worktree on apply.
-      - run: kestci init "$ROOTS" --changed="${{ github.event.before }}"
-      - run: kestci apply "$ROOTS" --changed="${{ github.event.before }}"
+      # Apply every root in ROOTS, not --changed: a push's diff misses roots
+      # from a cancelled, rejected or failed earlier apply, and terraform roots
+      # have no record of what was last applied to diff against instead.
+      # Unchanged roots apply as no-ops. kestci enforces a clean worktree on apply.
+      - run: kestci init "$ROOTS"
+      - run: kestci apply "$ROOTS"
