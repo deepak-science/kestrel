@@ -20,12 +20,14 @@ type RecordPlace struct {
 	Off bool
 	// Helm means the record is the release's own labels, wherever the release is.
 	Helm bool
+	// Host means the record is on the nixos deploy's host.
+	Host bool
 	// Namespace holds a manifest deploy's record. Empty means no rule placed it, and it has no record.
 	Namespace string
 }
 
 // Unplaced reports a manifest deploy with records on and nowhere to put one.
-func (p RecordPlace) Unplaced() bool { return !p.Off && !p.Helm && p.Namespace == "" }
+func (p RecordPlace) Unplaced() bool { return !p.Off && !p.Helm && !p.Host && p.Namespace == "" }
 
 func (p RecordPlace) String() string {
 	switch {
@@ -33,6 +35,8 @@ func (p RecordPlace) String() string {
 		return "off"
 	case p.Helm:
 		return "release"
+	case p.Host:
+		return "host"
 	case p.Namespace == "":
 		return "unplaced"
 	}
@@ -57,8 +61,11 @@ func placeRecord(cfg *config.Config, d config.Deploy, objects func() ([]manifest
 	if !cfg.RecordsOn(d) {
 		return RecordPlace{Off: true}, nil
 	}
-	if d.Kind() == config.DeployHelm {
+	switch d.Kind() {
+	case config.DeployHelm:
 		return RecordPlace{Helm: true}, nil
+	case config.DeployNixos:
+		return RecordPlace{Host: true}, nil
 	}
 	if d.RecordNamespace != "" {
 		return RecordPlace{Namespace: d.RecordNamespace}, nil

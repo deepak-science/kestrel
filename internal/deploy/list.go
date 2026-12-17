@@ -50,8 +50,11 @@ func Rows(cfg *config.Config, names []string, records []RecordStatus) []Row {
 		if place, err := PlaceRecord(cfg, name); err == nil {
 			r.Record = place.String()
 		}
-		if d.Chart != "" {
+		switch {
+		case d.Chart != "":
 			r.Source = d.Chart
+		case d.Nixos != "":
+			r.Source = d.Nixos
 		}
 		rows = append(rows, r)
 	}

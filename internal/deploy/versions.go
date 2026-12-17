@@ -47,6 +47,8 @@ type VersionReport struct {
 	Unpinned []string `json:"unpinned"`
 	// Unrendered are helm deploys: a chart's images are known only once it is rendered, so none are listed.
 	Unrendered []string `json:"unrendered"`
+	// Nixos are nixos deploys, whose versions kest doesn't read yet.
+	Nixos []string `json:"nixos,omitempty"`
 }
 
 // untagged is the version shown for an image reference with no tag or digest.
@@ -74,6 +76,8 @@ func Versions(cfg *config.Config, names []string) (VersionReport, error) {
 			return report, err
 		}
 		switch d.Kind() {
+		case config.DeployNixos:
+			report.Nixos = append(report.Nixos, name)
 		case config.DeployHelm:
 			report.Unrendered = append(report.Unrendered, name)
 			version := d.Version
@@ -343,6 +347,9 @@ func VersionNotes(report VersionReport) []string {
 	}
 	if n := len(report.Unrendered); n > 0 {
 		notes = append(notes, fmt.Sprintf("not covered: images of %d helm deploy(s), which need a render: %s", n, swoop.NameList(report.Unrendered)))
+	}
+	if n := len(report.Nixos); n > 0 {
+		notes = append(notes, fmt.Sprintf("not covered: %d nixos deploy(s), whose versions are not implemented yet: %s", n, swoop.NameList(report.Nixos)))
 	}
 	return notes
 }

@@ -1,0 +1,106 @@
+package deploy
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/deepak-science/kestrel/internal/config"
+)
+
+func nixosFixture() *config.Config {
+	return &config.Config{
+		Targets: map[string]config.TargetConfig{"app-vm": {Host: "myapp-vm"}, "dev": {Cluster: "my-cluster"}},
+		Deploys: map[string]config.Deploy{
+			"myapp":       {Nixos: "nixos#myapp-vm", Target: "app-vm"},
+			"myapp-route": {Manifests: "k8s/myapp", Target: "dev"},
+		},
+	}
+}
+
+// Nothing reaches kubectl or helm for a host target: an empty kube context would act on whichever one is current.
+func TestNixos_NoClusterPath(t *testing.T) {
+	cfg := nixosFixture()
+	if _, err := Resolve(cfg, "app-vm"); !config.IsHostTarget(err) {
+		t.Errorf("Resolve on a host target: %v", err)
+	}
+	d := cfg.Deploys["myapp"]
+	if _, err := Execute(cfg, "myapp", d, Resolution{}, ActionDiff, Policy{}, nil); err == nil || err.Error() != "myapp: diff and deploy on a nixos deploy: not implemented yet" {
+		t.Errorf("Execute: %v", err)
+	}
+	if _, err := Drift(cfg, "myapp", d, Resolution{}, Policy{}); err == nil || !strings.Contains(err.Error(), "not implemented yet") {
+		t.Errorf("Drift: %v", err)
+	}
+	if err := Snapshot(cfg, "myapp", d, Resolution{}, Policy{}, 0); err == nil || !strings.Contains(err.Error(), "kest snapshot does not apply to a nixos deploy") {
+		t.Errorf("Snapshot: %v", err)
+	}
+}
+
+func TestNixos_Flags(t *testing.T) {
+	cfg := nixosFixture()
+	if notes, err := CheckFlags(cfg, []string{"myapp"}, false, []string{"wait"}); err != nil || notes != nil {
+		t.Errorf("--wait on a nixos deploy: %v %v", notes, err)
+	}
+	for flag, want := range map[string]string{
+		"wait-timeout":    "myapp: --wait-timeout does not apply to a nixos deploy; the checks and their timeout are the host's",
+		config.NoWaitFlag: "myapp: --wait=false does not apply to a nixos deploy; the checks and any rollback are the host's",
+		"only":            "myapp: --only does not apply to a nixos deploy; a system can't be partly switched",
+		config.ArgsFlag:   "myapp: -- <args> does not apply to a nixos deploy",
+		"snapshot":        "myapp: --snapshot does not apply to a nixos deploy; a host backs up",
+	} {
+		if _, err := CheckFlags(cfg, []string{"myapp"}, false, []string{flag}); err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("--%s: %v", flag, err)
+		}
+	}
+	// An appliance pairs a nixos deploy with a manifest route; a batch over both keeps a tuning flag for the route.
+	notes, err := CheckFlags(cfg, []string{"myapp", "myapp-route"}, true, []string{"wait", config.NoWaitFlag, "wait-timeout"})
+	if err != nil || !slices.Equal(notes, []string{"note: --wait=false ignored by myapp (nixos)", "note: --wait-timeout ignored by myapp (nixos)"}) {
+		t.Errorf("mixed batch: %v %v", notes, err)
+	}
+	if _, err := CheckFlags(cfg, []string{"myapp"}, true, []string{"wait-timeout"}); err == nil || !strings.Contains(err.Error(), "applies to none of the selected deploys: myapp (nixos)") {
+		t.Errorf("batch of nixos deploys: %v", err)
+	}
+}
+
+func TestNixos_Records(t *testing.T) {
+	cfg := nixosFixture()
+	place, err := PlaceRecord(cfg, "myapp")
+	if err != nil || !place.Host || place.Unplaced() || place.String() != "host" {
+		t.Errorf("place = %+v, %v", place, err)
+	}
+	off := false
+	d := cfg.Deploys["myapp"]
+	d.Records = &off
+	cfg.Deploys["myapp"] = d
+	if place, _ := PlaceRecord(cfg, "myapp"); !place.Off {
+		t.Errorf("records: false = %+v", place)
+	}
+	cfg = nixosFixture()
+	st := ReadRecords(cfg, []string{"myapp"}, Policy{})
+	if len(st) != 1 || !st[0].Changed() || !strings.Contains(st[0].Reason, "not implemented yet") {
+		t.Errorf("status = %+v", st)
+	}
+}
+
+func TestNixos_Versions(t *testing.T) {
+	cfg := nixosFixture()
+	report, err := Versions(cfg, []string{"myapp"})
+	if err != nil || !slices.Equal(report.Nixos, []string{"myapp"}) || len(report.Entries) != 0 {
+		t.Errorf("report = %+v, %v", report, err)
+	}
+}
+
+// In a batch a nixos deploy is skipped, so the rest of the batch and its removals still run.
+func TestNixos_BatchSkip(t *testing.T) {
+	cfg := nixosFixture()
+	if err := SkipNotYet(cfg, "myapp-route", "diff and deploy"); err != nil {
+		t.Errorf("manifest deploy: %v", err)
+	}
+	err := SkipNotYet(cfg, "myapp", "diff and deploy")
+	if !IsSkip(err) || err.Error() != "diff and deploy on a nixos deploy: not implemented yet" {
+		t.Errorf("nixos deploy: %v", err)
+	}
+	if err := SkipNoSnapshot(); !IsSkip(err) || strings.HasPrefix(err.Error(), "myapp") {
+		t.Errorf("snapshot skip: %v", err)
+	}
+}

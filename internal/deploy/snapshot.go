@@ -270,6 +270,9 @@ func Snapshot(cfg *config.Config, name string, d config.Deploy, res Resolution, 
 	if err := d.Validate(name); err != nil {
 		return err
 	}
+	if d.Kind() == config.DeployNixos {
+		return NoSnapshot(name)
+	}
 	out := pol.out()
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(out, format, a...) }
 	opts := runner.Options{Dir: projectRoot(cfg), Env: deployEnv(res, pol)}

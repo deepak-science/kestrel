@@ -139,7 +139,8 @@ func (s Sweep) orphaned(deploys []string, progress io.Writer) []Item {
 	seen := map[string]bool{}
 	var targets []string
 	for _, name := range deploys {
-		if t := s.Cfg.Deploys[name].Target; t != "" && !seen[t] {
+		// A host keeps one record, its own deploy's, so it has no orphans to sweep for.
+		if t := s.Cfg.Deploys[name].Target; t != "" && !seen[t] && !s.Cfg.Targets[t].IsHost() {
 			seen[t] = true
 			targets = append(targets, t)
 		}
@@ -198,6 +199,10 @@ func (s Sweep) checkDeploy(name string) Item {
 		return it
 	}
 	it.Target = d.Target
+	if d.Kind() == config.DeployNixos {
+		it.Status, it.Summary = Skipped, deploy.NotYet(name, "drift").Error()
+		return it
+	}
 	res, err := deploy.Resolve(s.Cfg, d.Target)
 	if err != nil {
 		it.Status, it.Error = Error, err.Error()

@@ -1,6 +1,7 @@
 # NixOS host deploys — design
 
-Status: **agreed in scope, details open.** Nothing here is built. It describes
+Status: **agreed in scope, details open.** Only the config side is built
+(slices 1–2 under [Order of work](#order-of-work)). It describes
 how kest deploys an app that ships as a NixOS host configuration instead of as
 Kubernetes objects, for the [scope](#scope) below. [How deep the problem
 is](#how-deep-the-problem-is) and [The deeper shape](#the-deeper-shape) carry
@@ -1046,11 +1047,16 @@ to end until slice 9, and confirm-or-revert (slice 5) lands before it.
    `host:` target never exists on master without the refusals: without them
    a target with no `cluster:` resolves an empty kube context, and kubectl
    acts on whatever context is current.
-2. **`nixos:` source and `host:` target in config**, as new entries in the
+2. **Done. `nixos:` source and `host:` target in config**, as new entries in the
    accept-lists. `Validate` checks kind agreement and one `nixos:` deploy per
    `host:` target; cluster-only commands refuse or skip a `host:` target;
    `kest list` shows KIND `nixos` and the host target; `diff` and `deploy` on
    a `nixos:` deploy refuse with "not implemented yet". No SSH, no Nix.
+   The single-deploy modes `--boot`, `--rollback`, `--saved` and
+   `--take-over` arrive with the slices that build them, so a `nixos:`
+   deploy takes no executor flag but `--wait` until then. The `--wait=false`
+   value rule is a pseudo-flag in the tuning list, so it goes through the
+   same check and batch note as any other.
 3. **Module skeleton.** `kest.nixosModules.host`: deploy user, sudo rule, Nix
    trust, `/var/lib/kest`, the GC-root directory, and `kest-activate version`.
    A VM test imports it.

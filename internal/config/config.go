@@ -67,7 +67,9 @@ type Config struct {
 
 // TargetConfig defines a deployment target in project config.
 type TargetConfig struct {
-	Cluster    string `yaml:"cluster,omitempty"`
+	Cluster string `yaml:"cluster,omitempty"`
+	// Host is the SSH destination (a ~/.ssh/config Host, or user@host) of a NixOS host. A target sets cluster: or host:, not both.
+	Host       string `yaml:"host,omitempty"`
 	AWSAccount string `yaml:"aws_account,omitempty"` // 12-digit AWS account ID
 	Region     string `yaml:"region,omitempty"`      // AWS region (e.g. us-east-1)
 
@@ -98,7 +100,7 @@ type RootConfig struct {
 }
 
 // Deploy defines a single named app deploy. Exactly one source must be set:
-// Chart (helm executor) or Manifests (kubectl executor); see Kind.
+// Chart (helm executor), Manifests (kubectl executor) or Nixos (a NixOS host's system); see Kind.
 type Deploy struct {
 	// --- helm source (Chart set) ---
 	// Chart is a helm chart: a local path (charts/app), an OCI ref
@@ -120,6 +122,10 @@ type Deploy struct {
 	Manifests string `yaml:"manifests,omitempty"`
 	// ServerSide applies with `kubectl apply --server-side --field-manager=kest`; nil means on for manifest deploys.
 	ServerSide *bool `yaml:"server_side,omitempty"`
+
+	// --- nixos source (Nixos set) ---
+	// Nixos is a flake reference to one nixosConfigurations attribute, <flake path>#<name>, the path relative to the project root.
+	Nixos string `yaml:"nixos,omitempty"`
 
 	// --- common ---
 	// Target is the deployment target (key in targets:). Required.
@@ -198,20 +204,34 @@ const DefaultPruneLimit = 10
 const (
 	DeployHelm     = "helm"
 	DeployManifest = "manifest"
+	DeployNixos    = "nixos"
 )
 
 // Kind reports which executor a deploy uses: DeployHelm when Chart is set,
-// DeployManifest when Manifests is set, or "" when the deploy is invalid
-// (neither or both sources set). Validate surfaces the invalid case.
+// DeployManifest when Manifests is set, DeployNixos when Nixos is set, or ""
+// when the deploy is invalid (no source, or several). Validate surfaces the invalid case.
 func (d Deploy) Kind() string {
-	switch {
-	case d.Chart != "" && d.Manifests == "":
+	switch d.sources() {
+	case "chart":
 		return DeployHelm
-	case d.Manifests != "" && d.Chart == "":
+	case "manifests":
 		return DeployManifest
+	case "nixos":
+		return DeployNixos
 	default:
 		return ""
 	}
+}
+
+// sources lists the source keys the deploy sets, in a fixed order, joined by ", ".
+func (d Deploy) sources() string {
+	var set []string
+	for _, s := range []struct{ key, value string }{{"chart", d.Chart}, {"manifests", d.Manifests}, {"nixos", d.Nixos}} {
+		if s.value != "" {
+			set = append(set, s.key)
+		}
+	}
+	return strings.Join(set, ", ")
 }
 
 // UsesServerSide reports whether a manifest deploy applies server-side, the default unless server_side: false.
@@ -219,16 +239,22 @@ func (d Deploy) UsesServerSide() bool {
 	return d.Kind() == DeployManifest && (d.ServerSide == nil || *d.ServerSide)
 }
 
-// Validate returns an error if the deploy is not exactly one of helm/manifest,
+// Validate returns an error if the deploy is not exactly one of helm/manifest/nixos,
 // is missing a target, or sets a key its kind doesn't accept. name is the deploy's key, for the message.
+// Whether its target's kind takes it is Config.validateDeployTargets, since that needs the targets.
 func (d Deploy) Validate(name string) error {
-	switch {
-	case d.Chart == "" && d.Manifests == "":
-		return fmt.Errorf("deploy %q: set either chart: (helm) or manifests: (kubectl)", name)
-	case d.Chart != "" && d.Manifests != "":
-		return fmt.Errorf("deploy %q: set only one of chart: or manifests:, not both", name)
+	switch sources := d.sources(); {
+	case sources == "":
+		return fmt.Errorf("deploy %q: set either chart: (helm), manifests: (kubectl) or nixos: (a NixOS host)", name)
+	case strings.Contains(sources, ","):
+		return fmt.Errorf("deploy %q: set only one of chart:, manifests: or nixos:, not %s", name, sources)
 	case d.Target == "":
 		return fmt.Errorf("deploy %q: target is required", name)
+	}
+	if d.Nixos != "" {
+		if flake, attr, ok := strings.Cut(d.Nixos, "#"); !ok || flake == "" || attr == "" {
+			return fmt.Errorf("deploy %q: nixos %q is not <flake path>#<name>, such as nixos#myapp-vm", name, d.Nixos)
+		}
 	}
 	kind := d.Kind()
 	accepts, _ := DeployAccepts(kind)
@@ -560,6 +586,9 @@ func Load() (*Config, error) {
 	}
 
 	out := compose(user, project)
+	if err := out.validateDeployTargets(); err != nil {
+		return nil, fmt.Errorf("loading project config: %s: %w", projectPath, err)
+	}
 
 	// Record which files actually existed.
 	if fileExists(globalPath) {
@@ -717,6 +746,9 @@ func (c *Config) ResolveTarget(name string) (ResolvedTarget, error) {
 	if !ok {
 		return ResolvedTarget{}, fmt.Errorf("target %q not configured (check your .kestconfig targets)", name)
 	}
+	if target.IsHost() {
+		return ResolvedTarget{}, HostTargetError(name)
+	}
 
 	var resolved ResolvedTarget
 	resolved.Cluster = target.Cluster
@@ -813,8 +845,12 @@ func (c *Config) validateRoots() error {
 			return fmt.Errorf("roots.%s: target is required", p)
 		}
 		seen[norm] = p
-		if _, ok := c.Targets[r.Target]; !ok {
+		t, ok := c.Targets[r.Target]
+		if !ok {
 			return fmt.Errorf("roots.%s: target %q is not defined under targets", p, r.Target)
+		}
+		if t.IsHost() {
+			return fmt.Errorf("roots.%s: target %q is a host: target, and a root binds to a cluster", p, r.Target)
 		}
 	}
 	return nil
@@ -824,6 +860,9 @@ func (c *Config) validateRoots() error {
 func (c *Config) validateTargets() error {
 	for _, name := range sortedKeys(c.Targets) {
 		t := c.Targets[name]
+		if t.Cluster != "" && t.Host != "" {
+			return fmt.Errorf("targets.%s: set cluster: or host:, not both", name)
+		}
 		accepts, _ := TargetAccepts(t.Kind())
 		if err := accepts.checkKeys("targets."+name, t.Kind(), "target", t); err != nil {
 			return err
@@ -995,9 +1034,13 @@ func (c *Config) DeploysForTarget(target string) []string {
 // EffectiveDeployScriptsForDeploy returns the deploy scripts for a deploy,
 // falling back to the top-level HelmConfig scripts when the deploy does not
 // override them (nil = inherit, [] = skip).
+// A kind whose Accepts lacks helm.deploy_scripts doesn't inherit it.
 func (c *Config) EffectiveDeployScriptsForDeploy(d Deploy) []string {
 	if d.DeployScripts != nil {
 		return *d.DeployScripts
+	}
+	if !takesDefault(d, "helm.deploy_scripts") {
+		return nil
 	}
 	return c.Helm.DeployScripts
 }
@@ -1007,12 +1050,21 @@ func (c *Config) EffectiveSnapshotKeep(d Deploy) int {
 	if d.SnapshotKeep != nil {
 		return *d.SnapshotKeep
 	}
+	if !takesDefault(d, "snapshot") {
+		return 0
+	}
 	return c.Snapshot.Keep
 }
 
 // SnapshotOnDeploy is whether an apply of d snapshots first: the deploy's snapshot_on_deploy, falling back to the top-level snapshot.on_deploy.
 func (c *Config) SnapshotOnDeploy(d Deploy) bool {
-	return boolOr(d.SnapshotOnDeploy, c.Snapshot.OnDeploy)
+	return boolOr(d.SnapshotOnDeploy, takesDefault(d, "snapshot") && c.Snapshot.OnDeploy)
+}
+
+// takesDefault reports whether a project-wide default reaches d. An invalid deploy, which Validate refuses, is treated as a cluster deploy.
+func takesDefault(d Deploy, key string) bool {
+	a, ok := DeployAccepts(d.Kind())
+	return !ok || a.TakesDefault(key)
 }
 
 // SnapshotSkipStorageClasses is the deploy's target's snapshot.skip_storage_classes.

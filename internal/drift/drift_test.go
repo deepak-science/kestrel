@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -473,10 +474,12 @@ func TestIgnoreRules_Kinds(t *testing.T) {
 		"chart":  {Chart: "charts/x", Target: "dev"},
 		"web":    {Manifests: "k8s/web", Target: "dev"},
 		"broken": {Target: "dev"},
+		"myapp":  {Nixos: "nixos#myapp-vm", Target: "app-vm"},
 	}}
 	for deploy, want := range map[string]string{
 		"chart":  "",
 		"web":    `drift.ignore "web": does not apply to a manifest deploy; a manifest deploy's objects are in git`,
+		"myapp":  `drift.ignore "myapp": does not apply to a nixos deploy; a host's system is one store path`,
 		"broken": `drift.ignore "broken": deploy "broken": set either chart:`,
 		"nope":   `drift.ignore "nope" is not a configured deploy`,
 	} {
@@ -488,5 +491,21 @@ func TestIgnoreRules_Kinds(t *testing.T) {
 		case want != "" && (err == nil || !strings.Contains(err.Error(), want)):
 			t.Errorf("%s: %v, want %q", deploy, err, want)
 		}
+	}
+}
+
+// A nixos deploy is skipped, not run against a cluster, and its host is not swept for orphans.
+func TestSweep_Nixos(t *testing.T) {
+	cfg := &config.Config{
+		Targets: map[string]config.TargetConfig{"app-vm": {Host: "myapp-vm"}},
+		Deploys: map[string]config.Deploy{"myapp": {Nixos: "nixos#myapp-vm", Target: "app-vm"}},
+	}
+	orphans := func(target string) (deploy.OrphanReport, error) {
+		t.Errorf("orphans looked for on host target %q", target)
+		return deploy.OrphanReport{}, nil
+	}
+	items := Sweep{Cfg: cfg, Progress: io.Discard, Orphans: orphans}.Run(nil, []string{"myapp"})
+	if len(items) != 1 || items[0].Status != Skipped || !strings.Contains(items[0].Summary, "not implemented yet") {
+		t.Errorf("items = %+v", items)
 	}
 }

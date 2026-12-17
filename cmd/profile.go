@@ -138,9 +138,15 @@ Selecting a target persists it as the active profile AND runs
 'kubectl config use-context' for the resolved kube context.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		targetNames := cfg.TargetNames()
-		if len(targetNames) == 0 {
+		if len(cfg.Targets) == 0 {
 			return fmt.Errorf("no targets configured in .kestconfig")
+		}
+		targetNames, hosts := pickerTargets(cfg)
+		if len(args) == 0 && len(hosts) > 0 {
+			fmt.Fprintf(os.Stderr, "note: host targets left out, since a profile selects a cluster: %s\n", strings.Join(hosts, ", "))
+		}
+		if len(args) == 0 && len(targetNames) == 0 {
+			return fmt.Errorf("no cluster targets configured in .kestconfig")
 		}
 
 		if len(args) == 1 {
@@ -340,4 +346,16 @@ func init() {
 	profileCmd.AddCommand(profileExportCmd)
 	profileCmd.AddCommand(profileUseCmd)
 	rootCmd.AddCommand(profileCmd)
+}
+
+// pickerTargets splits the targets into the cluster targets a profile can select and the host targets it can't.
+func pickerTargets(c *config.Config) (clusters, hosts []string) {
+	for _, name := range c.TargetNames() {
+		if c.Targets[name].IsHost() {
+			hosts = append(hosts, name)
+			continue
+		}
+		clusters = append(clusters, name)
+	}
+	return clusters, hosts
 }

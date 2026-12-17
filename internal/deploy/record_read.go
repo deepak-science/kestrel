@@ -134,6 +134,9 @@ func (r *recordReader) status(name string) RecordStatus {
 	case place.Unplaced():
 		st.Reason = "no record (unplaced)"
 		return st
+	case place.Host:
+		st.Reason = "reading a host's record is not implemented yet"
+		return st
 	}
 	if place.Helm {
 		st.Record, st.Reason = r.helm(name, d)

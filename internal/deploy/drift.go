@@ -31,6 +31,9 @@ func Drift(cfg *config.Config, name string, d config.Deploy, res Resolution, pol
 	if err := d.Validate(name); err != nil {
 		return DriftReport{}, err
 	}
+	if d.Kind() == config.DeployNixos {
+		return DriftReport{}, NotYet(name, "drift")
+	}
 	opts := runner.Options{
 		Dir:           projectRoot(cfg),
 		Env:           deployEnv(res, pol),

@@ -107,6 +107,10 @@ func Resolve(cfg *config.Config, targetName string) (Resolution, error) {
 	if !ok {
 		return Resolution{}, fmt.Errorf("target %q not configured (check your .kestconfig targets)", targetName)
 	}
+	// A host target has no cluster, and an empty kube context would act on whichever one is current.
+	if t.IsHost() {
+		return Resolution{}, config.HostTargetError(targetName)
+	}
 
 	kube := resolve.KubeForTarget(cfg, t)
 	res := Resolution{KubeContext: kube.Context, Kubeconfig: kube.Kubeconfig}
@@ -123,6 +127,9 @@ func Resolve(cfg *config.Config, targetName string) (Resolution, error) {
 func Execute(cfg *config.Config, name string, d config.Deploy, res Resolution, action string, pol Policy, extra []string) (*ExecResult, error) {
 	if err := d.Validate(name); err != nil {
 		return nil, err
+	}
+	if d.Kind() == config.DeployNixos {
+		return nil, NotYet(name, "diff and deploy")
 	}
 	d, _, err := NarrowManifests(cfg, name, d, pol.Only)
 	if err != nil {

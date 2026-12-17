@@ -76,6 +76,44 @@ chart stops rendering`. The kubectl-only keys (`server_side`,
 refused on a helm deploy; `server_side: false` and `inventory: false` ask for
 nothing and pass. A manifest deploy accepts the helm keys and ignores them.
 
+### NixOS hosts (`nixos:` and `host:`): config only so far
+
+A third deploy kind, for a single-use appliance host whose system is a NixOS
+flake, is being built in slices ([nixos-deploys.md](nixos-deploys.md)). Today
+kest reads and checks the config, lists the deploy, and refuses to act on it:
+
+```yaml
+targets:
+  app-vm:
+    host: myapp-vm            # an SSH destination: ~/.ssh/config Host, or user@host
+deploys:
+  myapp:
+    nixos: nixos#myapp-vm     # <flake path>#<nixosConfigurations name>, relative to the project root
+    target: app-vm
+```
+
+- A `host:` target accepts `host`, `records`, `aws_account` and `region`. It
+  sets `cluster:` or `host:`, never both, and `kubeconfig`, `snapshot` and
+  `record_namespace` are refused.
+- A `nixos:` deploy accepts `nixos`, `target`, `records`, `deploy_scripts` and
+  `post_deploy_scripts`. The cluster defaults `helm.deploy_scripts` and
+  `snapshot:` don't reach it. It takes no executor flag but `--wait`;
+  `--wait=false`, `--wait-timeout`, `--only`, `--snapshot*` and `-- <args>` are
+  refused, naming the reason, and in a batch they are noted as ignored by it.
+- A `nixos:` deploy needs a `host:` target and a `chart:` or `manifests:`
+  deploy a cluster one; a host target has one `nixos:` deploy at most.
+- `removed:` and `drift.ignore` refuse a `nixos:` deploy (and `removed:` a
+  host target); `drift.exclude_deploys` takes one.
+- `kest list` shows it with KIND `nixos` and RECORD `host`. Named on its own,
+  `diff` and `deploy` say "not implemented yet" and `snapshot` refuses it. In
+  a batch (`--all`, `--changed`, a glob) all three skip it and go on, so the
+  batch still exits 0. A drift sweep marks it skipped; `versions` lists it as
+  not covered. Its record reads as unknown, so `--changed=applied` always
+  selects it, and the batch skips it.
+- Commands that need a cluster (`exec`, `terraform -e`, `profile use` /
+  `set` / `export`, a `roots:` binding) refuse a host target by name, and
+  `profile use`'s picker leaves host targets out.
+
 ### Target resolution (cluster-agnostic)
 
 A target's `cluster` is looked up in your global `kubernetes.contexts`; if it
@@ -200,7 +238,7 @@ grafana  helm      prod    monitoring grafana/grafana     8.0.0    release
 2 deploy(s)
 ```
 
-`RECORD` is where the deploy's [record](#deploy-records) is kept: a namespace, `release` for helm, `off`, or `unplaced`.
+`RECORD` is where the deploy's [record](#deploy-records) is kept: a namespace, `release` for helm, `host` for a nixos deploy, `off`, or `unplaced`.
 
 `DIRTY` marks a deploy with uncommitted changes to one of its [inputs](#deploying-what-changed), staged or not, untracked files included. A `?` there means an input is a symlink, so kest can't tell. `--target` and `--changed[=<ref>]` narrow the table. It says nothing about the cluster; `kest drift` does that. For bare names in a script, use `kest deploy --list`.
 
