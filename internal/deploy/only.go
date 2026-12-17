@@ -17,6 +17,10 @@ func NarrowManifests(cfg *config.Config, name string, d config.Deploy, only []st
 	if len(only) == 0 {
 		return d, nil, nil
 	}
+	// The command checks this first; this keeps Execute from narrowing a deploy of a kind without --only, whoever calls it.
+	if a, _ := config.DeployAccepts(d.Kind()); !a.TakesFlag("only") {
+		return d, nil, a.FlagRefusal(name, "only", d.Kind())
+	}
 	if strings.Contains(d.Manifests, ",") {
 		return d, nil, fmt.Errorf("--only: kubectl can't take the path %s, which has a comma", d.Manifests)
 	}

@@ -80,6 +80,7 @@ func TestNarrowManifests(t *testing.T) {
 		{"not a manifest", "bundle", []string{"README.md"}, "no such manifest"},
 		{"symlink to a directory", "bundle", []string{"linked"}, "no such manifest"},
 		{"empty", "bundle", []string{""}, "needs a manifest name"},
+		{"helm", "chart", []string{"web"}, "chart: --only does not apply to a helm deploy"},
 		{"single file", "single", []string{"single"}, "needs single.yaml to be a directory"},
 		{"comma in the dir", "comma", []string{"web"}, "has a comma"},
 	} {

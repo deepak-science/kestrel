@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -43,7 +45,7 @@ func TestKinds_Declared(t *testing.T) {
 	}
 }
 
-// What today's kinds accept is what they accepted before the declaration.
+// Today's kinds accept every key and flag except the kubectl-only keys and --only on helm.
 func TestKinds_TodaysKinds(t *testing.T) {
 	helm, _ := DeployAccepts(DeployHelm)
 	manifest, _ := DeployAccepts(DeployManifest)
@@ -69,7 +71,7 @@ func TestDeployValidate_Kinds(t *testing.T) {
 	if err := helm.Validate("grafana"); err != nil {
 		t.Errorf("helm keys on a helm deploy: %v", err)
 	}
-	// Accepted before the declaration, and still: values and other helm keys do nothing on a manifest deploy.
+	// A manifest deploy takes helm's keys and ignores them.
 	manifest := Deploy{Target: "dev", Manifests: "k8s/web", Repo: "r", Version: "1", ReleaseName: "w", Set: map[string]string{"a": "b"}, Values: []string{"v.yaml"}}
 	if err := manifest.Validate("web"); err != nil {
 		t.Errorf("helm keys on a manifest deploy: %v", err)
@@ -102,5 +104,35 @@ func TestValidateTargets(t *testing.T) {
 	}
 	if got := (TargetConfig{}).Kind(); got != TargetCluster {
 		t.Errorf("kind = %q", got)
+	}
+}
+
+func TestValidateTargets_Refuses(t *testing.T) {
+	cluster := targetKinds[TargetCluster]
+	t.Cleanup(func() { targetKinds[TargetCluster] = cluster })
+	narrowed := cluster
+	narrowed.Keys = slices.DeleteFunc(slices.Clone(cluster.Keys), func(k string) bool { return k == "aws_account" })
+	targetKinds[TargetCluster] = narrowed
+
+	const want = "targets.dev: aws_account does not apply to a cluster target"
+	cfg := &Config{Targets: map[string]TargetConfig{"dev": {Cluster: "eks-dev", AWSAccount: "111122223333"}}}
+	if err := cfg.validateTargets(); err == nil || err.Error() != want {
+		t.Errorf("validateTargets: %v, want %q", err, want)
+	}
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, configFileName), []byte(`
+targets:
+  dev:
+    cluster: eks-dev
+    aws_account: "111122223333"
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	SetGlobalConfigPath(filepath.Join(dir, "missing.yaml"))
+	t.Cleanup(func() { SetGlobalConfigPath("") })
+	if _, err := Load(); err == nil || !strings.HasSuffix(err.Error(), want) {
+		t.Errorf("Load: %v, want it to end %q", err, want)
 	}
 }

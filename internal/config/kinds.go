@@ -58,7 +58,7 @@ var deployKinds = map[string]Accepts{
 		},
 	},
 	DeployManifest: {
-		// repo, version, release_name, set and values are helm's; kubectl ignores them, and they were accepted before this list existed.
+		// helm's keys; kubectl ignores them. Refusing them would break configs that set them.
 		Keys: append([]string{
 			"manifests", "server_side", "record_namespace", "inventory", "prune", "prune_protected", "prune_limit",
 			"repo", "version", "release_name", "set", "values",

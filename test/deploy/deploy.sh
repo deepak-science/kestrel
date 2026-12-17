@@ -295,6 +295,14 @@ if [[ -n $KESTCI && -x $KESTCI ]]; then
   assert_contains "kestci diff resolves + runs kubectl diff" "KUBECTL diff -f k8s-manifests/gitea" "$out"
   out=$(cd "$proj" && CI=true "$KESTCI" deploy gitea --diff --only 10-app 2>&1 || true)
   assert_contains "kestci --only narrows the diff" "KUBECTL diff -f k8s-manifests/gitea/10-app.yaml" "$out"
+  out=$(cd "$proj" && CI=true "$KESTCI" deploy homepage --diff --only app 2>&1 || true)
+  assert_contains "kestci --only refuses a helm deploy" "homepage: --only does not apply to a helm deploy" "$out"
+  assert_not_contains "kestci --only on helm runs nothing" "HELM" "$out"
+  out=$(cd "$proj" && CI=true "$KESTCI" deploy "*" --diff --only 10-app 2>&1 || true)
+  assert_contains "kestci --only refuses a glob over several deploys" "name the app instead" "$out"
+  assert_not_contains "kestci --only on a glob over several runs nothing" "KUBECTL" "$out"
+  out=$(cd "$proj" && CI=true "$KESTCI" deploy --all --diff --only 10-app 2>&1 || true)
+  assert_contains "kestci --only refuses --all" "name the app instead" "$out"
 fi
 
 echo
