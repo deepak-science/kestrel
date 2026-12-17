@@ -57,15 +57,17 @@ jobs:
           aws-region: us-east-2
       # CI=true is set automatically by Actions, satisfying kestci's CI guard.
       # With no changed roots, both steps print so and exit 0.
-      - run: kestci init "$ROOTS" --changed
+      - id: init
+        run: kestci init "$ROOTS" --changed
       # --summary prints one masked line per changed resource on stdout, each
       # root under a "━━━ <root> ━━━" header; logs and the per-root status
       # table go to stderr. Only stdout goes into the job summary: raw plan
       # text would leak values that aren't marked sensitive.
-      # Runs after a failed init so the roots that did init still get a
-      # summary; the step fails if any root's plan failed, after planning the rest.
+      # Runs after a failed init, not a failed setup step, so the roots that
+      # did init still get a summary; the step fails if any root's plan failed,
+      # after planning the rest.
       - name: Plan changed roots
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.init.outcome != 'skipped' }}
         run: |
           status=0
           kestci plan "$ROOTS" --changed --summary >"$RUNNER_TEMP/plan.txt" || status=$?
@@ -106,13 +108,15 @@ jobs:
       # A plain apply asks for approval on stdin and fails in CI, and kestci
       # refuses -auto-approve, so apply the plan saved a step earlier.
       # A batch exits 1 if any root failed, so plan and apply run after a failed
-      # step: a root whose init or plan failed has no saved plan and fails its
-      # apply, the rest still apply, and the job still ends red. The runner is
+      # init or plan: a root whose init or plan failed has no saved plan and
+      # fails its apply, the rest still apply, and the job still ends red. A
+      # failed setup step skips init, and with it plan and apply. The runner is
       # fresh, so the only saved plans are this job's.
       # The planfile lives under the gitignored .terraform/, so the clean-worktree
       # check on apply still passes.
-      - run: kestci init "$ROOTS"
-      - if: ${{ !cancelled() }}
+      - id: init
+        run: kestci init "$ROOTS"
+      - if: ${{ !cancelled() && steps.init.outcome != 'skipped' }}
         run: kestci plan "$ROOTS" --save
-      - if: ${{ !cancelled() }}
+      - if: ${{ !cancelled() && steps.init.outcome != 'skipped' }}
         run: kestci apply "$ROOTS" --saved
