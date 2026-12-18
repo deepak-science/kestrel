@@ -306,6 +306,11 @@ func validateNixosRef(ref string) error {
 		return fmt.Errorf("is a URL or scheme ref; the flake path is a directory relative to the project root")
 	case path.IsAbs(flake) || filepath.IsAbs(flake):
 		return fmt.Errorf("has an absolute flake path; it is relative to the project root")
+	case strings.Contains(flake, "?"):
+		// Nix reads ?dir=, ?submodules= and the like as flake attributes, outside what this check sees.
+		return fmt.Errorf("has a query in the flake path; give just the directory")
+	case strings.ContainsFunc(flake, unicode.IsSpace):
+		return fmt.Errorf("has whitespace in the flake path")
 	}
 	if c := path.Clean(filepath.ToSlash(flake)); c == ".." || strings.HasPrefix(c, "../") {
 		return fmt.Errorf("has a flake path outside the project root")

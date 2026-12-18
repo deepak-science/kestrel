@@ -59,6 +59,9 @@ func TestNixosDeploy_FlakeRef(t *testing.T) {
 		"nixos#a.b":                   `give just the host name`,
 		"nixos#my vm":                 `has whitespace in the name`,
 		"nixos#h\t":                   `has whitespace in the name`,
+		"nixos?dir=x#h":               `has a query in the flake path`,
+		"./nixos?submodules=1#h":      `has a query in the flake path`,
+		"nix os#h":                    `has whitespace in the flake path`,
 	} {
 		err := (Deploy{Nixos: ref, Target: "app-vm"}).Validate("myapp")
 		if err == nil || !strings.Contains(err.Error(), want) || !strings.HasPrefix(err.Error(), `deploy "myapp": `) || !strings.HasSuffix(err.Error(), "such as nixos#myapp-vm") {

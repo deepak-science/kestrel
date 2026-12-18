@@ -1054,7 +1054,8 @@ Settled by the slice that built them:
 - **The `nixos:` flake ref** (slice 2) is checked at load, without Nix or
   the filesystem: exactly one `#`; the flake path is a relative directory in
   the project (no `:` scheme or URL such as `github:` or `path:`, not
-  absolute, no `..` out of the root once cleaned); the name is one plain
+  absolute, no `..` out of the root once cleaned, no `?` query, no
+  whitespace); the name is one plain
   `nixosConfigurations` attribute, with no `.` or whitespace. Whether the path
   holds a `flake.nix` is left to `kest doctor` for a host (slice 7).
 
@@ -1094,7 +1095,7 @@ to end until slice 9, and confirm-or-revert (slice 5) lands before it.
 6. **Activator `record`.** The format-blind compare-and-swap, with a VM test
    for a lost race.
 7. **`kest doctor` for a host.** SSH, Nix trust, module and protocol version,
-   duplicate machine-id, the record's owner.
+   duplicate machine-id, the record's owner, the flake path holds a `flake.nix`.
 8. **`kest diff`.** Build, copy, dry-activate, closure diff; the no-changes
    result.
 9. **`kest deploy`.** Guards, owner check and `--take-over`, record mark, scripts, build and copy, start and
