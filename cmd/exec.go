@@ -32,7 +32,7 @@ Use -- to separate kest flags from the wrapped command's flags:
 	Deprecated:         "use 'kest use [context]', then run the command itself",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if environment == "" {
-			return fmt.Errorf("no target: use -e <target> or set a profile with 'kest profile use'")
+			return fmt.Errorf("no target: use -e <target>")
 		}
 
 		resolved, err := cfg.ResolveTarget(environment)
