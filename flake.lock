@@ -88,11 +88,11 @@
         "treefmt-nix": "treefmt-nix"
       },
       "locked": {
-        "lastModified": 1795190423,
-        "narHash": "sha256-q14WTUwvChgj5ffZGru76GQb4mjEKlzj6lJeuYzpuCA=",
+        "lastModified": 1797117017,
+        "narHash": "sha256-f5q9YGQYJUUq7MAPZ2FGtsCF488XQxLNFIMWtPeVEmA=",
         "owner": "deepak-science",
         "repo": "hanko",
-        "rev": "78cca348aad2a61fc53e120c10b3fadea0688ba6",
+        "rev": "103bfc90ea0cb2d150d6fdd5a9d9cc6fb856f8be",
         "type": "github"
       },
       "original": {
