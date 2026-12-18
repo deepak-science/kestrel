@@ -47,6 +47,38 @@ in
         host's config already declares.
       '';
     };
+    checks = {
+      units = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        example = [ "myapp.service" ];
+        description = ''
+          Units kest-healthy.service requires and orders after, so it fails
+          while any of them is down. A unit is only as ready as its own
+          readiness signal (`Type=notify`, `ExecStartPost=`).
+        '';
+      };
+      http = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "http://127.0.0.1:8080/health";
+        description = "A URL kest-healthy.service polls from the host until it answers 2xx.";
+      };
+      timeout = lib.mkOption {
+        type = lib.types.str;
+        default = "2min";
+        description = "kest-healthy.service's `TimeoutStartSec=`, a systemd time span.";
+      };
+    };
+    rollbackOnFailure = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Switch back to the previous system when the switch or
+        kest-healthy.service fails. Leave off on a host whose app makes
+        one-way state changes, such as a schema migration on start.
+      '';
+    };
   };
 
   config = {
@@ -74,5 +106,38 @@ in
       "d /var/lib/kest 0755 root root -"
       "d /nix/var/nix/gcroots/kest 0755 root root -"
     ];
+
+    # Read by `kest-activate switch` from the closure it switches to.
+    environment.etc."kest/host.json".text = builtins.toJSON {
+      inherit (cfg) rollbackOnFailure;
+    };
+
+    # Started on the current system before the switch; the host makes units
+    # requiredBy it. StopWhenUnneeded lets the next switch start it again.
+    systemd.targets.kest-pre-switch = {
+      description = "Work before kest switches the system";
+      unitConfig.StopWhenUnneeded = true;
+    };
+
+    systemd.services.kest-healthy = {
+      description = "Checks after kest switches the system";
+      requires = cfg.checks.units;
+      after = cfg.checks.units;
+      serviceConfig = {
+        Type = "oneshot";
+        TimeoutStartSec = cfg.checks.timeout;
+      };
+      script =
+        if cfg.checks.http == null then
+          "true"
+        else
+          ''
+            while :; do
+              code=$(${lib.getExe pkgs.curl} -s -o /dev/null -w '%{http_code}' --max-time 5 ${lib.escapeShellArg cfg.checks.http}) || true
+              case "$code" in 2??) exit 0 ;; esac
+              sleep 1
+            done
+          '';
+    };
   };
 }

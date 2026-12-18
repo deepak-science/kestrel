@@ -383,5 +383,5 @@ Deliberately left for later:
   kubeconfig for the cluster before deploy (today: supply `KUBECONFIG` or a
   target `kubeconfig:`).
 - **`kustomize` executor** (`kubectl apply -k`) if a repo ever needs it.
-- **NixOS host executor** (`nixos:` deploys to a `host:` target), for single-use appliance hosts: agreed in scope, details open, in [nixos-deploys.md](nixos-deploys.md). Slices 1–3 are done: accept-lists per kind, then `nixos:` and `host:` as new entries, read and checked but refused as "not implemented yet", then `kest.nixosModules.host` (deploy user, sudo rule, Nix trust, state and GC-root directories, `kest-activate version`) with a NixOS VM test; next the activator's `switch`.
+- **NixOS host executor** (`nixos:` deploys to a `host:` target), for single-use appliance hosts: agreed in scope, details open, in [nixos-deploys.md](nixos-deploys.md). Slices 1–4 are done: accept-lists per kind, then `nixos:` and `host:` as new entries, read and checked but refused as "not implemented yet", then `kest.nixosModules.host` (deploy user, sudo rule, Nix trust, state and GC-root directories, `kest-activate version`) with a NixOS VM test, then `kest-activate switch` with the pre-switch target, `kest.checks.*` as `kest-healthy.service` and `rollbackOnFailure`, VM-tested for each outcome; next confirm-or-revert.
 
