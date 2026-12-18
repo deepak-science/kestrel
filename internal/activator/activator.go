@@ -22,22 +22,22 @@ const usage = "usage: kest-activate version\n"
 // Run executes one verb and returns the process exit code.
 func Run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprint(stderr, usage)
+		_, _ = fmt.Fprint(stderr, usage)
 		return 2
 	}
 	switch args[0] {
 	case "version":
 		if len(args) != 1 {
-			fmt.Fprint(stderr, usage)
+			_, _ = fmt.Fprint(stderr, usage)
 			return 2
 		}
 		if err := json.NewEncoder(stdout).Encode(VersionOutput{Protocol: ProtocolVersion}); err != nil {
-			fmt.Fprintln(stderr, "kest-activate:", err)
+			_, _ = fmt.Fprintln(stderr, "kest-activate:", err)
 			return 1
 		}
 		return 0
 	default:
-		fmt.Fprintf(stderr, "kest-activate: unknown verb %q\n%s", args[0], usage)
+		_, _ = fmt.Fprintf(stderr, "kest-activate: unknown verb %q\n%s", args[0], usage)
 		return 2
 	}
 }
