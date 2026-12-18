@@ -1041,7 +1041,8 @@ Settled by the slice that built them:
   creates it as a system user with the default login shell, unless
   `kest.createUser = false`, which takes a user the host's config already
   declares. Its SSH key is the host's own `users.users.<name>.openssh`
-  setting; the module adds no key option. Its sudo rule is passwordless for
+  setting; the module adds no key option. Its sudo rule, set for both
+  `security.sudo` and `security.sudo-rs`, is passwordless for
   `/run/current-system/sw/bin/systemd-run` and
   `/run/current-system/sw/bin/kest-activate` only. `systemd-run` as root is
   root on the host, which is the grant the switch needs anyway

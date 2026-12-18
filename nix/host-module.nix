@@ -9,6 +9,22 @@
 }:
 let
   cfg = config.kest;
+  # One list for both, so a host on sudo-rs (which turns security.sudo off) keeps the rule.
+  sudoRules = [
+    {
+      users = [ cfg.user ];
+      commands = [
+        {
+          command = "/run/current-system/sw/bin/systemd-run";
+          options = [ "NOPASSWD" ];
+        }
+        {
+          command = "/run/current-system/sw/bin/kest-activate";
+          options = [ "NOPASSWD" ];
+        }
+      ];
+    }
+  ];
 in
 {
   options.kest = {
@@ -51,21 +67,8 @@ in
 
     # The switch runs kest-activate as root in a transient unit, and confirm and
     # record run it as root over SSH.
-    security.sudo.extraRules = [
-      {
-        users = [ cfg.user ];
-        commands = [
-          {
-            command = "/run/current-system/sw/bin/systemd-run";
-            options = [ "NOPASSWD" ];
-          }
-          {
-            command = "/run/current-system/sw/bin/kest-activate";
-            options = [ "NOPASSWD" ];
-          }
-        ];
-      }
-    ];
+    security.sudo.extraRules = sudoRules;
+    security.sudo-rs.extraRules = sudoRules;
 
     systemd.tmpfiles.rules = [
       "d /var/lib/kest 0755 root root -"
