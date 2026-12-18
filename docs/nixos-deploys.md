@@ -1058,7 +1058,8 @@ Settled by the slice that built them:
   slice 5 adds `reverted`. `switch-to-configuration` exiting non-zero (it
   exits 4 when a unit fails to start) is `switch-failed`, a failure like a
   failed check: the new system stays live, or is switched back under
-  `rollbackOnFailure`, and the health unit doesn't run. A revert is
+  `rollbackOnFailure`, and the health unit doesn't run. A failure to set the
+  profile is also `switch-failed`, with nothing changed. A revert is
   `nix-env --set` of the profile back to the system that was live before the
   switch, then that system's `switch-to-configuration switch`.
 - **`switch.json`** (slice 4) holds `from` and `to` (store paths), `state`
