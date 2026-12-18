@@ -1026,12 +1026,31 @@ the revision before being agreed:
 
 Left for the slice that builds each one, not blocking the design:
 
-- How the activator's protocol version is numbered and when it changes.
 - `checks.http`: one URL, or a list with expected status codes.
 - The closure diff: `nix store diff-closures` only, or `nvd` when present.
-- The deploy user's name and whether the module creates it or takes an
-  existing one.
 - The record file's exact fields beyond the ConfigMap record's.
+
+Settled by the slice that built them:
+
+- **The activator's protocol version** (slice 3) is one integer, starting at
+  1. `kest-activate version` prints `{"protocol":1}`. It is bumped on any
+  change to a verb's arguments or output that an older kest can't read;
+  adding an optional output field is not a bump. kest lists the versions it
+  speaks and refuses any other.
+- **The deploy user** (slice 3) is `kest.user`, default `kest`. The module
+  creates it as a system user with the default login shell, unless
+  `kest.createUser = false`, which takes a user the host's config already
+  declares. Its SSH key is the host's own `users.users.<name>.openssh`
+  setting; the module adds no key option. Its sudo rule, set for both
+  `security.sudo` and `security.sudo-rs`, is passwordless for
+  `/run/current-system/sw/bin/systemd-run` and
+  `/run/current-system/sw/bin/kest-activate` only. `systemd-run` as root is
+  root on the host, which is the grant the switch needs anyway
+  ([CI](#ci-kestci)); the narrow rule documents what kest runs, and is not a
+  boundary.
+- **`/var/lib/kest` and the GC-root directory** (slice 3),
+  `/nix/var/nix/gcroots/kest`, are root-owned `0755`; the activator writes
+  both, as root.
 
 ## Order of work
 
@@ -1057,7 +1076,7 @@ to end until slice 9, and confirm-or-revert (slice 5) lands before it.
    deploy takes no executor flag but `--wait` until then. The `--wait=false`
    value rule is a pseudo-flag in the tuning list, so it goes through the
    same check and batch note as any other.
-3. **Module skeleton.** `kest.nixosModules.host`: deploy user, sudo rule, Nix
+3. **Done. Module skeleton.** `kest.nixosModules.host`: deploy user, sudo rule, Nix
    trust, `/var/lib/kest`, the GC-root directory, and `kest-activate version`.
    A VM test imports it.
 4. **Activator `switch`, without confirm.** `kest-pre-switch.target`, profile,
