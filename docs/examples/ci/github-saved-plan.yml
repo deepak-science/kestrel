@@ -72,7 +72,8 @@ env:
   ROOT: public/cloudflare
   ROOT_DIR: iac-live/public/cloudflare
   # Read by install.sh; plan and apply must agree on both.
-  KESTREL_VERSION: v1.7.0
+  # Needs the first release after v1.7.0: earlier kestci has no plan --save / apply --saved.
+  KESTREL_VERSION: vX.Y.Z
   TOFU_VERSION: 1.13.12
 jobs:
   plan:
@@ -87,7 +88,7 @@ jobs:
           tofu_wrapper: false
       - name: Install kestci
         run: |
-          curl -fsSL https://github.com/deepak-science/kestrel/releases/download/$KESTREL_VERSION/install.sh | bash
+          curl -fsSL "https://github.com/deepak-science/kestrel/releases/download/${KESTREL_VERSION}/install.sh" | bash
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - uses: aws-actions/configure-aws-credentials@e7f100cf4c008499ea8adda475de1042d6975c7b # v6.2.0
         with:
@@ -133,7 +134,7 @@ jobs:
           tofu_wrapper: false
       - name: Install kestci
         run: |
-          curl -fsSL https://github.com/deepak-science/kestrel/releases/download/$KESTREL_VERSION/install.sh | bash
+          curl -fsSL "https://github.com/deepak-science/kestrel/releases/download/${KESTREL_VERSION}/install.sh" | bash
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - uses: aws-actions/configure-aws-credentials@e7f100cf4c008499ea8adda475de1042d6975c7b # v6.2.0
         with:
