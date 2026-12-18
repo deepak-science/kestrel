@@ -46,6 +46,11 @@ pkgs.testers.runNixOSTest {
             ExecStart = "${pkgs.coreutils}/bin/false";
           };
         };
+        # A listed unit that is down: Requires= would start it and pass.
+        notrunning.configuration = {
+          systemd.services.down.serviceConfig.ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
+          kest.checks.units = [ "down.service" ];
+        };
       };
     };
   testScript = ''
@@ -57,7 +62,7 @@ pkgs.testers.runNixOSTest {
         return machine.succeed(f"readlink -f {p}").strip()
 
     base = path("/run/current-system")
-    spec = {n: path(f"{base}/specialisation/{n}") for n in ["good", "badcheck", "rollback", "badunit"]}
+    spec = {n: path(f"{base}/specialisation/{n}") for n in ["good", "badcheck", "rollback", "badunit", "notrunning"]}
 
     def switch(to, outcome, live):
         """Switch as kest does, and check the outcome and what runs after it."""
@@ -98,5 +103,9 @@ pkgs.testers.runNixOSTest {
 
     with subtest("switch-failed when a unit fails to start"):
         switch(spec["badunit"], "switch-failed", spec["badunit"])
+
+    with subtest("checks-failed when a listed unit isn't active"):
+        switch(spec["notrunning"], "checks-failed", spec["notrunning"])
+        machine.fail("systemctl is-active down.service")
   '';
 }

@@ -53,8 +53,9 @@ in
         default = [ ];
         example = [ "myapp.service" ];
         description = ''
-          Units kest-healthy.service requires and orders after, so it fails
-          while any of them is down. A unit is only as ready as its own
+          Units that must already be active when kest-healthy.service starts
+          (`Requisite=` and `After=`). The check fails if one isn't, and
+          never starts one itself. A unit is only as ready as its own
           readiness signal (`Type=notify`, `ExecStartPost=`).
         '';
       };
@@ -121,7 +122,7 @@ in
 
     systemd.services.kest-healthy = {
       description = "Checks after kest switches the system";
-      requires = cfg.checks.units;
+      requisite = cfg.checks.units;
       after = cfg.checks.units;
       serviceConfig = {
         Type = "oneshot";

@@ -238,15 +238,17 @@ and the host's config fills in:
   fails, the activator stops before changing anything. It runs on the
   current system, which owns the data the new one will migrate.
 - **`kest-healthy.service`**, a oneshot started after the switch. The
-  module generates it from `kest.checks.units` (as `Requires=` and `After=`)
+  module generates it from `kest.checks.units` (as `Requisite=` and `After=`)
   and `kest.checks.http` (a `curl` loop on the host), with its own
   `TimeoutStartSec=` from `kest.checks.timeout`. The activator's whole check
   is "start it; did it succeed".
 
 Readiness is systemd's, not kest's. A unit with `Type=notify` that signals
 ready only after its migrations, or an `ExecStartPost=` probe, makes "active"
-mean ready, and `Requires=` on it means the oneshot can't pass while it is
-down. A `Type=simple` unit has no readiness signal; for it, `checks.http` is
+mean ready, and `Requisite=` on it means the oneshot fails while it isn't
+active. It is not `Requires=`, which starts a unit that is down and passes
+once that start job succeeds; for a `Type=simple` unit that is as soon as it
+execs, so a unit that crashed after the switch would pass. A `Type=simple` unit has no readiness signal; for it, `checks.http` is
 the check, and the guide says so.
 
 The checks ship with the closure they check, so a change to a check shows in
@@ -618,7 +620,7 @@ declared in the host's config:
 # the host's configuration.nix (sketch)
 imports = [ kest.nixosModules.host ];
 kest = {
-  checks.units = [ "myapp.service" ];             # Requires= and After= on the oneshot
+  checks.units = [ "myapp.service" ];             # Requisite= and After= on the oneshot
   checks.http = "http://127.0.0.1:8080/health";   # curl on the host until 2xx
   checks.timeout = "2min";                        # the oneshot's TimeoutStartSec=
   confirmTimeout = "2min";                        # the default: time to confirm once checks are done
