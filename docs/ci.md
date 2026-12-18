@@ -117,6 +117,11 @@ summary is headed `━━━ <root> ━━━` on stdout; the rest of the output
   `apply --saved` over the whole glob on push. Apply doesn't use `--changed="${{ github.event.before }}"`:
   `before` is all zeros on a branch's first push, and a root whose apply was
   cancelled, rejected or failed wouldn't be retried until it changed again.
+- **Approve the saved plan, then apply it** — [`examples/ci/github-saved-plan.yml`](examples/ci/github-saved-plan.yml).
+  On push, `kestci plan --save --summary` for one root and upload
+  `.terraform/kest.tfplan` and its `.json` sidecar as an artifact; a second job
+  behind a protected Environment checks out the same commit, inits, downloads
+  them back into `.terraform/` and runs `kestci apply --saved`.
 - **Scheduled drift detection** — [`examples/ci/github-drift-detection.yml`](examples/ci/github-drift-detection.yml).
   Cron `kestci plan -- -detailed-exitcode` and alert on exit 2.
 - **Drift sweep** — `kestci drift --init` checks every root and deploy in one
