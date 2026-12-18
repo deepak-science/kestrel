@@ -108,6 +108,15 @@
               --fish <($out/bin/kestci completion fish)
           '';
         };
+        kest-activate = final.buildGoApplication {
+          pname = "kest-activate";
+          inherit version;
+          src = ./.;
+          modules = ./gomod2nix.toml;
+          subPackages = [ "cmd/kest-activate" ];
+          CGO_ENABLED = 0;
+          ldflags = commonLdflags;
+        };
       };
     in
     {
@@ -124,104 +133,118 @@
           kestci = pkgs.kestci;
         }
         // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          kest-activate = pkgs.kest-activate;
           kest-darwin-arm64 = darwinArm64 "kest" pkgs.kest;
           kestci-darwin-arm64 = darwinArm64 "kestci" pkgs.kestci;
         }
       );
 
+      # Imported by every host kest deploys a `nixos:` source to.
+      nixosModules.host = import ./nix/host-module.nix { inherit (self) packages; };
+
       formatter = eachSystem (pkgs: treefmtEval.${pkgs.stdenv.hostPlatform.system}.config.build.wrapper);
-      checks = eachSystem (pkgs: {
-        formatting = treefmtEval.${pkgs.stdenv.hostPlatform.system}.config.build.check self;
-        # Lint as a check: override the kest derivation to swap go test for
-        # golangci-lint in checkPhase. Reuses the vendored module setup from
-        # goConfigHook so no network is needed inside the sandbox.
-        golangci-lint = pkgs.kest.overrideAttrs (old: {
-          pname = "kest-golangci-lint";
-          nativeCheckInputs = (old.nativeCheckInputs or [ ]) ++ [ pkgs.golangci-lint ];
-          doCheck = true;
-          checkPhase = ''
-            runHook preCheck
-            export GOLANGCI_LINT_CACHE=$TMPDIR/golangci-lint-cache
-            golangci-lint run --timeout 5m ./...
-            runHook postCheck
-          '';
-        });
-        # Compat smoke: exercises the terraform/tofu binary-override surface
-        # by running real terraform and opentofu binaries through kest.
-        terraform-compat =
-          pkgs.runCommand "kest-terraform-compat"
-            {
-              nativeBuildInputs = [
-                pkgs.kest
-                pkgs.kestci
-                pkgs.terraform
-                pkgs.opentofu
-                pkgs.git
-                pkgs.bash
-              ];
-            }
-            ''
-              export HOME=$TMPDIR
-              export KESTCI=${pkgs.kestci}/bin/kestci
-              bash ${./test/compat/compat.sh} ${pkgs.kest}/bin/kest
-              touch $out
+      checks = eachSystem (
+        pkgs:
+        {
+          formatting = treefmtEval.${pkgs.stdenv.hostPlatform.system}.config.build.check self;
+          # Lint as a check: override the kest derivation to swap go test for
+          # golangci-lint in checkPhase. Reuses the vendored module setup from
+          # goConfigHook so no network is needed inside the sandbox.
+          golangci-lint = pkgs.kest.overrideAttrs (old: {
+            pname = "kest-golangci-lint";
+            nativeCheckInputs = (old.nativeCheckInputs or [ ]) ++ [ pkgs.golangci-lint ];
+            doCheck = true;
+            checkPhase = ''
+              runHook preCheck
+              export GOLANGCI_LINT_CACHE=$TMPDIR/golangci-lint-cache
+              golangci-lint run --timeout 5m ./...
+              runHook postCheck
             '';
-        # Deploy smoke: exercises `kest deploy` / `kestci deploy` executor
-        # selection + resolution end-to-end. kubectl and helm are stubbed by
-        # the script itself, so no cluster (or those binaries) are needed.
-        deploy-smoke =
-          pkgs.runCommand "kest-deploy-smoke"
-            {
-              nativeBuildInputs = [
-                pkgs.kest
-                pkgs.kestci
-                pkgs.bash
-              ];
-            }
-            ''
-              export HOME=$TMPDIR
-              export KESTCI=${pkgs.kestci}/bin/kestci
-              bash ${./test/deploy/deploy.sh} ${pkgs.kest}/bin/kest
-              touch $out
-            '';
-        # Swoop kube smoke: the KUBE_* env swoop, kestci and drift give terraform for roots bound under `roots:`.
-        # terraform is stubbed by the script itself.
-        swoop-kube-smoke =
-          pkgs.runCommand "kest-swoop-kube-smoke"
-            {
-              nativeBuildInputs = [
-                pkgs.kest
-                pkgs.kestci
-                pkgs.bash
-                pkgs.gnused
-                pkgs.git
-              ];
-            }
-            ''
-              export HOME=$TMPDIR
-              export KESTCI=${pkgs.kestci}/bin/kestci
-              bash ${./test/swoop/kube.sh} ${pkgs.kest}/bin/kest
-              touch $out
-            '';
-        # Snapshot smoke: which snapshots `kest snapshot` / `deploy --snapshot` retention deletes, and when.
-        # kubectl is stubbed by the script itself; git is for kestci's worktree guard.
-        snapshot-smoke =
-          pkgs.runCommand "kest-snapshot-smoke"
-            {
-              nativeBuildInputs = [
-                pkgs.kest
-                pkgs.kestci
-                pkgs.bash
-                pkgs.git
-              ];
-            }
-            ''
-              export HOME=$TMPDIR
-              export KESTCI=${pkgs.kestci}/bin/kestci
-              bash ${./test/snapshot/snapshot.sh} ${pkgs.kest}/bin/kest
-              touch $out
-            '';
-      });
+          });
+          # Compat smoke: exercises the terraform/tofu binary-override surface
+          # by running real terraform and opentofu binaries through kest.
+          terraform-compat =
+            pkgs.runCommand "kest-terraform-compat"
+              {
+                nativeBuildInputs = [
+                  pkgs.kest
+                  pkgs.kestci
+                  pkgs.terraform
+                  pkgs.opentofu
+                  pkgs.git
+                  pkgs.bash
+                ];
+              }
+              ''
+                export HOME=$TMPDIR
+                export KESTCI=${pkgs.kestci}/bin/kestci
+                bash ${./test/compat/compat.sh} ${pkgs.kest}/bin/kest
+                touch $out
+              '';
+          # Deploy smoke: exercises `kest deploy` / `kestci deploy` executor
+          # selection + resolution end-to-end. kubectl and helm are stubbed by
+          # the script itself, so no cluster (or those binaries) are needed.
+          deploy-smoke =
+            pkgs.runCommand "kest-deploy-smoke"
+              {
+                nativeBuildInputs = [
+                  pkgs.kest
+                  pkgs.kestci
+                  pkgs.bash
+                ];
+              }
+              ''
+                export HOME=$TMPDIR
+                export KESTCI=${pkgs.kestci}/bin/kestci
+                bash ${./test/deploy/deploy.sh} ${pkgs.kest}/bin/kest
+                touch $out
+              '';
+          # Swoop kube smoke: the KUBE_* env swoop, kestci and drift give terraform for roots bound under `roots:`.
+          # terraform is stubbed by the script itself.
+          swoop-kube-smoke =
+            pkgs.runCommand "kest-swoop-kube-smoke"
+              {
+                nativeBuildInputs = [
+                  pkgs.kest
+                  pkgs.kestci
+                  pkgs.bash
+                  pkgs.gnused
+                  pkgs.git
+                ];
+              }
+              ''
+                export HOME=$TMPDIR
+                export KESTCI=${pkgs.kestci}/bin/kestci
+                bash ${./test/swoop/kube.sh} ${pkgs.kest}/bin/kest
+                touch $out
+              '';
+          # Snapshot smoke: which snapshots `kest snapshot` / `deploy --snapshot` retention deletes, and when.
+          # kubectl is stubbed by the script itself; git is for kestci's worktree guard.
+          snapshot-smoke =
+            pkgs.runCommand "kest-snapshot-smoke"
+              {
+                nativeBuildInputs = [
+                  pkgs.kest
+                  pkgs.kestci
+                  pkgs.bash
+                  pkgs.git
+                ];
+              }
+              ''
+                export HOME=$TMPDIR
+                export KESTCI=${pkgs.kestci}/bin/kestci
+                bash ${./test/snapshot/snapshot.sh} ${pkgs.kest}/bin/kest
+                touch $out
+              '';
+        }
+        # NixOS VM tests need KVM, which CI has on its x86_64 Linux runners.
+        // nixpkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
+          host-module = import ./nix/host-module-test.nix {
+            inherit pkgs;
+            hostModule = self.nixosModules.host;
+          };
+        }
+      );
 
       devShells = eachSystem (
         pkgs:
