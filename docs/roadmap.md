@@ -244,8 +244,9 @@ Scripts around `terraform apply` on a root, as `deploy_scripts` run before a dep
 - **`config init --overwrite` — DONE.** It no longer shadows the global `--force`; `config init --force` is a hidden alias that warns.
 - **`--force` on `apply` and `deploy` — DONE**, kest only (`cli.PostureFlags`). It is a local flag on `apply` (and `swoop apply`), `deploy` and the bare `swoop` picker, the commands that run the guards. The global spelling (`kest --force …`, `kest list --force`) still parses everywhere, hidden, warns on stderr, and still skips the guards.
 - **`use [context]` — DONE**, kest only. `kest use --list` lists; `context use` and `context list` are hidden aliases that warn.
+- **`profile` and `exec` warn — DONE.** `kest profile …` (every subcommand) and `kest exec` still work, hidden, with unchanged behaviour and exit codes, and print a one-line deprecation warning to stderr: `exec` points at `kest use [context]` then the command itself, `profile` at `kest use` or `--target`. `exec` now prints its errors (no target, a host target, a failed SSO login, a missing command) instead of only exiting non-zero.
 
-Not yet: removing the old spellings, and a replacement for `deploy --list [--json]` before it can warn. The `profile`/`exec`/`-e` removal is also still to do.
+Not yet: removing the old spellings, and a replacement for `deploy --list [--json]` before it can warn. Removing `profile`, `exec` and the active-profile state is still to do, as is `-e`, which neither warns nor is removed yet.
 
 ### What was wrong
 

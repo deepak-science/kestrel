@@ -500,3 +500,53 @@ func captureStdout(t *testing.T, f func()) string {
 	_ = w.Close()
 	return <-done
 }
+
+// exec and profile warn, then fail as before, with exec's error printed on stderr.
+func TestExecAndProfileWarn(t *testing.T) {
+	for _, c := range append([]*cobra.Command{execCmd, profileCmd}, profileCmd.Commands()...) {
+		if !strings.Contains(c.Deprecated, "'kest use") {
+			t.Errorf("%s: deprecation %q doesn't name kest use", c.CommandPath(), c.Deprecated)
+		}
+	}
+
+	cases := []struct {
+		args       []string
+		warn, fail string
+	}{
+		{[]string{"exec", "--", "true"}, `Command "exec" is deprecated, use 'kest use [context]'`, "no target: use -e <target>"},
+		{[]string{"-e", "app-vm", "exec", "--", "true"}, `Command "exec" is deprecated`, "target app-vm is a host: target, and this needs a cluster"},
+		{[]string{"-e", "nope", "exec", "--", "true"}, `Command "exec" is deprecated`, `"nope"`},
+		{[]string{"profile", "set", "app-vm"}, `Command "set" is deprecated, use 'kest use' to switch context, or --target on the command`, "target app-vm is a host: target, and this needs a cluster"},
+	}
+	pre, post, prevCfg := rootCmd.PersistentPreRunE, rootCmd.PersistentPostRun, cfg
+	t.Cleanup(func() {
+		rootCmd.PersistentPreRunE, rootCmd.PersistentPostRun, cfg = pre, post, prevCfg
+		rootCmd.SetOut(nil)
+		rootCmd.SetErr(nil)
+		rootCmd.SetArgs(nil)
+	})
+	rootCmd.PersistentPreRunE = func(c *cobra.Command, _ []string) error { c.SilenceUsage = true; return nil }
+	rootCmd.PersistentPostRun = nil
+	cfg = &config.Config{Targets: map[string]config.TargetConfig{"app-vm": {Host: "myapp-vm"}}}
+	for _, tc := range cases {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			t.Cleanup(func() {
+				environment = ""
+				rootCmd.PersistentFlags().VisitAll(func(f *pflag.Flag) { f.Changed = false })
+			})
+			var warnings, errs bytes.Buffer
+			rootCmd.SetOut(&warnings)
+			rootCmd.SetErr(&errs)
+			rootCmd.SetArgs(tc.args)
+			if err := rootCmd.Execute(); err == nil || !strings.Contains(err.Error(), tc.fail) {
+				t.Fatalf("err %v, want %q", err, tc.fail)
+			}
+			if !strings.Contains(warnings.String(), tc.warn) || strings.Count(warnings.String(), "\n") != 1 {
+				t.Errorf("warnings %q, want one line with %q", warnings.String(), tc.warn)
+			}
+			if strings.Count(errs.String(), tc.fail) != 1 {
+				t.Errorf("stderr %q, want %q once", errs.String(), tc.fail)
+			}
+		})
+	}
+}
