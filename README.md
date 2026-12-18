@@ -148,8 +148,9 @@ helm:
 
 # --- Deploys (apps: helm charts or raw manifests, cluster-agnostic) ---
 # The app-deploy map driving `kest deploy` / `kestci deploy`. Each entry sets
-# exactly one source — chart: (helm) or manifests: (kubectl); kest picks the
-# executor. Targets can be EKS or any named context. See docs/deploy.md.
+# exactly one source — chart: (helm), manifests: (kubectl) or nixos: (a NixOS
+# host, on a host: target); kest picks the executor. Targets can be EKS or any
+# named context. See docs/deploy.md and docs/nixos-deploys.md.
 # Example:
 #   deploys:
 #     homepage:                       # local in-repo chart

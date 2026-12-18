@@ -1051,6 +1051,12 @@ Settled by the slice that built them:
 - **`/var/lib/kest` and the GC-root directory** (slice 3),
   `/nix/var/nix/gcroots/kest`, are root-owned `0755`; the activator writes
   both, as root.
+- **The `nixos:` flake ref** (slice 2) is checked at load, without Nix or
+  the filesystem: exactly one `#`; the flake path is a relative directory in
+  the project (no `:` scheme or URL such as `github:` or `path:`, not
+  absolute, no `..` out of the root once cleaned); the name is one plain
+  `nixosConfigurations` attribute, with no `.` or whitespace. Whether the path
+  holds a `flake.nix` is left to `kest doctor` for a host (slice 7).
 
 ## Order of work
 

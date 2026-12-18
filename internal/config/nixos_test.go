@@ -38,6 +38,35 @@ func TestNixosDeploy_Kind(t *testing.T) {
 	}
 }
 
+func TestNixosDeploy_FlakeRef(t *testing.T) {
+	for _, ref := range []string{"nixos#myapp-vm", ".#myapp-vm", "./nixos#h", "hosts/../nixos#h", "nixos/hosts#app_vm"} {
+		if err := (Deploy{Nixos: ref, Target: "app-vm"}).Validate("myapp"); err != nil {
+			t.Errorf("%s: %v", ref, err)
+		}
+	}
+	for ref, want := range map[string]string{
+		"nixos":                       `nixos "nixos" is not <flake path>#<name>`,
+		"nixos#":                      `is not <flake path>#<name>`,
+		"nixos#a#b":                   `has more than one #`,
+		"github:me/infra#h":           `is a URL or scheme ref`,
+		"path:./nixos#h":              `is a URL or scheme ref`,
+		"git+https://example.com/r#h": `is a URL or scheme ref`,
+		"/etc/nixos#h":                `has an absolute flake path`,
+		"../infra/nixos#h":            `outside the project root`,
+		"nixos/../..#h":               `outside the project root`,
+		"..#h":                        `outside the project root`,
+		"nixos#nixosConfigurations.x": `give just the host name`,
+		"nixos#a.b":                   `give just the host name`,
+		"nixos#my vm":                 `has whitespace in the name`,
+		"nixos#h\t":                   `has whitespace in the name`,
+	} {
+		err := (Deploy{Nixos: ref, Target: "app-vm"}).Validate("myapp")
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.HasPrefix(err.Error(), `deploy "myapp": `) || !strings.HasSuffix(err.Error(), "such as nixos#myapp-vm") {
+			t.Errorf("%s: got %v, want %q", ref, err, want)
+		}
+	}
+}
+
 func TestNixosDeploy_Flags(t *testing.T) {
 	nixos, _ := DeployAccepts(DeployNixos)
 	if !nixos.TakesFlag("wait") {
