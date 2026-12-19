@@ -51,12 +51,13 @@ func TestKinds_Declared(t *testing.T) {
 	}
 }
 
-// Today's kinds accept every key and flag except the kubectl-only keys and --only on helm.
-func TestKinds_TodaysKinds(t *testing.T) {
+// A manifest deploy takes every tuning flag; a helm deploy refuses the ones only the kubectl apply reads.
+func TestKinds_ClusterKinds(t *testing.T) {
 	helm, _ := DeployAccepts(DeployHelm)
 	manifest, _ := DeployAccepts(DeployManifest)
 	for _, f := range TuningFlags {
-		if !helm.TakesFlag(f) || !manifest.TakesFlag(f) {
+		helmTakes := !slices.Contains([]string{"wait-timeout", "wait-all", "force-conflicts"}, f)
+		if helm.TakesFlag(f) != helmTakes || !manifest.TakesFlag(f) {
 			t.Errorf("--%s: helm %v, manifest %v", f, helm.TakesFlag(f), manifest.TakesFlag(f))
 		}
 	}
@@ -77,10 +78,17 @@ func TestDeployValidate_Kinds(t *testing.T) {
 	if err := helm.Validate("grafana"); err != nil {
 		t.Errorf("helm keys on a helm deploy: %v", err)
 	}
-	// A manifest deploy takes helm's keys and ignores them.
-	manifest := Deploy{Target: "dev", Manifests: "k8s/web", Repo: "r", Version: "1", ReleaseName: "w", Set: map[string]string{"a": "b"}, Values: []string{"v.yaml"}}
-	if err := manifest.Validate("web"); err != nil {
-		t.Errorf("helm keys on a manifest deploy: %v", err)
+	for key, d := range map[string]Deploy{
+		"repo":         {Target: "dev", Manifests: "k8s/web", Repo: "r"},
+		"version":      {Target: "dev", Manifests: "k8s/web", Version: "1"},
+		"release_name": {Target: "dev", Manifests: "k8s/web", ReleaseName: "w"},
+		"set":          {Target: "dev", Manifests: "k8s/web", Set: map[string]string{"a": "b"}},
+		"values":       {Target: "dev", Manifests: "k8s/web", Values: []string{"v.yaml"}},
+	} {
+		want := `deploy "web": ` + key + ` does not apply to a manifest deploy; it is a helm chart key`
+		if err := d.Validate("web"); err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("%s on a manifest deploy: got %v, want %q", key, err, want)
+		}
 	}
 	// Turning off what a kind doesn't have asks for nothing.
 	if err := (Deploy{Target: "dev", Chart: "grafana", ServerSide: &off, Inventory: &off}).Validate("grafana"); err != nil {

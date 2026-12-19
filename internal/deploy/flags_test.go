@@ -36,23 +36,36 @@ func flagsFixture() *config.Config {
 	}}
 }
 
-// --only on helm is the one executor flag today's kinds refuse.
-func TestCheckFlags_TodaysKinds(t *testing.T) {
+func TestCheckFlags_ClusterKinds(t *testing.T) {
 	cfg := flagsFixture()
 	all := config.ExecutorFlags()
-	tuning := slices.Clone(config.TuningFlags)
+	kubectlOnly := []string{"wait-timeout", "wait-all", "force-conflicts"}
+	helmTuning := slices.DeleteFunc(slices.Clone(config.TuningFlags), func(f string) bool { return slices.Contains(kubectlOnly, f) })
 
 	if notes, err := CheckFlags(cfg, []string{"web"}, false, all); err != nil || notes != nil {
 		t.Errorf("every executor flag on a manifest deploy: %v %v", notes, err)
 	}
-	if notes, err := CheckFlags(cfg, []string{"chart"}, false, tuning); err != nil || notes != nil {
+	if notes, err := CheckFlags(cfg, []string{"chart"}, false, helmTuning); err != nil || notes != nil {
 		t.Errorf("tuning flags on a helm deploy: %v %v", notes, err)
+	}
+	for _, f := range kubectlOnly {
+		want := "chart: --" + f + " does not apply to a helm deploy; "
+		if _, err := CheckFlags(cfg, []string{"chart"}, false, []string{f}); err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("--%s on a helm deploy: got %v, want %q", f, err, want)
+		}
+		if _, err := CheckFlags(cfg, []string{"chart"}, true, []string{f}); err == nil || !strings.Contains(err.Error(), "applies to none of the selected deploys: chart (helm)") {
+			t.Errorf("--%s on a batch of helm deploys: %v", f, err)
+		}
+		notes, err := CheckFlags(cfg, []string{"web", "chart"}, true, []string{f})
+		if err != nil || !slices.Equal(notes, []string{"note: --" + f + " ignored by chart (helm)"}) {
+			t.Errorf("--%s on a mixed batch: %v %v", f, notes, err)
+		}
 	}
 	_, err := CheckFlags(cfg, []string{"chart"}, false, []string{"only"})
 	if err == nil || !strings.HasPrefix(err.Error(), "chart: --only does not apply to a helm deploy") || !strings.Contains(err.Error(), "(accepted: --wait,") {
 		t.Errorf("--only on a helm deploy: %v", err)
 	}
-	if notes, err := CheckFlags(cfg, []string{"web", "api", "chart"}, true, tuning); err != nil || notes != nil {
+	if notes, err := CheckFlags(cfg, []string{"web", "api", "chart"}, true, helmTuning); err != nil || notes != nil {
 		t.Errorf("tuning flags on a mixed batch: %v %v", notes, err)
 	}
 	// A glob over several manifest deploys is a batch, even when --target leaves one.

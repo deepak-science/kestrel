@@ -51,6 +51,12 @@ var commonDeployKeys = []string{
 	"snapshot_class", "snapshot_skip", "snapshot_keep", "snapshot_on_deploy",
 }
 
+// The helm deploy keys besides chart: a manifest deploy refuses them.
+var helmChartKeys = []string{"repo", "version", "release_name", "set", "values"}
+
+// Tuning flags only the kubectl apply path reads: a helm deploy refuses them.
+var kubectlOnlyFlags = []string{"wait-timeout", "wait-all", "force-conflicts"}
+
 // Project-wide defaults for the cluster deploy kinds: helm.deploy_scripts holds cluster work such as kubectl migrations.
 var clusterDefaults = []string{"helm.deploy_scripts", "snapshot"}
 
@@ -77,11 +83,14 @@ var hostDeployWhy = func() map[string]string {
 
 var deployKinds = map[string]Accepts{
 	DeployHelm: {
-		Keys:     append([]string{"chart", "repo", "version", "release_name", "set", "values"}, commonDeployKeys...),
-		Flags:    slices.Clone(TuningFlags),
+		Keys:     append([]string{"chart"}, append(slices.Clone(helmChartKeys), commonDeployKeys...)...),
+		Flags:    slices.DeleteFunc(slices.Clone(TuningFlags), func(f string) bool { return slices.Contains(kubectlOnlyFlags, f) }),
 		Refs:     []string{"drift.ignore", "removed"},
 		Defaults: clusterDefaults,
 		Why: map[string]string{
+			"wait-timeout":     "helm waits on the release itself (--atomic --timeout 5m0s); pass -- --timeout <duration> to change it",
+			"wait-all":         "helm waits on every resource in the release (--atomic)",
+			"force-conflicts":  "it is for kubectl's server-side apply (server_side: true on a manifest deploy)",
 			"record_namespace": "a helm deploy's record is its release",
 			"inventory":        "a helm release already lists its objects",
 			"prune":            "helm deletes what a chart stops rendering",
@@ -91,17 +100,19 @@ var deployKinds = map[string]Accepts{
 		},
 	},
 	DeployManifest: {
-		// helm's keys; kubectl ignores them. Refusing them would break configs that set them.
 		Keys: append([]string{
 			"manifests", "server_side", "record_namespace", "inventory", "prune", "prune_protected", "prune_limit",
-			"repo", "version", "release_name", "set", "values",
 		}, commonDeployKeys...),
 		Flags:    append(slices.Clone(TuningFlags), SingleDeployModes...),
 		Refs:     []string{"removed"},
 		Defaults: clusterDefaults,
-		Why: map[string]string{
-			"drift.ignore": "a manifest deploy's objects are in git",
-		},
+		Why: func() map[string]string {
+			why := map[string]string{"drift.ignore": "a manifest deploy's objects are in git"}
+			for _, key := range helmChartKeys {
+				why[key] = "it is a helm chart key, and kubectl applies the manifests as they are"
+			}
+			return why
+		}(),
 	},
 	// Its own deploy_scripts only: helm.deploy_scripts and snapshot: are cluster defaults.
 	DeployNixos: {
