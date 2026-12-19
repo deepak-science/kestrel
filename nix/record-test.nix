@@ -1,5 +1,5 @@
-# VM test for `kest-activate record` over SSH: create, swap, a lost race
-# against a second writer, and a caller without root.
+# VM test for `kest-activate record` over SSH: create, read, swap, a lost
+# race against a second writer, and a caller without root.
 { pkgs, hostModule }:
 let
   keys = import (pkgs.path + "/nixos/tests/ssh-keys.nix") pkgs;
@@ -49,41 +49,58 @@ pkgs.testers.runNixOSTest {
         status, out = client.execute(f"printf %s {shlex.quote(request(expected, content))} | {ssh(cmd, stdin=True)}")
         return status, (json.loads(out) if out.strip() else None)
 
+    def read_raw(sudo=True):
+        """Reads the record as kest does, over SSH through `record --read`."""
+        cmd = f"sudo -n {ACTIVATE} record --read" if sudo else f"{ACTIVATE} record --read"
+        status, out = client.execute(ssh(cmd))
+        return status, (json.loads(out) if out.strip() else None)
+
     def read():
-        """Reads the record as kest does, over SSH as the deploy user."""
-        status, out = client.execute(ssh(f"cat {RECORD}"))
-        return out if status == 0 else None
+        """The record's content, or None when there is none; checks the hash."""
+        status, res = read_raw()
+        assert status == 0, (status, res)
+        if res["hash"] == "":
+            assert res["content"] == "", res
+            return None
+        content = base64.b64decode(res["content"]).decode()
+        assert res["hash"] == h(content), res
+        return content
 
     def inode():
         return host.succeed(f"stat -c %i {RECORD}").strip()
 
     client.succeed(ssh("true"))
 
-    with subtest("no record: an empty expected hash creates it"):
-        assert read() is None
+    with subtest("no record: read reports none, an empty expected hash creates it"):
+        assert read_raw() == (0, {"content": "", "hash": ""}), read_raw()
         status, res = record("", "v1")
         assert status == 0 and res == {"swapped": True, "hash": h("v1")}, (status, res)
         assert read() == "v1"
 
-    with subtest("root-only writes"):
-        assert host.succeed(f"stat -c '%U %G %a' {RECORD}").strip() == "root root 644"
+    with subtest("root-only reads and writes"):
+        assert host.succeed(f"stat -c '%U %G %a' {RECORD}").strip() == "root root 600"
+        client.fail(ssh(f"cat {RECORD}"))
+        status, res = read_raw(sudo=False)
+        assert status == 1 and res is None, (status, res)
         status, res = record(h("v1"), "not-root", sudo=False)
         assert status == 1 and res is None, (status, res)
         assert read() == "v1"
 
     with subtest("a swap from the hash kest read replaces the file by rename"):
         before = inode()
-        status, res = record(h(read()), "v2")
+        _, seen = read_raw()
+        status, res = record(seen["hash"], "v2")
         assert status == 0 and res == {"swapped": True, "hash": h("v2")}, (status, res)
         assert read() == "v2"
         assert inode() != before, "record.json rewritten in place"
+        assert host.succeed(f"stat -c '%U %G %a' {RECORD}").strip() == "root root 600"
         host.fail("ls -A /var/lib/kest | grep -q '^\\.record\\.json\\.'")
 
     with subtest("lost race: a second writer swaps between read and swap"):
-        seen = h(read())
-        theirs = request(seen, "theirs")
+        _, seen = read_raw()
+        theirs = request(seen["hash"], "theirs")
         host.succeed(f"printf %s {shlex.quote(theirs)} | {ACTIVATE} record")
-        status, res = record(seen, "ours")
+        status, res = record(seen["hash"], "ours")
         assert status == 3 and res == {"swapped": False, "hash": h("theirs")}, (status, res)
         assert read() == "theirs"
 
@@ -93,9 +110,9 @@ pkgs.testers.runNixOSTest {
         assert read() == "theirs"
 
     with subtest("a record removed since it was read"):
-        seen = h(read())
+        _, seen = read_raw()
         host.succeed(f"rm {RECORD}")
-        status, res = record(seen, "ours")
+        status, res = record(seen["hash"], "ours")
         assert status == 3 and res == {"swapped": False, "hash": ""}, (status, res)
         assert read() is None
   '';

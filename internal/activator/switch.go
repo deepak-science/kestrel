@@ -245,7 +245,7 @@ func (h Host) write(rec SwitchRecord) error {
 	if err != nil {
 		return err
 	}
-	if err := writeAtomic(h.StateDir, "switch.json", append(data, '\n')); err != nil && !errors.Is(err, errAfterRename) {
+	if err := writeAtomic(h.StateDir, "switch.json", append(data, '\n'), 0o644); err != nil && !errors.Is(err, errAfterRename) {
 		return err
 	}
 	return nil

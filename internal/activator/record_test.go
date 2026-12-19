@@ -226,7 +226,7 @@ func TestRecordPermissions(t *testing.T) {
 	if c := runRecord(t, h, "", []byte("x")); c.code != 0 {
 		t.Fatalf("exit %d, stderr %q", c.code, c.stderr)
 	}
-	for name, want := range map[string]os.FileMode{recordFile: 0o644, recordLock: 0o600} {
+	for name, want := range map[string]os.FileMode{recordFile: 0o600, recordLock: 0o600} {
 		fi, err := os.Stat(filepath.Join(h.StateDir, name))
 		if err != nil {
 			t.Fatal(err)
@@ -316,5 +316,87 @@ func TestRecordFailureAfterRename(t *testing.T) {
 	}
 	if got := string(readRecord(t, h)); got != "new" {
 		t.Errorf("record.json = %q, want new", got)
+	}
+}
+
+func runRecordRead(t *testing.T, h Host) (int, RecordRead, string) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	code := h.run([]string{"record", "--read"}, strings.NewReader(""), &stdout, &stderr)
+	var res RecordRead
+	if stdout.Len() > 0 {
+		if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
+			t.Fatalf("stdout %q: %v", stdout.String(), err)
+		}
+	}
+	return code, res, stderr.String()
+}
+
+func TestRecordRead(t *testing.T) {
+	h := recordHost(t)
+	content := []byte{0, 0xff, '\n', '{'}
+	if c := runRecord(t, h, "", content); c.code != 0 {
+		t.Fatalf("exit %d, stderr %q", c.code, c.stderr)
+	}
+	code, res, stderr := runRecordRead(t, h)
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	if !bytes.Equal(res.Content, content) || res.Hash != HashRecord(content) {
+		t.Errorf("read %+v, want content %q and hash %s", res, content, HashRecord(content))
+	}
+	// The hash read is what a swap expects.
+	if c := runRecord(t, h, res.Hash, []byte("next")); c.code != 0 {
+		t.Fatalf("swap from read hash: exit %d, stderr %q", c.code, c.stderr)
+	}
+}
+
+func TestRecordReadEmptyFile(t *testing.T) {
+	h := recordHost(t)
+	mustWrite(t, filepath.Join(h.StateDir, recordFile), "")
+	code, res, stderr := runRecordRead(t, h)
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	if len(res.Content) != 0 || res.Hash != HashRecord(nil) {
+		t.Errorf("read %+v, want empty content and the empty hash", res)
+	}
+}
+
+func TestRecordReadMissing(t *testing.T) {
+	h := recordHost(t)
+	var stdout bytes.Buffer
+	code := h.run([]string{"record", "--read"}, strings.NewReader(""), &stdout, &bytes.Buffer{})
+	if code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	if got, want := strings.TrimSpace(stdout.String()), `{"content":"","hash":""}`; got != want {
+		t.Errorf("stdout %s, want %s", got, want)
+	}
+}
+
+func TestRecordReadUnreadable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a 0000 file")
+	}
+	h := recordHost(t)
+	path := filepath.Join(h.StateDir, recordFile)
+	mustWrite(t, path, "x")
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	var stdout bytes.Buffer
+	code := h.run([]string{"record", "--read"}, strings.NewReader(""), &stdout, &bytes.Buffer{})
+	if code != 1 || stdout.Len() != 0 {
+		t.Errorf("exit %d, stdout %q; want 1 and no output", code, stdout.String())
+	}
+}
+
+func TestRecordBadArgs(t *testing.T) {
+	for _, args := range [][]string{{"record", "--write"}, {"record", "--read", "x"}, {"record", "read"}} {
+		var stdout, stderr bytes.Buffer
+		if code := (Host{StateDir: t.TempDir()}).run(args, strings.NewReader(""), &stdout, &stderr); code != 2 {
+			t.Errorf("%v: exit %d, want 2", args, code)
+		}
 	}
 }

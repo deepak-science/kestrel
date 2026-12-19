@@ -18,7 +18,7 @@ type VersionOutput struct {
 	Protocol int `json:"protocol"`
 }
 
-const usage = "usage: kest-activate version\n       kest-activate switch <path>\n       kest-activate confirm <path>\n       kest-activate record < request.json\n"
+const usage = "usage: kest-activate version\n       kest-activate switch <path>\n       kest-activate confirm <path>\n       kest-activate record < request.json\n       kest-activate record --read\n"
 
 // Run executes one verb and returns the process exit code.
 func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -54,6 +54,9 @@ func (h Host) run(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		}
 		return h.confirmVerb(args[1], stdout, stderr)
 	case "record":
+		if len(args) == 2 && args[1] == "--read" {
+			return h.recordReadVerb(stdout, stderr)
+		}
 		if len(args) != 1 {
 			_, _ = fmt.Fprint(stderr, usage)
 			return 2
@@ -124,6 +127,20 @@ func (h Host) recordVerb(stdin io.Reader, stdout, stderr io.Writer) int {
 	if !res.Swapped {
 		_, _ = fmt.Fprintf(stderr, "kest-activate: %s changed since it was read\n", recordFile)
 		return ExitLostRace
+	}
+	return 0
+}
+
+// recordReadVerb prints the record and its hash. A missing file is not an
+// error: the hash is empty and it exits 0.
+func (h Host) recordReadVerb(stdout, stderr io.Writer) int {
+	res, err := h.ReadRecord()
+	if err == nil {
+		err = json.NewEncoder(stdout).Encode(res)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "kest-activate:", err)
+		return 1
 	}
 	return 0
 }

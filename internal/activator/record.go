@@ -45,6 +45,13 @@ type RecordResult struct {
 	Hash    string `json:"hash"`
 }
 
+// RecordRead is what `kest-activate record --read` prints: the file's bytes
+// and their hash, or an empty hash and no content when there is no file.
+type RecordRead struct {
+	Content []byte `json:"content"`
+	Hash    string `json:"hash"`
+}
+
 // errMalformedRequest marks a request the caller got wrong, not a host failure.
 var errMalformedRequest = errors.New("malformed record request")
 
@@ -112,13 +119,27 @@ func (h Host) SwapRecord(req RecordRequest) (RecordResult, error) {
 		return RecordResult{Hash: current}, nil
 	}
 	swapped := RecordResult{Swapped: true, Hash: HashRecord(req.Content)}
-	if err := writeAtomic(h.StateDir, recordFile, req.Content); err != nil {
+	if err := writeAtomic(h.StateDir, recordFile, req.Content, 0o600); err != nil {
 		if errors.Is(err, errAfterRename) {
 			return swapped, err
 		}
 		return RecordResult{}, err
 	}
 	return swapped, nil
+}
+
+// ReadRecord returns the deploy record for a caller that can't read the
+// 0600 file itself. A rename replaces the file whole, so this needs no lock.
+func (h Host) ReadRecord() (RecordRead, error) {
+	data, err := os.ReadFile(filepath.Join(h.StateDir, recordFile))
+	switch {
+	case err == nil:
+		return RecordRead{Content: data, Hash: HashRecord(data)}, nil
+	case errors.Is(err, fs.ErrNotExist):
+		return RecordRead{Content: []byte{}}, nil
+	default:
+		return RecordRead{}, fmt.Errorf("reading %s: %w", recordFile, err)
+	}
 }
 
 func (h Host) lockRecord() (func(), error) {
@@ -133,9 +154,10 @@ func (h Host) lockRecord() (func(), error) {
 	return func() { _ = f.Close() }, nil
 }
 
-// writeAtomic replaces dir/name with data through a synced temp file and a
-// rename, so a reader sees the old file or the new one, never a partial one.
-func writeAtomic(dir, name string, data []byte) error {
+// writeAtomic replaces dir/name with data, at mode perm, through a synced
+// temp file and a rename, so a reader sees the old file or the new one,
+// never a partial one.
+func writeAtomic(dir, name string, data []byte, perm os.FileMode) error {
 	fail := func(err error) error { return fmt.Errorf("writing %s: %w", name, err) }
 	tmp, err := os.CreateTemp(dir, "."+name+".*")
 	if err != nil {
@@ -146,7 +168,7 @@ func writeAtomic(dir, name string, data []byte) error {
 		_ = tmp.Close()
 		return fail(err)
 	}
-	if err := tmp.Chmod(0o644); err != nil {
+	if err := tmp.Chmod(perm); err != nil {
 		_ = tmp.Close()
 		return fail(err)
 	}
