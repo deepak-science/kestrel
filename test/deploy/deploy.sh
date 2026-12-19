@@ -336,6 +336,22 @@ assert_contains "a failed post-deploy script fails the deploy" "gitea deployed, 
 assert_contains "and exits non-zero" "rc=1" "rc=$rc"
 
 echo
+echo "▶ flags and keys a deploy kind would ignore are refused"
+proj=$(mkproject)
+for flag in --wait-timeout=10m --wait-all --force-conflicts; do
+  out=$(cd "$proj" && "$KEST" deploy homepage --force "$flag" 2>&1 || true)
+  assert_contains "$flag refuses a helm deploy" "homepage: ${flag%%=*} does not apply to a helm deploy" "$out"
+  assert_not_contains "$flag on helm runs nothing" "HELM" "$out"
+done
+out=$(cd "$proj" && "$KEST" deploy "*" --diff --wait-all 2>&1 || true)
+assert_contains "a mixed batch notes the helm deploys that ignore --wait-all" "note: --wait-all ignored by authentik (helm), homepage (helm)" "$out"
+assert_contains "and still diffs the manifest deploy" "KUBECTL diff -f k8s-manifests/gitea" "$out"
+sed -i 's|^    manifests: k8s-manifests/gitea$|&\n    release_name: gitea|' "$proj/.kestconfig"
+out=$(cd "$proj" && "$KEST" deploy gitea --diff 2>&1 || true)
+assert_contains "a helm key on a manifest deploy is refused" 'deploy "gitea": release_name does not apply to a manifest deploy' "$out"
+assert_not_contains "and nothing runs" "KUBECTL" "$out"
+
+echo
 echo "▶ a nixos deploy on a host target: listed, refused, and never sent to kubectl"
 proj=$(mkproject)
 cat >>"$proj/.kestconfig" <<'EOF'
@@ -354,7 +370,7 @@ assert_not_contains "nothing reaches kubectl" "KUBECTL" "$out"
 out=$(cd "$proj" && "$KEST" deploy myapp --wait-timeout=5m 2>&1 || true)
 assert_contains "a tuning flag the kind refuses names it" "myapp: --wait-timeout does not apply to a nixos deploy" "$out"
 out=$(cd "$proj" && "$KEST" deploy '*' --diff --wait-timeout=5m 2>&1 || true)
-assert_contains "a batch applies a tuning flag where it can and names the deploys that ignore it" "note: --wait-timeout ignored by myapp (nixos)" "$out"
+assert_contains "a batch applies a tuning flag where it can and names the deploys that ignore it" "note: --wait-timeout ignored by authentik (helm), homepage (helm), myapp (nixos)" "$out"
 out=$(cd "$proj" && "$KEST" snapshot myapp 2>&1 || true)
 assert_contains "snapshot refuses a nixos deploy" "kest snapshot does not apply to a nixos deploy" "$out"
 out=$(cd "$proj" && "$KEST" snapshot --all --target app-vm 2>&1) && rc=0 || rc=$?

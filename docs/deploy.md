@@ -74,7 +74,9 @@ accept is refused, naming the kind: `prune: true` on a helm deploy fails with
 chart stops rendering`. The kubectl-only keys (`server_side`,
 `record_namespace`, `inventory`, `prune`, `prune_protected`, `prune_limit`) are
 refused on a helm deploy; `server_side: false` and `inventory: false` ask for
-nothing and pass. A manifest deploy accepts the helm keys and ignores them.
+nothing and pass. The helm keys (`repo`, `version`, `release_name`, `set`,
+`values`) are refused on a manifest deploy, since kubectl applies the
+manifests as they are.
 
 ### NixOS hosts (`nixos:` and `host:`): config only so far
 
@@ -159,7 +161,11 @@ deploy's kind, like keys. **Tuning flags** (`--wait`, `--wait-timeout`,
 `--wait-all`, `--force-conflicts`, `--snapshot*`, `-- <args>`) adjust a deploy
 that would run anyway; in a batch each applies to the deploys whose kind takes
 it, kest prints a note naming the ones that ignored it, and refuses it only if
-none takes it. Helm and manifest deploys take them all. **Single-deploy
+none takes it. Manifest deploys take them all. Helm deploys refuse
+`--wait-timeout`, `--wait-all` and `--force-conflicts`, which only the kubectl
+apply reads: helm waits on its release itself (`--atomic --timeout 5m0s`; pass
+`-- --timeout <duration>` to change it), and `--force-conflicts` is for
+server-side apply. **Single-deploy
 modes** (`--only`) change what the deploy does, so they need one named deploy:
 they are refused with `--all`, `--changed`, `--list`, or a glob that matches
 more than one deploy, even if `--target` narrows it to one. A glob that

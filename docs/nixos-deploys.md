@@ -1052,6 +1052,13 @@ Settled by the slice that built them:
 - **`/var/lib/kest` and the GC-root directory** (slice 3),
   `/nix/var/nix/gcroots/kest`, are root-owned `0755`; the activator writes
   both, as root.
+- **The `nixos:` flake ref** (slice 2) is checked at load, without Nix or
+  the filesystem: exactly one `#`; the flake path is a relative directory in
+  the project (no `:` scheme or URL such as `github:` or `path:`, not
+  absolute, no `..` out of the root once cleaned, no `?` query, no
+  whitespace); the name is one plain
+  `nixosConfigurations` attribute, with no `.` or whitespace. Whether the path
+  holds a `flake.nix` is left to `kest doctor` for a host (slice 7).
 - **`checks.http`** (slice 4) is one URL or `null`; the check passes on any
   2xx. A list, or other status codes, can be added later as a new type
   without breaking a host that sets one URL.
@@ -1118,6 +1125,7 @@ to end until slice 9, and confirm-or-revert (slice 5) lands before it.
    `host:` target never exists on master without the refusals: without them
    a target with no `cluster:` resolves an empty kube context, and kubectl
    acts on whatever context is current.
+   Its two open questions were later settled as refusals: a manifest deploy refuses the helm keys (`repo`, `version`, `release_name`, `set`, `values`), and a helm deploy refuses `--wait-timeout`, `--wait-all` and `--force-conflicts`.
 2. **Done. `nixos:` source and `host:` target in config**, as new entries in the
    accept-lists. `Validate` checks kind agreement and one `nixos:` deploy per
    `host:` target; cluster-only commands refuse or skip a `host:` target;
@@ -1140,7 +1148,7 @@ to end until slice 9, and confirm-or-revert (slice 5) lands before it.
 6. **Activator `record`.** The format-blind compare-and-swap, with a VM test
    for a lost race.
 7. **`kest doctor` for a host.** SSH, Nix trust, module and protocol version,
-   duplicate machine-id, the record's owner.
+   duplicate machine-id, the record's owner, the flake path holds a `flake.nix`.
 8. **`kest diff`.** Build, copy, dry-activate, closure diff; the no-changes
    result.
 9. **`kest deploy`.** Guards, owner check and `--take-over`, record mark, scripts, build and copy, start and
