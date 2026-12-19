@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/adrg/xdg"
 	"github.com/deepak-science/kestrel/internal/fieldpath"
@@ -252,8 +253,8 @@ func (d Deploy) Validate(name string) error {
 		return fmt.Errorf("deploy %q: target is required", name)
 	}
 	if d.Nixos != "" {
-		if flake, attr, ok := strings.Cut(d.Nixos, "#"); !ok || flake == "" || attr == "" {
-			return fmt.Errorf("deploy %q: nixos %q is not <flake path>#<name>, such as nixos#myapp-vm", name, d.Nixos)
+		if err := validateNixosRef(d.Nixos); err != nil {
+			return fmt.Errorf("deploy %q: nixos %q %s; give <flake path>#<name>, such as nixos#myapp-vm", name, d.Nixos, err)
 		}
 	}
 	kind := d.Kind()
@@ -289,6 +290,36 @@ func (d Deploy) Validate(name string) error {
 		if _, err := path.Match(pat, ""); err != nil {
 			return fmt.Errorf("deploy %q: snapshot_skip %q: %w", name, pat, err)
 		}
+	}
+	return nil
+}
+
+// validateNixosRef checks a nixos: flake ref without Nix or the filesystem, returning what is wrong with it.
+func validateNixosRef(ref string) error {
+	flake, attr, ok := strings.Cut(ref, "#")
+	switch {
+	case !ok || flake == "" || attr == "":
+		return fmt.Errorf("is not <flake path>#<name>")
+	case strings.Contains(attr, "#"):
+		return fmt.Errorf("has more than one #")
+	case strings.Contains(flake, ":"):
+		return fmt.Errorf("is a URL or scheme ref; the flake path is a directory relative to the project root")
+	case path.IsAbs(flake) || filepath.IsAbs(flake):
+		return fmt.Errorf("has an absolute flake path; it is relative to the project root")
+	case strings.Contains(flake, "?"):
+		// Nix reads ?dir=, ?submodules= and the like as flake attributes, outside what this check sees.
+		return fmt.Errorf("has a query in the flake path; give just the directory")
+	case strings.ContainsFunc(flake, unicode.IsSpace):
+		return fmt.Errorf("has whitespace in the flake path")
+	}
+	if c := path.Clean(filepath.ToSlash(flake)); c == ".." || strings.HasPrefix(c, "../") {
+		return fmt.Errorf("has a flake path outside the project root")
+	}
+	switch {
+	case strings.Contains(attr, "."):
+		return fmt.Errorf("names an attribute path; give just the host name, which kest looks up in nixosConfigurations")
+	case strings.ContainsFunc(attr, unicode.IsSpace):
+		return fmt.Errorf("has whitespace in the name")
 	}
 	return nil
 }
