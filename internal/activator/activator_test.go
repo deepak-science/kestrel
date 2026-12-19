@@ -8,7 +8,7 @@ import (
 
 func TestVersion(t *testing.T) {
 	var out, errOut bytes.Buffer
-	if code := Run([]string{"version"}, &out, &errOut); code != 0 {
+	if code := Run([]string{"version"}, nil, &out, &errOut); code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, errOut.String())
 	}
 	if got, want := out.String(), "{\"protocol\":1}\n"; got != want {
@@ -17,9 +17,9 @@ func TestVersion(t *testing.T) {
 }
 
 func TestUsageErrors(t *testing.T) {
-	for _, args := range [][]string{nil, {"version", "extra"}, {"switch"}, {"switch", "a", "b"}, {"confirm"}, {"confirm", "a", "b"}} {
+	for _, args := range [][]string{nil, {"version", "extra"}, {"switch"}, {"switch", "a", "b"}, {"confirm"}, {"confirm", "a", "b"}, {"record", "x"}} {
 		var out, errOut bytes.Buffer
-		if code := Run(args, &out, &errOut); code != 2 {
+		if code := Run(args, nil, &out, &errOut); code != 2 {
 			t.Errorf("%q: exit %d, want 2", args, code)
 		}
 		if out.Len() != 0 {

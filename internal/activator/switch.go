@@ -245,24 +245,5 @@ func (h Host) write(rec SwitchRecord) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(h.StateDir, ".switch.json.*")
-	if err != nil {
-		return fmt.Errorf("writing switch.json: %w", err)
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("writing switch.json: %w", err)
-	}
-	if err := tmp.Chmod(0o644); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("writing switch.json: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("writing switch.json: %w", err)
-	}
-	if err := os.Rename(tmp.Name(), filepath.Join(h.StateDir, "switch.json")); err != nil {
-		return fmt.Errorf("writing switch.json: %w", err)
-	}
-	return nil
+	return writeAtomic(h.StateDir, "switch.json", append(data, '\n'))
 }
