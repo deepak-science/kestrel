@@ -17,7 +17,7 @@ func TestVersion(t *testing.T) {
 }
 
 func TestUsageErrors(t *testing.T) {
-	for _, args := range [][]string{nil, {"version", "extra"}, {"switch"}} {
+	for _, args := range [][]string{nil, {"version", "extra"}, {"switch"}, {"switch", "a", "b"}} {
 		var out, errOut bytes.Buffer
 		if code := Run(args, &out, &errOut); code != 2 {
 			t.Errorf("%q: exit %d, want 2", args, code)

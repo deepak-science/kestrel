@@ -389,6 +389,11 @@ if [[ -n $KESTCI && -x $KESTCI ]]; then
 fi
 out=$(cd "$proj" && "$KEST" profile set app-vm 2>&1 || true)
 assert_contains "a cluster command refuses a host target by name" "target app-vm is a host: target, and this needs a cluster" "$out"
+assert_contains "profile warns it is deprecated" 'Command "set" is deprecated' "$out"
+err=$(cd "$proj" && "$KEST" -e app-vm exec -- true 2>&1 >/dev/null) && rc=0 || rc=$?
+assert_contains "exec prints the host-target refusal on stderr" "target app-vm is a host: target, and this needs a cluster" "$err"
+assert_contains "exec warns it is deprecated" 'Command "exec" is deprecated' "$err"
+assert_contains "and exits non-zero" "rc=1" "rc=$rc"
 sed -i 's|^    target: app-vm$|    target: homelab|' "$proj/.kestconfig"
 out=$(cd "$proj" && "$KEST" list 2>&1 || true)
 assert_contains "a nixos deploy on a cluster target is refused at load" 'deploy "myapp": a nixos deploy needs a host: target, and homelab is a cluster target' "$out"

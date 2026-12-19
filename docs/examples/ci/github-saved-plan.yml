@@ -1,0 +1,150 @@
+# Example: plan once, approve, apply exactly that plan, for one kestci root.
+# The plan job saves the planfile and its summary; the apply job waits on a
+# protected GitHub Environment, then applies the reviewed planfile instead of
+# re-planning. github-plan-apply.yml and github-plan-changed.yml plan and
+# apply in the same job; this one keeps what the reviewer saw and what is
+# applied the same file.
+#
+# Scope: PUBLIC-API terraform stacks only (internet-reachable providers like
+# Cloudflare, AWS SES). Do NOT use a hosted runner for LAN/foundational stacks
+# (cluster foundation, in-cluster) — see docs/ci.md "Match CI to the blast radius".
+#
+# Prereqs:
+#   - .kestconfig committed at the repo root (command + iac_dir).
+#   - .terraform.lock.hcl committed and .terraform/ gitignored in the root, so
+#     init leaves the worktree clean and the lock file the plan hashed intact.
+#   - A protected Environment "production" with required reviewers, and its
+#     deployment branches restricted to master (Settings → Environments →
+#     Deployment branches and tags → Selected branches).
+#   - GitHub OIDC -> two AWS roles. The plan job's token has
+#     sub=repo:<owner>/<repo>:ref:refs/heads/master; the apply job runs in an
+#     environment, so its token has sub=repo:<owner>/<repo>:environment:production,
+#     which names no ref. Scope each role's trust policy to its sub.
+#     For apply, the environment sub plus the Environment's master-only branch
+#     rule is the authority boundary: GitHub won't start a production job from any other ref.
+#   - Provider tokens as repo/environment secrets.
+#
+# Plan and apply must run the same kestci and tofu: the sidecar's format and
+# fingerprint are kestci's, and tofu refuses a planfile from another version.
+# Both are pinned in env below, since the approval wait can outlast a release.
+#
+# What `apply --saved` checks against the sidecar (.terraform/kest.tfplan.json),
+# and how this workflow keeps each one equal across the two jobs:
+#   - git HEAD: both jobs check out github.sha, so re-running only the apply
+#     job still matches. A new push is a new run with its own plan.
+#   - Fingerprint of the root's and local modules' *.tf, *.tf.json, *.tfvars,
+#     *.tfvars.json and .terraform.lock.hcl: same commit, and init doesn't
+#     rewrite a committed lock file whose hashes cover the runner's platform.
+#   - AWS profile kest resolves for the root: comes from the committed config,
+#     not from the role, so the two roles don't change it.
+#   - KUBE_CTX, KUBE_CONFIG_PATH, KUBE_CONFIG_PATHS and KUBECONFIG: keep them
+#     out of job-level env, or set them the same in both jobs.
+#     kest sets them itself for a root with a kube binding; those resolve the same on both runners.
+# Terraform separately refuses the plan once state has moved, e.g. a second
+# apply of the same artifact after a re-run.
+#
+# The planfile holds sensitive values in plaintext, and artifacts are readable
+# by anyone with read access to the repo. Keep retention short and the repo
+# private, or don't carry planfiles for roots with secrets in state.
+# Approve within the artifact's retention (1 day here); after that the apply
+# fails at download — reject it and re-run the workflow to plan again.
+# While a run waits for approval, the concurrency group queues later runs behind it.
+#
+# The runner supplies git and the aws CLI; the steps below add tofu and kestci.
+# Swap setup-opentofu for hashicorp/setup-terraform if the repo uses terraform.
+name: terraform-saved-plan
+on:
+  push:
+    branches: [master]
+    paths: ["iac-live/public/cloudflare/**"]
+  workflow_dispatch:
+permissions:
+  id-token: write # mint the OIDC token for AWS
+  contents: read
+# A plan made while an earlier run's apply is pending would be stale once that apply lands.
+concurrency:
+  group: terraform-saved-plan
+  cancel-in-progress: false
+env:
+  # Provider credentials (not AWS — those come from OIDC below).
+  CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+  # Root path as `kest list` shows it, relative to iac_dir, and its dir from the repo root.
+  ROOT: public/cloudflare
+  ROOT_DIR: iac-live/public/cloudflare
+  # Read by install.sh; plan and apply must agree on both.
+  # Needs the first release after v1.7.0: earlier kestci has no plan --save / apply --saved.
+  KESTREL_VERSION: vX.Y.Z
+  TOFU_VERSION: 1.13.12
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: ${{ env.TOFU_VERSION }}
+          tofu_wrapper: false
+      - name: Install kestci
+        run: |
+          curl -fsSL "https://github.com/deepak-science/kestrel/releases/download/${KESTREL_VERSION}/install.sh" | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - uses: aws-actions/configure-aws-credentials@e7f100cf4c008499ea8adda475de1042d6975c7b # v6.2.0
+        with:
+          role-to-assume: arn:aws:iam::111122223333:role/kestci-plan
+          aws-region: us-east-2
+      # CI=true is set automatically by Actions, satisfying kestci's CI guard.
+      - run: kestci init "$ROOT"
+      # --summary implies --save: the planfile and sidecar land in $ROOT_DIR/.terraform/.
+      # Only the masked summary goes into the job summary, never raw plan text.
+      - name: Plan
+        run: |
+          kestci plan "$ROOT" --save --summary >"$RUNNER_TEMP/plan.txt"
+          cat "$RUNNER_TEMP/plan.txt"
+          {
+            echo "### Terraform plan: $ROOT"
+            echo '```'
+            cat "$RUNNER_TEMP/plan.txt"
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+      # .terraform/ is a hidden dir, which upload-artifact skips by default.
+      # Both files share a parent, so the artifact holds them flat and download restores them into that parent.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kest-plan
+          path: |
+            ${{ env.ROOT_DIR }}/.terraform/kest.tfplan
+            ${{ env.ROOT_DIR }}/.terraform/kest.tfplan.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+  apply:
+    needs: plan
+    runs-on: ubuntu-latest
+    # Required reviewers on this Environment are the approval gate; review the plan job's summary first.
+    environment: production
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: ${{ env.TOFU_VERSION }}
+          tofu_wrapper: false
+      - name: Install kestci
+        run: |
+          curl -fsSL "https://github.com/deepak-science/kestrel/releases/download/${KESTREL_VERSION}/install.sh" | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - uses: aws-actions/configure-aws-credentials@e7f100cf4c008499ea8adda475de1042d6975c7b # v6.2.0
+        with:
+          role-to-assume: arn:aws:iam::111122223333:role/kestci-apply
+          aws-region: us-east-2
+      # The runner is fresh: init fetches the providers and modules the planfile needs.
+      - run: kestci init "$ROOT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kest-plan
+          path: ${{ env.ROOT_DIR }}/.terraform
+      # Refuses if the sidecar doesn't match this checkout and profile; see the header.
+      - run: kestci apply "$ROOT" --saved

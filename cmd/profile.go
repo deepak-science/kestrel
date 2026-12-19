@@ -24,6 +24,8 @@ var profileCmd = &cobra.Command{
 	GroupID: "config",
 }
 
+const profileDeprecation = "use 'kest use' to switch context, or --target on the command"
+
 var profileCurrentCmd = &cobra.Command{
 	Use:   "current",
 	Short: "Show the active target profile",
@@ -340,6 +342,10 @@ func (m pickerModel) View() string {
 
 func init() {
 	profileSetCmd.ValidArgsFunction = completeTargetNames
+
+	for _, c := range []*cobra.Command{profileCmd, profileCurrentCmd, profileSetCmd, profileExportCmd, profileUseCmd} {
+		c.Deprecated = profileDeprecation
+	}
 
 	profileCmd.AddCommand(profileCurrentCmd)
 	profileCmd.AddCommand(profileSetCmd)

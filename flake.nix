@@ -243,6 +243,10 @@
             inherit pkgs;
             hostModule = self.nixosModules.host;
           };
+          activator-switch = import ./nix/switch-test.nix {
+            inherit pkgs;
+            hostModule = self.nixosModules.host;
+          };
         }
       );
 

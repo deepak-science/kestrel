@@ -113,10 +113,7 @@ With no argument, opens an interactive picker. With an argument, matches
 short name. Unique match → switches immediately. Multiple matches → picker
 pre-filtered to those entries.
 
---list prints the contexts instead, marking the current one.
-
-This does NOT touch the active kest profile (see 'kest profile use' for
-project-target selection).`,
+--list prints the contexts instead, marking the current one.`,
 	Args:              cobra.MaximumNArgs(1),
 	GroupID:           "config",
 	ValidArgsFunction: completeContextNames,
