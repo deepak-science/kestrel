@@ -189,7 +189,7 @@ printing JSON:
 | `kest-activate version` | over SSH, from the current system | prints the activator's protocol version; kest refuses one it doesn't know, before copying anything |
 | `kest-activate switch <path> …` | in the `kest-switch` transient unit, from the new closure | the state machine above; writes `/var/lib/kest/switch.json` |
 | `kest-activate confirm <path>` | over a **new** SSH connection, from the current system | wakes the waiting `kest-switch`; fails if that unit isn't in `awaiting-confirm` for that path |
-| `kest-activate record …` | over SSH, from the current system | compare-and-swap of the deploy record ([What kest keeps](#what-kest-keeps)) |
+| `kest-activate record` | over SSH, from the current system | compare-and-swap of the deploy record ([What kest keeps](#what-kest-keeps)) |
 
 `confirm` is the one call whose transport matters: running it on a fresh
 connection is what proves the host is still reachable, so it can't be a
@@ -1107,7 +1107,26 @@ Settled by the slice that built them:
 - **`kest-pre-switch.target`** (slice 4) is `StopWhenUnneeded=`, so it is
   inactive again after each start and the next switch reruns the units
   required by it.
-- **The protocol stays 1** with `switch` and `confirm` added: no kest client calls any
+- **`record`** (slice 6) takes no arguments and reads one JSON object on
+  stdin: `{"expected": "<hash>", "content": "<base64>"}`. `expected` is
+  `sha256:<64 hex digits>` of the file as kest read it, or `""` for no file;
+  `content` is the new file's bytes, at most 1 MiB, and may be empty but not
+  missing. The hash is of the raw bytes, so kest computes it from what it
+  read (`cat /var/lib/kest/record.json` as the deploy user, since the file is
+  `0644`) without asking the activator. `record` prints
+  `{"swapped": <bool>, "hash": "<hash>"}`, where `hash` is the file's after
+  the call: the new content's on a swap, otherwise the current file's, or
+  `""` when there is none. It exits 0 on a swap; 3 when the file's hash
+  isn't `expected` (an overtaken deploy, which warns), leaving the file as
+  it is; 2 on a malformed request; and 1 on any other failure, with nothing
+  on stdout. An empty `expected` swaps only when there is no file, so two
+  first deploys can't both write. The compare and the write hold an `flock`
+  on `/var/lib/kest/record.lock` (root, `0600`), so two swaps on one host
+  can't interleave; the write is a synced temp file in `/var/lib/kest`,
+  renamed over `record.json`, leaving it root-owned and `0644`. Only root
+  can write either, so `record` without sudo fails with 1. `switch.json`
+  uses the same write.
+- **The protocol stays 1** with `switch`, `confirm` and `record` added: no kest client calls any
   verb but `version` until slice 9, so verbs added before then are part of
   protocol 1.
 
@@ -1145,7 +1164,7 @@ to end until slice 9, and confirm-or-revert (slice 5) lands before it.
 5. **Done. Confirm-or-revert.** The revert timer, its re-arm on `awaiting-confirm`,
    `kest-activate confirm`. A VM test where the new system breaks SSH and the
    host reverts.
-6. **Activator `record`.** The format-blind compare-and-swap, with a VM test
+6. **Done. Activator `record`.** The format-blind compare-and-swap, with a VM test
    for a lost race.
 7. **`kest doctor` for a host.** SSH, Nix trust, module and protocol version,
    duplicate machine-id, the record's owner, the flake path holds a `flake.nix`.
