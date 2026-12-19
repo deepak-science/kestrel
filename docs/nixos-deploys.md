@@ -1097,6 +1097,7 @@ to end until slice 9, and confirm-or-revert (slice 5) lands before it.
    `host:` target never exists on master without the refusals: without them
    a target with no `cluster:` resolves an empty kube context, and kubectl
    acts on whatever context is current.
+   Its two open questions were later settled as refusals: a manifest deploy refuses the helm keys (`repo`, `version`, `release_name`, `set`, `values`), and a helm deploy refuses `--wait-timeout`, `--wait-all` and `--force-conflicts`.
 2. **Done. `nixos:` source and `host:` target in config**, as new entries in the
    accept-lists. `Validate` checks kind agreement and one `nixos:` deploy per
    `host:` target; cluster-only commands refuse or skip a `host:` target;
