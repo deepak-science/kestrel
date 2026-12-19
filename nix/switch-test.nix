@@ -51,6 +51,7 @@ pkgs.testers.runNixOSTest {
           systemd.services.down.serviceConfig.ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
           kest.checks.units = [ "down.service" ];
         };
+        unconfirmed.configuration.kest.confirmTimeout = "5s";
       };
     };
   testScript = ''
@@ -62,15 +63,22 @@ pkgs.testers.runNixOSTest {
         return machine.succeed(f"readlink -f {p}").strip()
 
     base = path("/run/current-system")
-    spec = {n: path(f"{base}/specialisation/{n}") for n in ["good", "badcheck", "rollback", "badunit", "notrunning"]}
+    spec = {n: path(f"{base}/specialisation/{n}") for n in ["good", "badcheck", "rollback", "badunit", "notrunning", "unconfirmed"]}
 
-    def switch(to, outcome, live):
-        """Switch as kest does, and check the outcome and what runs after it."""
+    def switch(to, outcome, live, confirm=True):
+        """Switch as kest does, confirm if it waits, and check the outcome and what runs after it."""
         before = path("/run/current-system")
-        status, _ = machine.execute(
-            "su kest -c 'sudo -n systemd-run --unit=kest-switch --collect --wait --quiet "
-            f"{to}/sw/bin/kest-activate switch {to}'"
+        machine.succeed("rm -f /tmp/switch-exit")
+        machine.succeed(
+            "nohup sh -c \"su kest -c 'sudo -n systemd-run --unit=kest-switch --collect --wait --quiet "
+            f"{to}/sw/bin/kest-activate switch {to}'; echo \\$? > /tmp/switch-exit\" </dev/null >/dev/null 2>&1 &"
         )
+        if confirm:
+            machine.wait_until_succeeds("grep -q '\"state\":\"awaiting-confirm\"' /var/lib/kest/switch.json", timeout=60)
+            out = machine.succeed(f"su kest -c 'sudo -n /run/current-system/sw/bin/kest-activate confirm {to}'")
+            assert json.loads(out)["outcome"] == outcome, out
+        machine.wait_until_succeeds("test -s /tmp/switch-exit", timeout=60)
+        status = int(machine.succeed("cat /tmp/switch-exit").strip())
         assert (status == 0) == (outcome == "switched"), f"exit {status} for {outcome}"
         rec = json.loads(machine.succeed("cat /var/lib/kest/switch.json"))
         assert rec["from"] == before and rec["to"] == to, rec
@@ -90,7 +98,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("pre-switch-failed leaves the system as it was"):
         machine.succeed("touch /run/fail-pre-switch")
-        switch(spec["badcheck"], "pre-switch-failed", spec["good"])
+        switch(spec["badcheck"], "pre-switch-failed", spec["good"], confirm=False)
         machine.succeed("rm /run/fail-pre-switch")
         assert pre_switch_runs() == 2
 
@@ -99,7 +107,7 @@ pkgs.testers.runNixOSTest {
         assert pre_switch_runs() == 3
 
     with subtest("rolled-back under rollbackOnFailure"):
-        switch(spec["rollback"], "rolled-back", spec["badcheck"])
+        switch(spec["rollback"], "rolled-back", spec["badcheck"], confirm=False)
 
     with subtest("switch-failed when a unit fails to start"):
         switch(spec["badunit"], "switch-failed", spec["badunit"])
@@ -107,5 +115,9 @@ pkgs.testers.runNixOSTest {
     with subtest("checks-failed when a listed unit isn't active"):
         switch(spec["notrunning"], "checks-failed", spec["notrunning"])
         machine.fail("systemctl is-active down.service")
+
+    with subtest("reverted without a confirm"):
+        switch(spec["unconfirmed"], "reverted", spec["notrunning"], confirm=False)
+        machine.fail(f"su kest -c 'sudo -n /run/current-system/sw/bin/kest-activate confirm {spec['unconfirmed']}'")
   '';
 }
