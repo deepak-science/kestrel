@@ -159,11 +159,11 @@ On the host, as one state machine:
 start kest-pre-switch.target ─ fails → outcome pre-switch-failed (nothing changed)
   → set profile → switch-to-configuration switch
   → arm revert timer: checks.timeout + confirmTimeout   (every branch below leaves the new system live)
-  → start kest-healthy.service
-      ├ fails, rollbackOnFailure → revert → outcome rolled-back
+  → switch failed ? failure switch-failed : start kest-healthy.service, which can fail as checks-failed
+      ├ a failure, rollbackOnFailure → revert → outcome rolled-back (rollback-failed if the revert fails)
       └ otherwise → state awaiting-confirm, re-arm timer: confirmTimeout, wait for `confirm <path>`
            ├ no confirm before the timer → revert → outcome reverted
-           └ confirmed → checks passed ? outcome switched : outcome checks-failed
+           └ confirmed → outcome switched, or the failure's outcome
   → on switched: drop the saved-path GC root if it points at <path>
 ```
 
@@ -238,15 +238,17 @@ and the host's config fills in:
   fails, the activator stops before changing anything. It runs on the
   current system, which owns the data the new one will migrate.
 - **`kest-healthy.service`**, a oneshot started after the switch. The
-  module generates it from `kest.checks.units` (as `Requires=` and `After=`)
+  module generates it from `kest.checks.units` (as `Requisite=` and `After=`)
   and `kest.checks.http` (a `curl` loop on the host), with its own
   `TimeoutStartSec=` from `kest.checks.timeout`. The activator's whole check
   is "start it; did it succeed".
 
 Readiness is systemd's, not kest's. A unit with `Type=notify` that signals
 ready only after its migrations, or an `ExecStartPost=` probe, makes "active"
-mean ready, and `Requires=` on it means the oneshot can't pass while it is
-down. A `Type=simple` unit has no readiness signal; for it, `checks.http` is
+mean ready, and `Requisite=` on it means the oneshot fails while it isn't
+active. It is not `Requires=`, which starts a unit that is down and passes
+once that start job succeeds; for a `Type=simple` unit that is as soon as it
+execs, so a unit that crashed after the switch would pass. A `Type=simple` unit has no readiness signal; for it, `checks.http` is
 the check, and the guide says so.
 
 The checks ship with the closure they check, so a change to a check shows in
@@ -618,7 +620,7 @@ declared in the host's config:
 # the host's configuration.nix (sketch)
 imports = [ kest.nixosModules.host ];
 kest = {
-  checks.units = [ "myapp.service" ];             # Requires= and After= on the oneshot
+  checks.units = [ "myapp.service" ];             # Requisite= and After= on the oneshot
   checks.http = "http://127.0.0.1:8080/health";   # curl on the host until 2xx
   checks.timeout = "2min";                        # the oneshot's TimeoutStartSec=
   confirmTimeout = "2min";                        # the default: time to confirm once checks are done
@@ -1026,7 +1028,6 @@ the revision before being agreed:
 
 Left for the slice that builds each one, not blocking the design:
 
-- `checks.http`: one URL, or a list with expected status codes.
 - The closure diff: `nix store diff-closures` only, or `nvd` when present.
 - The record file's exact fields beyond the ConfigMap record's.
 
@@ -1058,6 +1059,36 @@ Settled by the slice that built them:
   whitespace); the name is one plain
   `nixosConfigurations` attribute, with no `.` or whitespace. Whether the path
   holds a `flake.nix` is left to `kest doctor` for a host (slice 7).
+- **`checks.http`** (slice 4) is one URL or `null`; the check passes on any
+  2xx. A list, or other status codes, can be added later as a new type
+  without breaking a host that sets one URL.
+- **`switch`'s outcomes** (slice 4) are `switched`, `pre-switch-failed`,
+  `switch-failed`, `checks-failed`, `rolled-back` and `rollback-failed`;
+  slice 5 adds `reverted`. `switch-to-configuration` exiting non-zero (it
+  exits 4 when a unit fails to start) is `switch-failed`, a failure like a
+  failed check: the new system stays live, or is switched back under
+  `rollbackOnFailure`, and the health unit doesn't run. A failure to set the
+  profile is also `switch-failed`, with nothing changed. A revert is
+  `nix-env --set` of the profile back to the system that was live before the
+  switch, then that system's `switch-to-configuration switch`.
+- **`switch.json`** (slice 4) holds `from` and `to` (store paths), `state`
+  (`switching`, then `done`; slice 5 adds `awaiting-confirm`), `outcome` once
+  done, and `started` and `finished` (UTC, RFC 3339). It is written,
+  atomically, when the switch starts and when it ends. `switch` prints the
+  final record on stdout and exits 0 only on `switched`. A path refused
+  before anything runs (not a store path, no `switch-to-configuration`, or no
+  host module) writes nothing and exits 1.
+- **What `switch` reads from the new system** (slice 4):
+  `rollbackOnFailure` from `<path>/etc/kest/host.json`, which the module
+  writes; its absence is how a system without the module is refused. It runs
+  `systemctl` and `nix-env` from `<path>/sw/bin`, so it doesn't depend on
+  the transient unit's `PATH`.
+- **`kest-pre-switch.target`** (slice 4) is `StopWhenUnneeded=`, so it is
+  inactive again after each start and the next switch reruns the units
+  required by it.
+- **The protocol stays 1** with `switch` added: no kest client calls any
+  verb but `version` until slice 9, so verbs added before then are part of
+  protocol 1.
 
 ## Order of work
 
@@ -1086,7 +1117,7 @@ to end until slice 9, and confirm-or-revert (slice 5) lands before it.
 3. **Done. Module skeleton.** `kest.nixosModules.host`: deploy user, sudo rule, Nix
    trust, `/var/lib/kest`, the GC-root directory, and `kest-activate version`.
    A VM test imports it.
-4. **Activator `switch`, without confirm.** `kest-pre-switch.target`, profile,
+4. **Done. Activator `switch`, without confirm.** `kest-pre-switch.target`, profile,
    `switch-to-configuration`, `kest-healthy.service` from `kest.checks.*`,
    `rollbackOnFailure`, `switch.json`. VM tests for each outcome.
 5. **Confirm-or-revert.** The revert timer, its re-arm on `awaiting-confirm`,

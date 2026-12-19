@@ -17,10 +17,14 @@ type VersionOutput struct {
 	Protocol int `json:"protocol"`
 }
 
-const usage = "usage: kest-activate version\n"
+const usage = "usage: kest-activate version\n       kest-activate switch <path>\n"
 
 // Run executes one verb and returns the process exit code.
 func Run(args []string, stdout, stderr io.Writer) int {
+	return defaultHost(stderr).run(args, stdout, stderr)
+}
+
+func (h Host) run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		_, _ = fmt.Fprint(stderr, usage)
 		return 2
@@ -36,8 +40,33 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		return 0
+	case "switch":
+		if len(args) != 2 {
+			_, _ = fmt.Fprint(stderr, usage)
+			return 2
+		}
+		return h.switchVerb(args[1], stdout, stderr)
 	default:
 		_, _ = fmt.Fprintf(stderr, "kest-activate: unknown verb %q\n%s", args[0], usage)
 		return 2
 	}
+}
+
+// switchVerb prints the switch record and exits 0 only on a switched outcome.
+func (h Host) switchVerb(to string, stdout, stderr io.Writer) int {
+	rec, err := h.Switch(to, stderr)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "kest-activate:", err)
+	}
+	if rec.State == "" {
+		return 1
+	}
+	if encErr := json.NewEncoder(stdout).Encode(rec); encErr != nil {
+		_, _ = fmt.Fprintln(stderr, "kest-activate:", encErr)
+		return 1
+	}
+	if err != nil || rec.Outcome != OutcomeSwitched {
+		return 1
+	}
+	return 0
 }

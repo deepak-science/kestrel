@@ -244,8 +244,9 @@ Scripts around `terraform apply` on a root, as `deploy_scripts` run before a dep
 - **`config init --overwrite` — DONE.** It no longer shadows the global `--force`; `config init --force` is a hidden alias that warns.
 - **`--force` on `apply` and `deploy` — DONE**, kest only (`cli.PostureFlags`). It is a local flag on `apply` (and `swoop apply`), `deploy` and the bare `swoop` picker, the commands that run the guards. The global spelling (`kest --force …`, `kest list --force`) still parses everywhere, hidden, warns on stderr, and still skips the guards.
 - **`use [context]` — DONE**, kest only. `kest use --list` lists; `context use` and `context list` are hidden aliases that warn.
+- **`profile` and `exec` warn — DONE.** `kest profile …` (every subcommand) and `kest exec` still work, hidden, with unchanged behaviour and exit codes, and print a one-line deprecation warning to stderr: `exec` points at `kest use [context]` then the command itself, `profile` at `kest use` or `--target`. `exec` now prints its errors (no target, a host target, a failed SSO login, a missing command) instead of only exiting non-zero.
 
-Not yet: removing the old spellings, and a replacement for `deploy --list [--json]` before it can warn. The `profile`/`exec`/`-e` removal is also still to do.
+Not yet: removing the old spellings, and a replacement for `deploy --list [--json]` before it can warn. Removing `profile`, `exec` and the active-profile state is still to do, as is `-e`, which neither warns nor is removed yet.
 
 ### What was wrong
 
@@ -358,10 +359,10 @@ The homelab is the atypical consumer of kest (non-AWS providers, LAN-only, non-E
 
 **Decided — authority lives in OIDC/IAM, not in kest:**
 - **Role assumption:** `kestci` does *not* own "environment → account → assume role." The OIDC action assumes the role before `kestci` runs; `kestci` only *resolves and echoes* the account/role it expects, so a credential mismatch fails legibly instead of cryptically. Credentials stay ambient.
-- **Branch/environment gating:** not built into kest. The OIDC trust policy guards it — it validates GitHub claims (environment, ref) and simply won't mint prod credentials outside the right context. Making the wrong assume-role *impossible* beats a bypassable `guard.CheckBranch`, so the CLI doesn't duplicate (or weaken) that boundary. The existing clean-worktree guard stays; branch gating does not move into kest.
+- **Branch/environment gating:** not built into kest. The OIDC trust policy guards it — it validates GitHub claims (environment, ref) and simply won't mint prod credentials outside the right context. A job in an Environment gets an environment `sub` with no ref in it, so pair that with the Environment's deployment-branch rule, as `github-saved-plan.yml` does. Making the wrong assume-role *impossible* beats a bypassable `guard.CheckBranch`, so the CLI doesn't duplicate (or weaken) that boundary. The existing clean-worktree guard stays; branch gating does not move into kest.
 
 **Still open:**
-- **Plan surfacing:** partly addressed — `kestci plan --summary` emits a compact summary to stdout, each root under a header in a batch, and `--save` leaves a planfile to carry as an artifact. `github-plan-changed.yml` writes the summary into the job summary; no example carries a `--save` planfile from plan to apply yet.
+- **Plan surfacing — DONE:** `kestci plan --summary` emits a compact summary to stdout, each root under a header in a batch, and `--save` leaves a planfile to carry as an artifact. `github-plan-changed.yml` writes the summary into the job summary. [`github-saved-plan.yml`](examples/ci/github-saved-plan.yml) carries a `--save` planfile and its sidecar from a plan job to an approval-gated `apply --saved` job.
 - **Self-hosted runners** are on the table (homelab LAN, or work-specific networks). A first step can be `kestci` commands wrapped in a `justfile` before any GitHub Actions wiring — the binary should be pleasant to drive that way too.
 - **`--changed` on kestci — DONE** (with `--dir`), via the shared selection above. **Example workflow — DONE:** [`github-plan-changed.yml`](examples/ci/github-plan-changed.yml) plans the changed roots in one job instead of a matrix.
 - **Terraform-flag passthrough — DONE.** `kestci` and `kest swoop` `init|plan|apply` forward flags after `--` as `-name=value`. Positional args, `-out`, `-auto-approve` and `-chdir` are refused, so the saved-plan checks can't be skipped. `plan -- -detailed-exitcode` exits 2 on changes, across a batch too, and the drift example uses it instead of parsing for "No changes".
@@ -383,5 +384,5 @@ Deliberately left for later:
   kubeconfig for the cluster before deploy (today: supply `KUBECONFIG` or a
   target `kubeconfig:`).
 - **`kustomize` executor** (`kubectl apply -k`) if a repo ever needs it.
-- **NixOS host executor** (`nixos:` deploys to a `host:` target), for single-use appliance hosts: agreed in scope, details open, in [nixos-deploys.md](nixos-deploys.md). Slices 1–3 are done: accept-lists per kind, then `nixos:` and `host:` as new entries, read and checked but refused as "not implemented yet", then `kest.nixosModules.host` (deploy user, sudo rule, Nix trust, state and GC-root directories, `kest-activate version`) with a NixOS VM test; next the activator's `switch`.
+- **NixOS host executor** (`nixos:` deploys to a `host:` target), for single-use appliance hosts: agreed in scope, details open, in [nixos-deploys.md](nixos-deploys.md). Slices 1–4 are done: accept-lists per kind, then `nixos:` and `host:` as new entries, read and checked but refused as "not implemented yet", then `kest.nixosModules.host` (deploy user, sudo rule, Nix trust, state and GC-root directories, `kest-activate version`) with a NixOS VM test, then `kest-activate switch` with the pre-switch target, `kest.checks.*` as `kest-healthy.service` and `rollbackOnFailure`, VM-tested for each outcome; next confirm-or-revert.
 
