@@ -251,6 +251,10 @@
             inherit pkgs;
             hostModule = self.nixosModules.host;
           };
+          activator-record = import ./nix/record-test.nix {
+            inherit pkgs;
+            hostModule = self.nixosModules.host;
+          };
         }
       );
 
