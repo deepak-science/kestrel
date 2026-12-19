@@ -247,6 +247,10 @@
             inherit pkgs;
             hostModule = self.nixosModules.host;
           };
+          activator-confirm = import ./nix/confirm-test.nix {
+            inherit pkgs;
+            hostModule = self.nixosModules.host;
+          };
         }
       );
 

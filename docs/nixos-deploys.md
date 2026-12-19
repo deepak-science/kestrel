@@ -1064,7 +1064,7 @@ Settled by the slice that built them:
   without breaking a host that sets one URL.
 - **`switch`'s outcomes** (slice 4) are `switched`, `pre-switch-failed`,
   `switch-failed`, `checks-failed`, `rolled-back` and `rollback-failed`;
-  slice 5 adds `reverted`. `switch-to-configuration` exiting non-zero (it
+  slice 5 added `reverted`. `switch-to-configuration` exiting non-zero (it
   exits 4 when a unit fails to start) is `switch-failed`, a failure like a
   failed check: the new system stays live, or is switched back under
   `rollbackOnFailure`, and the health unit doesn't run. A failure to set the
@@ -1072,21 +1072,42 @@ Settled by the slice that built them:
   `nix-env --set` of the profile back to the system that was live before the
   switch, then that system's `switch-to-configuration switch`.
 - **`switch.json`** (slice 4) holds `from` and `to` (store paths), `state`
-  (`switching`, then `done`; slice 5 adds `awaiting-confirm`), `outcome` once
+  (`switching`, `awaiting-confirm` from slice 5, then `done`), `outcome` once
   done, and `started` and `finished` (UTC, RFC 3339). It is written,
-  atomically, when the switch starts and when it ends. `switch` prints the
+  atomically, when the switch starts, when it starts awaiting a confirm, and
+  when it ends. `switch` prints the
   final record on stdout and exits 0 only on `switched`. A path refused
-  before anything runs (not a store path, no `switch-to-configuration`, or no
-  host module) writes nothing and exits 1.
-- **What `switch` reads from the new system** (slice 4):
-  `rollbackOnFailure` from `<path>/etc/kest/host.json`, which the module
-  writes; its absence is how a system without the module is refused. It runs
-  `systemctl` and `nix-env` from `<path>/sw/bin`, so it doesn't depend on
-  the transient unit's `PATH`.
+  before anything runs (not a store path, no `switch-to-configuration`, no
+  host module, or a timeout that isn't a finite span) writes nothing and
+  exits 1.
+- **What `switch` reads from the new system** (slices 4 and 5):
+  `rollbackOnFailure`, `checksTimeout` and `confirmTimeout` from
+  `<path>/etc/kest/host.json`, which the module writes; its absence is how a
+  system without the module is refused. It runs `systemctl` and `nix-env`
+  from `<path>/sw/bin`, so it doesn't depend on the transient unit's `PATH`.
+- **The revert timer** (slice 5) is a deadline in the `kest-switch` process
+  itself, the process that waits for the confirm, armed when
+  `switch-to-configuration` returns. `kest.checks.timeout` and
+  `kest.confirmTimeout` are systemd time spans and must be finite and
+  greater than zero, since the window is their sum. If the timer fires while
+  the health unit still runs, the switch reverts without waiting for it. A
+  revert for want of a confirm is `reverted`; one that fails is
+  `rollback-failed`, as under `rollbackOnFailure`. The timer lives only as
+  long as that process: a reboot inside the window boots the new system,
+  which is the profile, and nothing reverts it.
+- **`confirm`** (slice 5) talks to the waiting switch over
+  `/var/lib/kest/confirm.sock`, a root-only Unix socket that exists only
+  while the switch is `awaiting-confirm`. It sends the resolved store path;
+  the switch accepts only its own `to`, writes the final record and replies
+  with it, and `confirm` prints that record and exits 0, whatever the
+  outcome (a confirmed `checks-failed` stays live and is still a failure).
+  It exits 1 when no switch is awaiting a confirm or the path is another
+  system. A confirm that races the timer is either accepted before the
+  revert starts or told the switch is no longer awaiting one.
 - **`kest-pre-switch.target`** (slice 4) is `StopWhenUnneeded=`, so it is
   inactive again after each start and the next switch reruns the units
   required by it.
-- **The protocol stays 1** with `switch` added: no kest client calls any
+- **The protocol stays 1** with `switch` and `confirm` added: no kest client calls any
   verb but `version` until slice 9, so verbs added before then are part of
   protocol 1.
 
@@ -1121,7 +1142,7 @@ to end until slice 9, and confirm-or-revert (slice 5) lands before it.
 4. **Done. Activator `switch`, without confirm.** `kest-pre-switch.target`, profile,
    `switch-to-configuration`, `kest-healthy.service` from `kest.checks.*`,
    `rollbackOnFailure`, `switch.json`. VM tests for each outcome.
-5. **Confirm-or-revert.** The revert timer, its re-arm on `awaiting-confirm`,
+5. **Done. Confirm-or-revert.** The revert timer, its re-arm on `awaiting-confirm`,
    `kest-activate confirm`. A VM test where the new system breaks SSH and the
    host reverts.
 6. **Activator `record`.** The format-blind compare-and-swap, with a VM test

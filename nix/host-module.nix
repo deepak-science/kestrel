@@ -68,8 +68,18 @@ in
       timeout = lib.mkOption {
         type = lib.types.str;
         default = "2min";
-        description = "kest-healthy.service's `TimeoutStartSec=`, a systemd time span.";
+        description = "kest-healthy.service's `TimeoutStartSec=`, a finite systemd time span.";
       };
+    };
+    confirmTimeout = lib.mkOption {
+      type = lib.types.str;
+      default = "2min";
+      description = ''
+        How long, once the checks are done, kest has to confirm a switch
+        over a new SSH connection before the host switches back, as a
+        finite systemd time span. The revert timer is armed at the switch
+        for `kest.checks.timeout` plus this, so both must be finite.
+      '';
     };
     rollbackOnFailure = lib.mkOption {
       type = lib.types.bool;
@@ -110,7 +120,8 @@ in
 
     # Read by `kest-activate switch` from the closure it switches to.
     environment.etc."kest/host.json".text = builtins.toJSON {
-      inherit (cfg) rollbackOnFailure;
+      inherit (cfg) rollbackOnFailure confirmTimeout;
+      checksTimeout = cfg.checks.timeout;
     };
 
     # Started on the current system before the switch; the host makes units
