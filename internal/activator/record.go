@@ -48,6 +48,10 @@ type RecordResult struct {
 // errMalformedRequest marks a request the caller got wrong, not a host failure.
 var errMalformedRequest = errors.New("malformed record request")
 
+// errAfterRename is a failure to sync the directory once the new file is in
+// place: readers see the new content, though a crash could still lose it.
+var errAfterRename = errors.New("syncing the state directory after the rename")
+
 // HashRecord is the hash `record` compares and prints for content.
 func HashRecord(content []byte) string {
 	sum := sha256.Sum256(content)
@@ -76,8 +80,10 @@ func readRecordRequest(r io.Reader) (RecordRequest, error) {
 		return req, fmt.Errorf("%w: content over %d bytes", errMalformedRequest, maxRecordSize)
 	}
 	if req.Expected != "" {
+		// Lowercase only: the compare is of strings, so an uppercase hash
+		// would never match and read as a lost race.
 		hexSum, ok := strings.CutPrefix(req.Expected, hashPrefix)
-		if _, err := hex.DecodeString(hexSum); !ok || err != nil || len(hexSum) != 2*sha256.Size {
+		if _, err := hex.DecodeString(hexSum); !ok || err != nil || len(hexSum) != 2*sha256.Size || hexSum != strings.ToLower(hexSum) {
 			return req, fmt.Errorf("%w: expected %q is not %s<hex>", errMalformedRequest, req.Expected, hashPrefix)
 		}
 	}
@@ -105,10 +111,14 @@ func (h Host) SwapRecord(req RecordRequest) (RecordResult, error) {
 	if current != req.Expected {
 		return RecordResult{Hash: current}, nil
 	}
+	swapped := RecordResult{Swapped: true, Hash: HashRecord(req.Content)}
 	if err := writeAtomic(h.StateDir, recordFile, req.Content); err != nil {
+		if errors.Is(err, errAfterRename) {
+			return swapped, err
+		}
 		return RecordResult{}, err
 	}
-	return RecordResult{Swapped: true, Hash: HashRecord(req.Content)}, nil
+	return swapped, nil
 }
 
 func (h Host) lockRecord() (func(), error) {
@@ -152,11 +162,11 @@ func writeAtomic(dir, name string, data []byte) error {
 	}
 	d, err := os.Open(dir)
 	if err != nil {
-		return fail(err)
+		return fail(fmt.Errorf("%w: %v", errAfterRename, err))
 	}
 	defer func() { _ = d.Close() }()
 	if err := d.Sync(); err != nil {
-		return fail(err)
+		return fail(fmt.Errorf("%w: %v", errAfterRename, err))
 	}
 	return nil
 }

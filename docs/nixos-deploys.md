@@ -1030,6 +1030,9 @@ Left for the slice that builds each one, not blocking the design:
 
 - The closure diff: `nix store diff-closures` only, or `nvd` when present.
 - The record file's exact fields beyond the ConfigMap record's.
+- Whether the record stays world-readable. It is `0644`, like `switch.json`,
+  so kest reads it with `cat` as the deploy user. A `0600` record would need
+  a read mode in `record`.
 
 Settled by the slice that built them:
 
@@ -1109,7 +1112,8 @@ Settled by the slice that built them:
   required by it.
 - **`record`** (slice 6) takes no arguments and reads one JSON object on
   stdin: `{"expected": "<hash>", "content": "<base64>"}`. `expected` is
-  `sha256:<64 hex digits>` of the file as kest read it, or `""` for no file;
+  `sha256:<64 lowercase hex digits>` of the file as kest read it, or `""`
+  for no file;
   `content` is the new file's bytes, at most 1 MiB, and may be empty but not
   missing. The hash is of the raw bytes, so kest computes it from what it
   read (`cat /var/lib/kest/record.json` as the deploy user, since the file is
@@ -1118,8 +1122,10 @@ Settled by the slice that built them:
   the call: the new content's on a swap, otherwise the current file's, or
   `""` when there is none. It exits 0 on a swap; 3 when the file's hash
   isn't `expected` (an overtaken deploy, which warns), leaving the file as
-  it is; 2 on a malformed request; and 1 on any other failure, with nothing
-  on stdout. An empty `expected` swaps only when there is no file, so two
+  it is; 2 on a malformed request, an uppercase hash among them; and 1 on
+  any other failure, with nothing on stdout and the file unchanged. A
+  failure to sync the directory once the new file is renamed into place is
+  still a swap: exit 0, the swapped result, and a warning on stderr. An empty `expected` swaps only when there is no file, so two
   first deploys can't both write. The compare and the write hold an `flock`
   on `/var/lib/kest/record.lock` (root, `0600`), so two swaps on one host
   can't interleave; the write is a synced temp file in `/var/lib/kest`,

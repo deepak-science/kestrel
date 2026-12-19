@@ -272,6 +272,7 @@ func TestRecordMalformedRequest(t *testing.T) {
 		"other algorithm":   `{"expected":"md5:` + strings.Repeat("a", 32) + `","content":""}`,
 		"short hash":        `{"expected":"` + short + `","content":""}`,
 		"non-hex hash":      `{"expected":"sha256:` + strings.Repeat("z", 64) + `","content":""}`,
+		"uppercase hash":    `{"expected":"` + hashPrefix + strings.ToUpper(HashRecord([]byte("x"))[len(hashPrefix):]) + `","content":""}`,
 		"content over 1MiB": `{"content":"` + strings.Repeat("A", (maxRecordSize/3+1)*4) + `"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -284,5 +285,36 @@ func TestRecordMalformedRequest(t *testing.T) {
 				t.Errorf("record.json written: %v", err)
 			}
 		})
+	}
+}
+
+// Once the new file is renamed into place, a failure to sync the directory
+// still reports the swap, so a caller doesn't mistake its own write for a
+// lost race.
+func TestRecordFailureAfterRename(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens an unreadable directory")
+	}
+	h := recordHost(t)
+	mustWrite(t, filepath.Join(h.StateDir, recordFile), "old")
+	mustWrite(t, filepath.Join(h.StateDir, recordLock), "")
+	// Write and search but no read: the temp file and rename work, opening
+	// the directory to sync it doesn't.
+	if err := os.Chmod(h.StateDir, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(h.StateDir, 0o755) })
+	c := runRecord(t, h, HashRecord([]byte("old")), []byte("new"))
+	if c.code != 0 {
+		t.Fatalf("exit %d, stderr %q", c.code, c.stderr)
+	}
+	if want := (RecordResult{Swapped: true, Hash: HashRecord([]byte("new"))}); c.result != want {
+		t.Errorf("result %+v, want %+v", c.result, want)
+	}
+	if !strings.Contains(c.stderr, "warning: swapped") {
+		t.Errorf("stderr %q, want a warning", c.stderr)
+	}
+	if got := string(readRecord(t, h)); got != "new" {
+		t.Errorf("record.json = %q, want new", got)
 	}
 }

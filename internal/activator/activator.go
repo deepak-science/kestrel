@@ -110,9 +110,12 @@ func (h Host) recordVerb(stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 	res, err := h.SwapRecord(req)
-	if err != nil {
+	if err != nil && !res.Swapped {
 		_, _ = fmt.Fprintln(stderr, "kest-activate:", err)
 		return 1
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "kest-activate: warning: swapped, but", err)
 	}
 	if err := json.NewEncoder(stdout).Encode(res); err != nil {
 		_, _ = fmt.Fprintln(stderr, "kest-activate:", err)
