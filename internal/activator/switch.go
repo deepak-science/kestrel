@@ -19,12 +19,15 @@ const (
 	OutcomeChecksFailed    = "checks-failed"
 	OutcomeRolledBack      = "rolled-back"
 	OutcomeRollbackFailed  = "rollback-failed"
+	OutcomeReverted        = "reverted"
 )
 
-// States of a switch: switching while the activator runs, done once Outcome is set.
+// States of a switch: switching while the activator runs, awaiting-confirm
+// while it waits for `confirm`, done once Outcome is set.
 const (
-	StateSwitching = "switching"
-	StateDone      = "done"
+	StateSwitching       = "switching"
+	StateAwaitingConfirm = "awaiting-confirm"
+	StateDone            = "done"
 )
 
 // SwitchRecord is /var/lib/kest/switch.json, and what `switch` prints when it ends.
@@ -40,6 +43,16 @@ type SwitchRecord struct {
 // HostConfig is etc/kest/host.json in a system closure, written by the host module.
 type HostConfig struct {
 	RollbackOnFailure bool `json:"rollbackOnFailure"`
+	// ChecksTimeout and ConfirmTimeout are systemd time spans.
+	ChecksTimeout  string `json:"checksTimeout"`
+	ConfirmTimeout string `json:"confirmTimeout"`
+}
+
+// hostSettings is a HostConfig with its time spans parsed.
+type hostSettings struct {
+	rollbackOnFailure bool
+	checksTimeout     time.Duration
+	confirmTimeout    time.Duration
 }
 
 // Host is the paths and commands a switch acts on; the fields are fixed on a
@@ -70,10 +83,12 @@ func defaultHost(stderr io.Writer) Host {
 	}
 }
 
-// Switch moves the host to the system at to, runs its checks, and reverts on
-// a failure when the new system's config sets rollbackOnFailure. An error
-// means the switch was refused before anything ran; every other result is in
-// the returned record, which is also written to switch.json.
+// Switch moves the host to the system at to and runs its checks. A failure
+// under rollbackOnFailure switches back at once; every other branch that
+// leaves the new system live waits for `confirm` and switches back if none
+// arrives in time. An error means the switch was refused before anything ran;
+// every other result is in the returned record, which is also written to
+// switch.json.
 func (h Host) Switch(to string, log io.Writer) (SwitchRecord, error) {
 	to, cfg, err := h.checkSystem(to)
 	if err != nil {
@@ -98,11 +113,8 @@ func (h Host) Switch(to string, log io.Writer) (SwitchRecord, error) {
 		rec.State, rec.Outcome, rec.Finished = StateDone, outcome, h.Now()
 		return rec, h.write(rec)
 	}
-	failed := func(outcome string) (SwitchRecord, error) {
-		if !cfg.RollbackOnFailure {
-			return done(outcome)
-		}
-		step("rollbackOnFailure: reverting to " + from)
+	revert := func(outcome string) (SwitchRecord, error) {
+		step("reverting to " + from)
 		if err := h.Run(nixEnv, "-p", h.Profile, "--set", from); err != nil {
 			step("setting the profile back: " + err.Error())
 			return done(OutcomeRollbackFailed)
@@ -111,7 +123,7 @@ func (h Host) Switch(to string, log io.Writer) (SwitchRecord, error) {
 			step("switching back: " + err.Error())
 			return done(OutcomeRollbackFailed)
 		}
-		return done(OutcomeRolledBack)
+		return done(outcome)
 	}
 
 	step("starting kest-pre-switch.target")
@@ -125,43 +137,107 @@ func (h Host) Switch(to string, log io.Writer) (SwitchRecord, error) {
 		return done(OutcomeSwitchFailed)
 	}
 	step("switch-to-configuration switch")
-	if err := h.Run(filepath.Join(to, "bin/switch-to-configuration"), "switch"); err != nil {
-		step("switch-to-configuration: " + err.Error())
-		return failed(OutcomeSwitchFailed)
+	switchErr := h.Run(filepath.Join(to, "bin/switch-to-configuration"), "switch")
+
+	window := cfg.checksTimeout + cfg.confirmTimeout
+	step(fmt.Sprintf("revert timer armed: %s", window))
+	timer := time.NewTimer(window)
+	defer timer.Stop()
+
+	var failure string
+	if switchErr != nil {
+		step("switch-to-configuration: " + switchErr.Error())
+		failure = OutcomeSwitchFailed
+	} else {
+		step("starting kest-healthy.service")
+		checked := make(chan error, 1)
+		go func() { checked <- h.Run(systemctl, "start", "kest-healthy.service") }()
+		select {
+		case err := <-checked:
+			if err != nil {
+				step("kest-healthy.service: " + err.Error())
+				failure = OutcomeChecksFailed
+			}
+		case <-timer.C:
+			step("revert timer fired during the checks")
+			return revert(OutcomeReverted)
+		}
 	}
-	step("starting kest-healthy.service")
-	if err := h.Run(systemctl, "start", "kest-healthy.service"); err != nil {
-		step("kest-healthy.service: " + err.Error())
-		return failed(OutcomeChecksFailed)
+	if failure != "" && cfg.rollbackOnFailure {
+		step("rollbackOnFailure")
+		return revert(OutcomeRolledBack)
 	}
-	return done(OutcomeSwitched)
+
+	confirms, err := h.listen()
+	if err != nil {
+		step("listening for a confirm: " + err.Error())
+		return revert(OutcomeReverted)
+	}
+	defer confirms.close()
+	timer.Reset(cfg.confirmTimeout)
+	rec.State = StateAwaitingConfirm
+	if err := h.write(rec); err != nil {
+		step(err.Error())
+	}
+	step(fmt.Sprintf("%s: run `kest-activate confirm %s` within %s", StateAwaitingConfirm, to, cfg.confirmTimeout))
+
+	outcome := OutcomeSwitched
+	if failure != "" {
+		outcome = failure
+	}
+	for {
+		select {
+		case <-timer.C:
+			confirms.close()
+			step("no confirm before the revert timer")
+			return revert(OutcomeReverted)
+		case req := <-confirms.requests:
+			if req.path != to {
+				req.reject(fmt.Sprintf("the switch awaiting a confirm is to %s, not %s", to, req.path))
+				continue
+			}
+			confirms.close()
+			step("confirmed")
+			final, err := done(outcome)
+			req.accept(final)
+			return final, err
+		}
+	}
 }
 
 // checkSystem resolves to to a store path and reads its host config; a
 // system without one doesn't import the host module.
-func (h Host) checkSystem(to string) (string, HostConfig, error) {
-	var cfg HostConfig
+func (h Host) checkSystem(to string) (string, hostSettings, error) {
+	var settings hostSettings
 	resolved, err := filepath.EvalSymlinks(to)
 	if err != nil {
-		return "", cfg, fmt.Errorf("system %s: %w", to, err)
+		return "", settings, fmt.Errorf("system %s: %w", to, err)
 	}
 	if filepath.Dir(resolved) != h.StoreDir {
-		return "", cfg, fmt.Errorf("system %s is not a store path", to)
+		return "", settings, fmt.Errorf("system %s is not a store path", to)
 	}
 	if _, err := os.Stat(filepath.Join(resolved, "bin/switch-to-configuration")); err != nil {
-		return "", cfg, fmt.Errorf("system %s has no bin/switch-to-configuration", to)
+		return "", settings, fmt.Errorf("system %s has no bin/switch-to-configuration", to)
 	}
 	data, err := os.ReadFile(filepath.Join(resolved, "etc/kest/host.json"))
 	if errors.Is(err, os.ErrNotExist) {
-		return "", cfg, fmt.Errorf("system %s does not import kest.nixosModules.host", to)
+		return "", settings, fmt.Errorf("system %s does not import kest.nixosModules.host", to)
 	}
 	if err != nil {
-		return "", cfg, err
+		return "", settings, err
 	}
+	var cfg HostConfig
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		return "", cfg, fmt.Errorf("system %s: etc/kest/host.json: %w", to, err)
+		return "", settings, fmt.Errorf("system %s: etc/kest/host.json: %w", to, err)
 	}
-	return resolved, cfg, nil
+	settings.rollbackOnFailure = cfg.RollbackOnFailure
+	if settings.checksTimeout, err = parseTimespan(cfg.ChecksTimeout); err != nil {
+		return "", settings, fmt.Errorf("system %s: kest.checks.timeout: %w", to, err)
+	}
+	if settings.confirmTimeout, err = parseTimespan(cfg.ConfirmTimeout); err != nil {
+		return "", settings, fmt.Errorf("system %s: kest.confirmTimeout: %w", to, err)
+	}
+	return resolved, settings, nil
 }
 
 func (h Host) write(rec SwitchRecord) error {

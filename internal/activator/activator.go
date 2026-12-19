@@ -17,7 +17,7 @@ type VersionOutput struct {
 	Protocol int `json:"protocol"`
 }
 
-const usage = "usage: kest-activate version\n       kest-activate switch <path>\n"
+const usage = "usage: kest-activate version\n       kest-activate switch <path>\n       kest-activate confirm <path>\n"
 
 // Run executes one verb and returns the process exit code.
 func Run(args []string, stdout, stderr io.Writer) int {
@@ -46,6 +46,12 @@ func (h Host) run(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		return h.switchVerb(args[1], stdout, stderr)
+	case "confirm":
+		if len(args) != 2 {
+			_, _ = fmt.Fprint(stderr, usage)
+			return 2
+		}
+		return h.confirmVerb(args[1], stdout, stderr)
 	default:
 		_, _ = fmt.Fprintf(stderr, "kest-activate: unknown verb %q\n%s", args[0], usage)
 		return 2
@@ -66,6 +72,20 @@ func (h Host) switchVerb(to string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if err != nil || rec.Outcome != OutcomeSwitched {
+		return 1
+	}
+	return 0
+}
+
+// confirmVerb prints the switch's final record once the confirm is accepted.
+func (h Host) confirmVerb(path string, stdout, stderr io.Writer) int {
+	rec, err := h.Confirm(path)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "kest-activate:", err)
+		return 1
+	}
+	if err := json.NewEncoder(stdout).Encode(rec); err != nil {
+		_, _ = fmt.Fprintln(stderr, "kest-activate:", err)
 		return 1
 	}
 	return 0
