@@ -12,9 +12,7 @@ It's particularly useful if you're deploying the same app to multiple EKS cluste
 - **Drift detection** — `kest drift` plans every root and diffs every deploy read-only, including live `kubectl` edits a re-apply wouldn't revert ([docs/drift.md](docs/drift.md))
 - **Status** — `kest status` shows every root and deploy in one offline table: last apply, changed since, last drift result, each with its source and age ([docs/status.md](docs/status.md))
 - **One command line for local and CI** — `kestci` is `kest` without the workstation commands: `plan`, `apply`, `diff`, `deploy`, `drift`, `status`, `list`, `versions` and `snapshot` take the same arguments and flags on both
-- **Profile management** — set a target once, and all subsequent commands use it (no more `-e dev` on every invocation)
 - **Safety guards** — CI-only enforcement, clean worktree checks, prod-only-from-main restrictions
-- **`kest exec`** — run any command with the right AWS_PROFILE and kube context already set
 
 ## Install
 
@@ -353,9 +351,11 @@ roots it checks.
 
 ## Usage
 
-### Profiles
+### Profiles (deprecated)
 
-Instead of passing `-e dev` every time:
+`kest profile` still works, hidden, and prints a deprecation warning. Use
+`kest use [context]` to switch the kube context, or `--target` on the command.
+The old usage, which set a default for `-e`:
 
 ```sh
 kest profile use          # interactive picker
@@ -395,8 +395,8 @@ kest list                # the roots table, then the deploys table
 kest versions            # pins, providers, charts and images, skew flagged
 ```
 
-`kest swoop` (with `swoop cd`, `edit` and `pin`), `context`, `profile`,
-`exec`, `doctor` and `config` are kest-only. A test keeps the two binaries'
+`kest swoop` (with `swoop cd`, `edit` and `pin`), `context`, `profile`
+and `exec` (both deprecated), `doctor` and `config` are kest-only. A test keeps the two binaries'
 shared commands identical.
 
 ### Deploy (apps: helm charts + raw manifests)
@@ -478,7 +478,10 @@ A root bound to a target under `roots:` runs with that target's kube context in 
 
 Swoop tracks the last time you ran init/plan/apply on each root, so you can see at a glance what's stale. The TUI also supports `e` to edit and `c` to cd directly from the root picker.
 
-### Running arbitrary commands
+### Running arbitrary commands (deprecated)
+
+`kest exec` still works, hidden, and prints a deprecation warning. Run
+`kest use [context]`, then the command itself:
 
 ```sh
 kest -e dev exec -- kubectl get pods
