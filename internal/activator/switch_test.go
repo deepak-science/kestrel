@@ -125,7 +125,7 @@ func startSwitch(h *fakeHost, to string) <-chan switchResult {
 	res := make(chan switchResult, 1)
 	go func() {
 		var stdout, stderr bytes.Buffer
-		code := h.run([]string{"switch", to}, &stdout, &stderr)
+		code := h.run([]string{"switch", to}, nil, &stdout, &stderr)
 		res <- switchResult{code, stdout.String(), stderr.String()}
 	}()
 	return res
@@ -208,7 +208,7 @@ func TestSwitchOutcomes(t *testing.T) {
 					t.Errorf("switch.json while awaiting = %+v, want %+v", awaiting, wantAwaiting)
 				}
 				var stdout, stderr bytes.Buffer
-				if code := h.run([]string{"confirm", to}, &stdout, &stderr); code != 0 {
+				if code := h.run([]string{"confirm", to}, nil, &stdout, &stderr); code != 0 {
 					t.Fatalf("confirm exit %d; stderr:\n%s", code, stderr.String())
 				}
 				var confirmed SwitchRecord
@@ -279,7 +279,7 @@ func TestSwitchRevertsWithoutConfirm(t *testing.T) {
 			}
 
 			var stderr bytes.Buffer
-			if code := h.run([]string{"confirm", to}, &bytes.Buffer{}, &stderr); code != 1 || !strings.Contains(stderr.String(), "no switch is awaiting a confirm") {
+			if code := h.run([]string{"confirm", to}, nil, &bytes.Buffer{}, &stderr); code != 1 || !strings.Contains(stderr.String(), "no switch is awaiting a confirm") {
 				t.Errorf("confirm after the revert: exit %d, stderr %q", code, stderr.String())
 			}
 		})
@@ -292,7 +292,7 @@ func TestConfirmWrongPath(t *testing.T) {
 	awaitingConfirm(t, h)
 
 	var stdout, stderr bytes.Buffer
-	if code := h.run([]string{"confirm", from}, &stdout, &stderr); code != 1 {
+	if code := h.run([]string{"confirm", from}, nil, &stdout, &stderr); code != 1 {
 		t.Errorf("confirm of the old system: exit %d, want 1", code)
 	}
 	if !strings.Contains(stderr.String(), "not "+from) || stdout.Len() != 0 {
@@ -307,7 +307,7 @@ func TestConfirmWrongPath(t *testing.T) {
 	if err := os.Symlink(to, link); err != nil {
 		t.Fatal(err)
 	}
-	if code := h.run([]string{"confirm", link}, &bytes.Buffer{}, &stderr); code != 0 {
+	if code := h.run([]string{"confirm", link}, nil, &bytes.Buffer{}, &stderr); code != 0 {
 		t.Errorf("confirm: exit %d; stderr %q", code, stderr.String())
 	}
 	if r := waitSwitch(t, res); r.code != 0 {
@@ -318,7 +318,7 @@ func TestConfirmWrongPath(t *testing.T) {
 func TestConfirmWithoutSwitch(t *testing.T) {
 	h, _, to := newFakeHost(t, hostConfig(false, "1min", "1min"))
 	var stdout, stderr bytes.Buffer
-	if code := h.run([]string{"confirm", to}, &stdout, &stderr); code != 1 {
+	if code := h.run([]string{"confirm", to}, nil, &stdout, &stderr); code != 1 {
 		t.Errorf("exit %d, want 1", code)
 	}
 	if !strings.Contains(stderr.String(), "no switch is awaiting a confirm") || stdout.Len() != 0 {
@@ -348,7 +348,7 @@ func TestSwitchRecordWhileSwitching(t *testing.T) {
 	if during != want {
 		t.Errorf("switch.json during the switch = %+v, want %+v", during, want)
 	}
-	if code := h.run([]string{"confirm", to}, &bytes.Buffer{}, &bytes.Buffer{}); code != 0 {
+	if code := h.run([]string{"confirm", to}, nil, &bytes.Buffer{}, &bytes.Buffer{}); code != 0 {
 		t.Errorf("confirm exit %d", code)
 	}
 	waitSwitch(t, res)
@@ -384,7 +384,7 @@ func TestSwitchRefused(t *testing.T) {
 				path = filepath.Join(h.StoreDir, path)
 			}
 			var stdout, stderr bytes.Buffer
-			if code := h.run([]string{"switch", path}, &stdout, &stderr); code != 1 {
+			if code := h.run([]string{"switch", path}, nil, &stdout, &stderr); code != 1 {
 				t.Errorf("exit %d, want 1", code)
 			}
 			if !strings.Contains(stderr.String(), tc.msg) {
