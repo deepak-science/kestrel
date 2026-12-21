@@ -40,3 +40,7 @@ constraint, or a non-obvious "why". Default to cutting.
 Good: `// kubectl diff exits 1 when differences exist; higher codes are real errors.`
 
 Bad: `// We run kubectl diff here, added for the Talos homelab; it exits 1 when there's a diff so we treat that as success.`
+
+## Commits and PRs
+
+No AI attribution lines (`Co-Authored-By: Claude…`, "Generated with Claude Code", session links) in commits or PR descriptions; CI refuses them via `scripts/check-attribution.sh`.
