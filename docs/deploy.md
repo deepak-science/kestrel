@@ -78,11 +78,12 @@ nothing and pass. The helm keys (`repo`, `version`, `release_name`, `set`,
 `values`) are refused on a manifest deploy, since kubectl applies the
 manifests as they are.
 
-### NixOS hosts (`nixos:` and `host:`): config only so far
+### NixOS hosts (`nixos:` and `host:`): config and doctor only so far
 
 A third deploy kind, for a single-use appliance host whose system is a NixOS
 flake, is being built in slices ([nixos-deploys.md](nixos-deploys.md)). Today
-kest reads and checks the config, lists the deploy, and refuses to act on it:
+kest reads and checks the config, lists the deploy, checks the host with
+`kest doctor`, and refuses to act on it:
 
 ```yaml
 targets:
@@ -115,6 +116,25 @@ deploys:
 - Commands that need a cluster (`exec`, `terraform -e`, `profile use` /
   `set` / `export`, a `roots:` binding) refuse a host target by name, and
   `profile use`'s picker leaves host targets out.
+- `kest doctor` prints a `Host <target> (<host>)` section per host target,
+  checking what a deploy will need, in that order:
+  - **SSH**: `ssh <host>` reaches it, non-interactively (`BatchMode=yes`), so
+    the key and host key must already be in place. A failure skips the probes
+    that need SSH.
+  - **Nix trust**: `nix store ping --store ssh-ng://<host>` works and reports
+    the SSH user as a Nix trusted user there, which `nix copy` needs. It fails
+    when the user is untrusted and warns when the host's Nix doesn't say.
+  - **kest-activate**: the host's current system has `kest-activate` (it
+    imports `kest.nixosModules.host`) with a protocol version this kest
+    speaks.
+  - **Record owner**: warns when the host's record, read with
+    `sudo kest-activate record --read`, names another project or deploy.
+  - **Flake**: fails when the `nixos:` deploy's flake path holds no
+    `flake.nix`.
+
+  It also warns when two host targets reach the same machine (the same
+  `/etc/machine-id`), and, in the Project section, when `.kest/saved/` (where
+  `diff --save` will write) is not git-ignored.
 
 ### Target resolution (cluster-agnostic)
 

@@ -31,7 +31,9 @@ var doctorCmd = &cobra.Command{
 
 Verifies that required CLI tools are installed, configuration files are
 present and consistent, AWS SSO sessions are active, and project-level
-settings are in order.`,
+settings are in order. Each host: target is probed over SSH for what a
+NixOS deploy needs: reachability, Nix trust for the copy, and the
+kest-activate protocol.`,
 	// Override root's PersistentPreRunE so doctor survives broken config.
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 		cmd.SilenceUsage = true
@@ -154,6 +156,9 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 	}
 
 	sections = append(sections, checkDoctorProject())
+	if cfg != nil && cfg.Sources.Project != "" {
+		sections = append(sections, checkDoctorHosts(cfg)...)
+	}
 
 	fmt.Println()
 	for _, s := range sections {
@@ -434,6 +439,10 @@ func checkDoctorProject() checkSection {
 			label:  fmt.Sprintf("%d manifest/chart dir(s) with no deploys: entry", len(dirs)),
 			detail: strings.Join(dirs, ", ") + " — add one with 'kest config init', or list the dir under coverage.ignore_dirs",
 		})
+	}
+
+	if r := checkSavedIgnored(cfg); r != nil {
+		checks = append(checks, *r)
 	}
 
 	// Terraform roots.
