@@ -120,7 +120,10 @@ deploys:
   2. builds `<flake>#nixosConfigurations."<name>".config.system.build.toplevel`
      on the machine running kest, and refuses a system that doesn't import
      `kest.nixosModules.host`;
-  3. stops with **no changes** when that is the host's `/run/current-system`;
+  3. stops when that is the host's `/run/current-system`, which already holds
+     it: with **no changes** when the system profile is the same path or the
+     host has none, otherwise noting that a deploy resets the boot profile to
+     it;
   4. otherwise copies the closure to the host (`nix copy --no-check-sigs --to
      ssh-ng://<host>`), and prints `nix store diff-closures` from the current
      system and the new system's `switch-to-configuration dry-activate`, run as

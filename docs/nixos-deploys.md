@@ -506,7 +506,8 @@ the switch isn't kest's process, so restarting kest doesn't stop it.
 ### `kest diff myapp` (the plan)
 
 1. Build the toplevel. A deploy whose built path equals the host's
-   `/run/current-system` stops here and reports **no changes**.
+   `/run/current-system` stops here, and reports **no changes** unless the
+   system profile boots another system, which a deploy still resets.
 2. Copy the closure to the host.
 3. On the host, `<new path>/bin/switch-to-configuration dry-activate`, which
    prints the units it would stop, restart, start and reload, with no change.
@@ -1198,8 +1199,12 @@ Settled by the slice that built them:
   - *The host's system* is `readlink -f` of `/run/current-system` and of the
     system profile, and the profile's `system-<n>-link`, for the generation.
     A host with no profile (a VM booted straight from a closure) shows none.
-    A built path equal to the current system is **no changes**: nothing is
-    copied, and the result says so, which `deploy --confirm` will read.
+    A built path equal to the current system copies nothing, since the host
+    already has it. It is **no changes**, which `deploy --confirm` will read,
+    when the profile is that path too, or the host has no profile and so
+    boots what it was started from. A profile naming another system (after a
+    `nixos-rebuild boot`, say) is a change: the diff says a deploy resets the
+    boot profile to the running system.
   - *The copy* is `nix copy --no-check-sigs --to ssh-ng://<host>`. A local
     build is unsigned, and the host's daemon accepts `--no-check-sigs` only
     from a trusted user, so Nix trust stays the guard.

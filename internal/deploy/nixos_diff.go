@@ -23,7 +23,7 @@ var importsHostModule = func(storePath string) bool {
 }
 
 // NixosDiff is kest diff for a nixos deploy: build the system, copy it to the host, then show the closure diff and what dry-activate would do.
-// A build equal to the host's current system stops before the copy and reports Unchanged.
+// A build equal to the host's current system is already there, so it stops before the copy, and is Unchanged unless the profile boots another system.
 func NixosDiff(cfg *config.Config, name string, d config.Deploy, pol Policy) (*ExecResult, error) {
 	if err := d.Validate(name); err != nil {
 		return nil, err
@@ -72,8 +72,13 @@ func NixosDiff(cfg *config.Config, name string, d config.Deploy, pol Policy) (*E
 	p(stdout, "  new      %s\n", path)
 	res := &ExecResult{StorePath: path}
 	if path == sys.Current {
-		p(stdout, "\n  no changes\n")
-		res.Unchanged = true
+		// A host with no profile boots what it was started from, so only a profile naming another system is a change.
+		if sys.Profile == "" || sys.Profile == path {
+			p(stdout, "\n  no changes\n")
+			res.Unchanged = true
+		} else {
+			p(stdout, "\n  running system unchanged; a deploy resets the boot profile to it\n")
+		}
 		return res, nil
 	}
 

@@ -196,3 +196,27 @@ func TestNixosDiff_StepFails(t *testing.T) {
 		})
 	}
 }
+
+// The running system matches and the profile boots another: nothing to copy, but a deploy still has work to do.
+func TestNixosDiff_RunningMatchesProfileDiffers(t *testing.T) {
+	f := &fakeNix{build: &nixReply{out: liveSys + "\n"}, system: &nixReply{out: liveSys + "\n" + builtSys + "\nsystem-42-link\n"}}
+	_, stdout, res, err := runNixosDiff(t, f, true)
+	if err != nil || res.Unchanged {
+		t.Fatalf("res %+v, %v", res, err)
+	}
+	if got := strings.Join(f.steps, ","); got != "version,record,build,system" {
+		t.Errorf("steps %s", got)
+	}
+	if !strings.HasSuffix(stdout, "\n  running system unchanged; a deploy resets the boot profile to it\n") {
+		t.Errorf("stdout %q", stdout)
+	}
+}
+
+// A host with no system profile boots what it was started from, so a build equal to the running system is no changes.
+func TestNixosDiff_NoProfileIsUnchanged(t *testing.T) {
+	f := &fakeNix{build: &nixReply{out: liveSys + "\n"}, system: &nixReply{out: liveSys + "\n\n\n"}}
+	_, _, res, err := runNixosDiff(t, f, true)
+	if err != nil || !res.Unchanged {
+		t.Fatalf("res %+v, %v", res, err)
+	}
+}

@@ -580,6 +580,9 @@ func (r *Recorder) Close(cfg *config.Config, d config.Deploy, result *ExecResult
 	return cmp.Or(deployErr, pruneErr, writeErr)
 }
 
+// pruneKubectl is the kubectl a prune plan reads the cluster with; tests swap in a fake cluster.
+var pruneKubectl = runnerKubectl
+
 // PrunePlan says what a deploy of d would prune as the manifests stand, deleting nothing: a preview for --diff.
 // It goes by the files, where the apply goes by what the cluster reported, so an object whose namespace the files don't settle is left out here.
 func PrunePlan(cfg *config.Config, name string, d config.Deploy, res Resolution, pol Policy) (Pruning, error) {
@@ -587,7 +590,7 @@ func PrunePlan(cfg *config.Config, name string, d config.Deploy, res Resolution,
 		return Pruning{}, nil
 	}
 	opts := runner.Options{Dir: projectRoot(cfg), Env: deployEnv(res, pol)}
-	return prunePlan(cfg, name, d, &Recorder{kubectl: runnerKubectl(opts), cluster: clusterArgs(res), rec: Record{Deploy: name, Project: recordProject(cfg)}})
+	return prunePlan(cfg, name, d, &Recorder{kubectl: pruneKubectl(opts), cluster: clusterArgs(res), rec: Record{Deploy: name, Project: recordProject(cfg)}})
 }
 
 func prunePlan(cfg *config.Config, name string, d config.Deploy, r *Recorder) (Pruning, error) {
