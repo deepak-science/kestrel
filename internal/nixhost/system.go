@@ -49,6 +49,7 @@ func IsStorePath(p string) bool {
 // System is what the host runs now and what it boots next.
 type System struct {
 	Current string
+	// Profile is empty when the host has no system profile.
 	Profile string
 	// Generation is the profile's generation number, 0 when it can't be read.
 	Generation int
@@ -58,12 +59,13 @@ var generationLink = regexp.MustCompile(`^system-(\d+)-link$`)
 
 // System reads /run/current-system and the system profile.
 func (h Host) System(ctx context.Context) (System, error) {
-	script := fmt.Sprintf("readlink -f %s; readlink -f %s; readlink %s", currentSystem, systemProfile, systemProfile)
+	// A host that was never switched into a profile, such as a VM booted straight from a closure, has none: an empty line.
+	script := fmt.Sprintf("readlink -f %s; readlink -e %s || echo; readlink %s || echo", currentSystem, systemProfile, systemProfile)
 	out, err := h.SSH(ctx, "sh", "-c", script)
 	if err != nil {
 		return System{}, err
 	}
-	lines := strings.Split(strings.TrimSpace(out.Stdout), "\n")
+	lines := strings.Split(strings.TrimSuffix(out.Stdout, "\n"), "\n")
 	if len(lines) != 3 || !IsStorePath(lines[0]) {
 		return System{}, fmt.Errorf("reading the host's system: unexpected output %q", strings.TrimSpace(out.Stdout))
 	}
@@ -79,7 +81,8 @@ func (h Host) Copy(ctx context.Context, storePath string) error {
 	if err := h.checkDest(); err != nil {
 		return err
 	}
-	args := append(append([]string{}, nixFeatures...), "copy", "--to", h.StoreURL(), storePath)
+	// A local build is unsigned; the host's daemon honours --no-check-sigs only for a trusted user, which the module makes kest.user.
+	args := append(append([]string{}, nixFeatures...), "copy", "--no-check-sigs", "--to", h.StoreURL(), storePath)
 	out, err := h.Run.Run(ctx, Cmd{Name: "nix", Args: args, Env: map[string]string{"NIX_SSHOPTS": strings.Join(sshOpts, " ")}, Stream: true})
 	if err != nil {
 		return fmt.Errorf("nix copy: %s", runner.ErrorExcerpt(out.Stderr, err))

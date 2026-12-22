@@ -66,7 +66,7 @@ func NixosDiff(cfg *config.Config, name string, d config.Deploy, pol Policy) (*E
 		current += fmt.Sprintf("  (generation %d)", sys.Generation)
 	}
 	p(stdout, "%s\n", current)
-	if sys.Profile != sys.Current {
+	if sys.Profile != "" && sys.Profile != sys.Current {
 		p(stdout, "  boot     %s  (the profile: a reboot runs it)\n", sys.Profile)
 	}
 	p(stdout, "  new      %s\n", path)

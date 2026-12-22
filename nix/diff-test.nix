@@ -71,10 +71,12 @@ pkgs.testers.runNixOSTest (
         imports = [ hostModule ];
         services.openssh.enable = true;
         users.users.kest.openssh.authorizedKeys.keys = [ keys.snakeOilPublicKey ];
-        specialisation.next.configuration.systemd.services.app = {
+        systemd.services.app = {
           wantedBy = [ "multi-user.target" ];
           serviceConfig.ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
         };
+        specialisation.next.configuration.systemd.services.app.serviceConfig.ExecStart =
+          pkgs.lib.mkForce "${pkgs.coreutils}/bin/sleep 1000000";
       };
     };
     testScript = ''
@@ -85,23 +87,28 @@ pkgs.testers.runNixOSTest (
       client.succeed("mkdir -p /root/proj/nixos")
       client.succeed("cp ${flake} /root/proj/nixos/flake.nix")
       client.succeed("cp ${kestconfig} /root/proj/.kestconfig")
+      host.wait_for_unit("app.service")
       before = host.succeed("readlink -f /run/current-system").strip()
+      app_pid = host.succeed("systemctl show -P MainPID app.service").strip()
 
       with subtest("diff builds, copies, and shows the closure diff and dry-activate"):
-          out = client.succeed("cd /root/proj && HOME=/root kest diff app 2>/tmp/stderr")
+          status, out = client.execute("cd /root/proj && HOME=/root kest diff app 2>/tmp/stderr")
           err = client.succeed("cat /tmp/stderr")
-          print(err)
-          print(out)
+          assert status == 0, err
           assert "app → app-vm (host)" in err, err
           assert f"current  {before}" in out, out
+          assert "would stop the following units: app.service" in out, out
           assert "would start the following units: app.service" in out, out
+          assert "bash: 5" in out and " → ∅" in out, out
           new = [l.split()[1] for l in out.splitlines() if l.strip().startswith("new ")][0]
           host.succeed(f"test -x {new}/bin/switch-to-configuration")
 
       with subtest("the host still runs what it ran"):
           assert host.succeed("readlink -f /run/current-system").strip() == before
-          assert host.succeed("readlink -f /nix/var/nix/profiles/system").strip() == before
-          host.fail("systemctl is-active app.service")
+          # A test VM boots without a system profile, and diff must not set one.
+          host.fail("test -e /nix/var/nix/profiles/system")
+          assert host.succeed("systemctl show -P MainPID app.service").strip() == app_pid
+          host.succeed("systemctl cat app.service | grep -q 'sleep infinity'")
           host.fail("systemctl status kest-dry-activate.service")
           host.fail("test -e /var/lib/kest/record.json")
     '';

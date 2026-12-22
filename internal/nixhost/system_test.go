@@ -60,12 +60,16 @@ func TestSystem(t *testing.T) {
 	if err != nil || s != (System{Current: sysA, Profile: sysA, Generation: 41}) {
 		t.Fatalf("got %+v, %v", s, err)
 	}
-	if args := f.calls[0].Args; args[len(args)-1] != "sh -c 'readlink -f /run/current-system; readlink -f /nix/var/nix/profiles/system; readlink /nix/var/nix/profiles/system'" {
+	if args := f.calls[0].Args; args[len(args)-1] != "sh -c 'readlink -f /run/current-system; readlink -e /nix/var/nix/profiles/system || echo; readlink /nix/var/nix/profiles/system || echo'" {
 		t.Errorf("remote command %q", args[len(args)-1])
 	}
 	s, err = Host{Dest: "myapp-vm", Run: ok(sysA + "\n" + sysB + "\n/nix/store/odd\n")}.System(context.Background())
 	if err != nil || s.Profile != sysB || s.Generation != 0 {
 		t.Errorf("boot pending: %+v, %v", s, err)
+	}
+	s, err = Host{Dest: "myapp-vm", Run: ok(sysA + "\n\n\n")}.System(context.Background())
+	if err != nil || s != (System{Current: sysA}) {
+		t.Errorf("no profile: %+v, %v", s, err)
 	}
 	if _, err := (Host{Dest: "myapp-vm", Run: ok("\n")}).System(context.Background()); err == nil {
 		t.Error("empty output: no error")
@@ -78,7 +82,7 @@ func TestCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := f.calls[0]
-	want := []string{"--extra-experimental-features", "nix-command flakes", "copy", "--to", "ssh-ng://kest@myapp-vm", sysB}
+	want := []string{"--extra-experimental-features", "nix-command flakes", "copy", "--no-check-sigs", "--to", "ssh-ng://kest@myapp-vm", sysB}
 	if c.Name != "nix" || !slices.Equal(c.Args, want) || c.Env["NIX_SSHOPTS"] != "-o BatchMode=yes -o ConnectTimeout=10" || !c.Stream {
 		t.Errorf("ran %+v", c)
 	}
