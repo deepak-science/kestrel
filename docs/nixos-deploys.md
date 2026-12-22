@@ -1,7 +1,8 @@
 # NixOS host deploys — design
 
-Status: **agreed in scope, details open.** Only the config side is built
-(slices 1–2 under [Order of work](#order-of-work)). It describes
+Status: **agreed in scope, details open.** The config side, the host side and
+`kest doctor` for a host are built (slices 1–7 under [Order of
+work](#order-of-work)); kest can't diff or deploy a host yet. It describes
 how kest deploys an app that ships as a NixOS host configuration instead of as
 Kubernetes objects, for the [scope](#scope) below. [How deep the problem
 is](#how-deep-the-problem-is) and [The deeper shape](#the-deeper-shape) carry
@@ -488,7 +489,9 @@ imports the module with an activator protocol version this kest knows
 (`kest-activate version`). It also warns when two `host:` targets have the
 same `/etc/machine-id`, when the host's record names another project or
 deploy as its owner, and when `.kest/saved/` is not git-ignored in the
-project.
+project; and it fails when the `nixos:` deploy's flake path holds no
+`flake.nix`. Built in slice 7; how each probe runs is under [Details
+open](#details-open).
 
 ### Where the switch runs
 
@@ -1059,7 +1062,7 @@ Settled by the slice that built them:
   absolute, no `..` out of the root once cleaned, no `?` query, no
   whitespace); the name is one plain
   `nixosConfigurations` attribute, with no `.` or whitespace. Whether the path
-  holds a `flake.nix` is left to `kest doctor` for a host (slice 7).
+  holds a `flake.nix` is checked by `kest doctor` for a host (slice 7).
 - **`checks.http`** (slice 4) is one URL or `null`; the check passes on any
   2xx. A list, or other status codes, can be added later as a new type
   without breaking a host that sets one URL.
@@ -1142,7 +1145,42 @@ Settled by the slice that built them:
   1. `switch.json` uses the same write, at `0644`.
 - **The protocol stays 1** with `switch`, `confirm` and `record` added: no kest client calls any
   verb but `version` until slice 9, so verbs added before then are part of
-  protocol 1.
+  protocol 1. Slice 7's `kest doctor` also calls `record --read`, which
+  doesn't change that: the verb was already part of protocol 1.
+- **How `kest doctor` probes a host** (slice 7). Every SSH call is
+  `ssh -o BatchMode=yes -o ConnectTimeout=10 -- <host> <command>`, so a
+  missing key or unknown host key fails instead of prompting; a `host:` that
+  is empty, starts with `-`, or holds whitespace or `/` is refused before
+  anything runs. All of kest's SSH and Nix commands go through one package
+  (`internal/nixhost`), behind a runner the tests replace.
+  - *SSH* is `cat /etc/machine-id`, which both proves the connection and
+    reads the id the duplicate warning compares. ssh's own exit 255 is a
+    failure to reach the host. When it fails, the probes that need SSH are
+    skipped; the flake check still runs.
+  - *Nix trust* is `nix store ping --json --store ssh-ng://<host>`, with
+    `NIX_SSHOPTS` carrying the same SSH options. Its `trusted` field is the
+    trust probe: `0` fails (the copy would be refused), and a host Nix too
+    old to report it warns.
+  - *The activator* is `/run/current-system/sw/bin/kest-activate version`,
+    the path the sudo rule names. Exit 127 means the current system doesn't
+    import the module. A protocol kest doesn't list fails.
+  - *The record owner* is `sudo -n kest-activate record --read`, run only
+    once the protocol is known. The content is read as kest's record
+    (`project`, `deploy`), and matched as a ConfigMap record is: the deploy
+    name must agree, and a project left empty on either side matches. Any
+    mismatch, an unreadable record or a failed read is a warning, since
+    `deploy` (slice 9) is what refuses.
+  - *The flake* fails when `<flake path>/flake.nix` doesn't exist. It is a
+    failure, not a warning: no build can succeed without it.
+  - *The duplicate machine-id* warns on each host target whose id another
+    host target also printed.
+  - *`.kest/saved/`* is checked per `nixos:` deploy with
+    `git check-ignore -q -- .kest/saved/<deploy>.json` in the project, a
+    warning in the Project section when any isn't ignored. It moved here
+    from slice 13 so a project is told before it has a saved file to commit.
+    Outside a git repo there is nothing to check. A project with no `host:`
+    target gets neither this check nor any host section, so a cluster-only
+    project's doctor output is unchanged.
 
 ## Order of work
 
@@ -1180,8 +1218,9 @@ to end until slice 9, and confirm-or-revert (slice 5) lands before it.
    host reverts.
 6. **Done. Activator `record`.** The format-blind compare-and-swap, with a VM test
    for a lost race.
-7. **`kest doctor` for a host.** SSH, Nix trust, module and protocol version,
-   duplicate machine-id, the record's owner, the flake path holds a `flake.nix`.
+7. **Done. `kest doctor` for a host.** SSH, Nix trust, module and protocol version,
+   duplicate machine-id, the record's owner, the flake path holds a `flake.nix`,
+   and the `.kest/saved/` git-ignore check brought forward from slice 13.
 8. **`kest diff`.** Build, copy, dry-activate, closure diff; the no-changes
    result.
 9. **`kest deploy`.** Guards, owner check and `--take-over`, record mark, scripts, build and copy, start and
@@ -1191,8 +1230,8 @@ to end until slice 9, and confirm-or-revert (slice 5) lands before it.
     inputs; `status --records`, `--changed=applied`.
 11. **`drift` and `versions`.**
 12. **`--rollback` and `--boot`.**
-13. **`diff --save` / `deploy --saved`**, with the GC root, and the
-    `kest doctor` check that `.kest/saved/` is git-ignored.
+13. **`diff --save` / `deploy --saved`**, with the GC root. (The
+    `kest doctor` check that `.kest/saved/` is git-ignored landed in slice 7.)
 14. **User guide and example.** A section in [deploy.md](deploy.md) (scope,
     bootstrapping, secrets, CI) and an example appliance under
     [examples/](examples/).
