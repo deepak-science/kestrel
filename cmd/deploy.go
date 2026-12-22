@@ -128,7 +128,11 @@ func deploySingleApp(name string, extra []string) error {
 		return err
 	}
 	if d.Kind() == config.DeployNixos {
-		return deploy.NotYet(name, "diff and deploy")
+		if !deployDiff || deployConfirm {
+			return deploy.NotYet(name, "deploy")
+		}
+		_, err := deploy.NixosDiff(cfg, name, d, deploy.Policy{PrintContext: true})
+		return err
 	}
 	// Before the record, snapshot and scripts, so a bad name stops the deploy while nothing has changed.
 	_, only, err := deploy.NarrowManifests(cfg, name, d, deployOnly)
@@ -216,7 +220,7 @@ func deploySingleApp(name string, extra []string) error {
 }
 
 // diffAndConfirm runs the diff and asks before applying.
-// A manifest diff with no differences skips the apply; helm's dry-run can't tell, so it always asks.
+// A diff that finds no changes skips the apply; helm's dry-run can't tell, so it always asks.
 // Not applying is a deploy.Skip error.
 func diffAndConfirm(name string, d config.Deploy, res deploy.Resolution, only, extra []string) error {
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
@@ -226,7 +230,7 @@ func diffAndConfirm(name string, d config.Deploy, res deploy.Resolution, only, e
 	if err != nil {
 		return err
 	}
-	if d.Kind() == config.DeployManifest && out.ExitCode == 0 && out.Prune.Pending() == 0 {
+	if out.Unchanged {
 		fmt.Fprintf(os.Stderr, "%s: no changes, nothing to apply\n", name)
 		return deploy.Skip("no changes, nothing to apply")
 	}
@@ -288,8 +292,10 @@ func deployBatch(sel cli.PickedDeploys, extra []string) error {
 		removals = cfg.RemovedFor("", deploySel.Target)
 	}
 	_, err := deploy.RunBatch(os.Stderr, deploy.DeploySteps(names, func(name string) error {
-		if err := deploy.SkipNotYet(cfg, name, "diff and deploy"); err != nil {
-			return err
+		if !deployDiff || deployConfirm {
+			if err := deploy.SkipNotYet(cfg, name, "deploy"); err != nil {
+				return err
+			}
 		}
 		return deploySingleApp(name, extra)
 	}), deploy.RemovalSteps(removals, removeEntry))

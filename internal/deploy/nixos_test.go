@@ -25,7 +25,7 @@ func TestNixos_NoClusterPath(t *testing.T) {
 		t.Errorf("Resolve on a host target: %v", err)
 	}
 	d := cfg.Deploys["myapp"]
-	if _, err := Execute(cfg, "myapp", d, Resolution{}, ActionDiff, Policy{}, nil); err == nil || err.Error() != "myapp: diff and deploy on a nixos deploy: not implemented yet" {
+	if _, err := Execute(cfg, "myapp", d, Resolution{}, ActionApply, Policy{}, nil); err == nil || err.Error() != "myapp: deploy on a nixos deploy: not implemented yet" {
 		t.Errorf("Execute: %v", err)
 	}
 	if _, err := Drift(cfg, "myapp", d, Resolution{}, Policy{}); err == nil || !strings.Contains(err.Error(), "not implemented yet") {

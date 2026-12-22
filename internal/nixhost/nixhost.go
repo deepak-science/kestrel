@@ -32,6 +32,10 @@ type Cmd struct {
 	Name string
 	Args []string
 	Env  map[string]string
+	// Dir is the working directory; empty inherits.
+	Dir string
+	// Stream shows stderr as the command runs, for long builds and copies, and still captures it.
+	Stream bool
 }
 
 // Output is a finished command's captured output. ExitCode is -1 when it did not start.
@@ -53,11 +57,13 @@ type Exec struct{}
 func (Exec) Run(ctx context.Context, c Cmd) (Output, error) {
 	res, err := runner.RunWithOpts(c.Name, c.Args, runner.Options{
 		Context:       ctx,
+		Dir:           c.Dir,
 		Env:           c.Env,
 		Stdin:         strings.NewReader(""),
 		CaptureStdout: true,
 		Silent:        true,
-		SilentStderr:  true,
+		CaptureStderr: c.Stream,
+		SilentStderr:  !c.Stream,
 	})
 	if res == nil {
 		return Output{ExitCode: -1}, err
