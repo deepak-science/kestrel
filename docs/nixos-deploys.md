@@ -1265,8 +1265,11 @@ Settled by the slice that built them:
   - *The confirm* is `sudo -n kest-activate confirm <path>` with `-o
     ControlMaster=no -o ControlPath=none` added, so an `ssh_config` that
     multiplexes connections can't carry it over an old one. A confirm that
-    fails (the host unreachable, or the revert timer first) is a warning:
-    the outcome is read from `switch.json` either way.
+    can't reach the host is tried again on each later poll that still shows
+    `awaiting-confirm` for this path, each over a fresh connection, with one
+    warning. A confirm the host refuses (no switch awaiting it, or the revert
+    timer first) is a warning and isn't retried. Either way the outcome is
+    read from `switch.json`.
   - *The outcome* maps to the record: `switched` is `ok` once the post-deploy
     scripts pass; `rolled-back` and `reverted` are `rolled back`, naming the
     system the host is back on (`from`); every other outcome, a failed

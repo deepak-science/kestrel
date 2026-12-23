@@ -176,7 +176,8 @@ func runSwitch(ctx context.Context, h nixhost.Host, path string, out io.Writer) 
 	if before.Record != nil {
 		w.prior = before.Record.Started
 	}
-	confirmed := false
+	// confirming is that a confirm is still to be tried: at first, and again after one that didn't reach the host.
+	confirming, warned := true, false
 	for {
 		s, err := w.poll(ctx)
 		if err != nil {
@@ -192,12 +193,21 @@ func runSwitch(ctx context.Context, h nixhost.Host, path string, out io.Writer) 
 				return activator.SwitchRecord{}, fmt.Errorf("kest-activate switch %s ended without switching (see the log above)", path)
 			}
 			return activator.SwitchRecord{}, fmt.Errorf("kest-activate switch ended in state %s, without an outcome; %s says no more", rec.State, nixhost.SwitchLog)
-		case mine && rec.State == activator.StateAwaitingConfirm && !confirmed:
-			if _, err := h.Confirm(ctx, path); err != nil {
-				// Unreachable, or the revert timer won: either way the outcome is the host's, in switch.json.
+		case mine && rec.State == activator.StateAwaitingConfirm && confirming:
+			_, err := h.Confirm(ctx, path)
+			switch {
+			case err == nil:
+				confirming = false
+			case errors.Is(err, nixhost.ErrUnreachable):
+				if !warned {
+					_, _ = fmt.Fprintf(out, "warning: confirm: %v; retrying while the switch awaits it\n", err)
+					warned = true
+				}
+			default:
+				// The host refused it (no switch awaiting, or the revert timer won): the outcome is the host's, in switch.json.
 				_, _ = fmt.Fprintf(out, "warning: confirm: %v\n", err)
+				confirming = false
 			}
-			confirmed = true
 		}
 	}
 }
