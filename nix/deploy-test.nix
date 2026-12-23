@@ -81,6 +81,8 @@ pkgs.testers.runNixOSTest (
       };
       host = {
         imports = [ hostModule ];
+        # The VM boots its kernel directly; a GRUB install onto its test disk fails, and --boot runs one.
+        boot.loader.grub.enable = false;
         services.openssh.enable = true;
         users.users.kest.openssh.authorizedKeys.keys = [ keys.snakeOilPublicKey ];
         kest.checks.units = [ "app.service" ];
@@ -109,8 +111,11 @@ pkgs.testers.runNixOSTest (
           if name != "app":
               client.succeed(f"sed -i 's/^  app:$/  {name}:/' /root/proj/.kestconfig")
           client.succeed(f"sed -i 's/nixos#app$/nixos#{attr}/' /root/proj/.kestconfig")
-          cmd = " ".join(["kest deploy", name, "--force", *flags])
-          return client.execute(f"cd /root/proj && HOME=/root {cmd} 2>&1")
+          cmd = " ".join(["timeout 300 kest deploy", name, "--force", *flags])
+          status, out = client.execute(f"cd /root/proj && HOME=/root {cmd} 2>&1")
+          if status == 124:
+              print(host.execute("cat /var/lib/kest/switch.log; systemctl status kest-switch.service; ps -ef")[1])
+          return status, out
 
       def record():
           return json.loads(host.succeed("cat /var/lib/kest/record.json"))
