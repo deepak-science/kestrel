@@ -39,6 +39,10 @@ cluster is contacted and no registry is asked what is newest. So a helm
 deploy's images aren't listed, and the report says which deploys that leaves
 out.
 
+A nixos deploy is the exception: kest reads the NixOS release and nixpkgs
+revision its host runs over SSH, and evaluates the flake (no build) for the
+ones it would deploy.
+
 A name narrows to the roots or deploys it matches, --target to the roots and
 deploys on a target, and --changed to those whose inputs changed.
 

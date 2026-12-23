@@ -860,6 +860,8 @@ it is refused for one named deploy too. A key is always refused by `Validate`:
   from the fingerprint, as for other deploys.
 - **`kest versions`**: the NixOS release and nixpkgs revision of the current
   system, and of the evaluated one.
+- Built in slice 11; how `drift` and `versions` run is under
+  [Details open](#details-open).
 - **`kest snapshot`** doesn't apply to a `nixos:` deploy and says so.
 
 ## CI (kestci)
@@ -1321,6 +1323,40 @@ Settled by the slice that built them:
   be reached is that deploy's reason, not a failure of the command. A deploy
   with `records: false` is refused by `--changed=applied`, as for any kind,
   and shows the record unknown in `status`.
+- **How `kest drift` runs** (slice 11), through the same `internal/nixhost`
+  runner and SSH options as `diff`:
+  - *The evaluation* is `nix eval --raw
+    <flake>#nixosConfigurations."<name>".config.system.build.toplevel.outPath`
+    in the project, on the client. A failed evaluation is the deploy's error.
+  - *The host* is `diff`'s `readlink` of `/run/current-system` and the
+    system profile. No activator probe: reading two symlinks needs none.
+  - *The result*: the running system is `CLEAN`; the profile alone is
+    `CLEAN (reboot pending)`, `status: clean` with `reboot_pending: true` in
+    `--json`, so the exit code treats it as clean. A clean host whose profile
+    boots another system says so in the detail. Anything else is `DRIFT`,
+    with the evaluated, running and (when it differs) profile paths.
+  - *The record line*, only on `DRIFT`, costs one more call, `record
+    --read`. The record's `store_path` equal to the running system is "git
+    moved on"; another path is "changed outside kest". A missing record,
+    another deploy's or an unreadable one, or a failed read, says that
+    instead; none of them fails the check.
+- **How `kest versions` runs** (slice 11). It is the one part of `versions`
+  that leaves the project: per `nixos:` deploy, one SSH call and one local
+  evaluation, no build.
+  - *Running*: `VERSION_ID` and `BUILD_ID` from
+    `/run/current-system/etc/os-release` (`config.system.nixos.release` and
+    `.version`), and `nixpkgsRevision` from the current system's
+    `nixos-version --json`. A system without `nixos-version`
+    (`system.disableInstallerTools`) has no revision, which is not an error.
+  - *Evaluated*: `nix eval --json` of `config.system.nixos`, applied to its
+    `release`, `version` and `revision` (`null` when nixpkgs isn't from git).
+  - *Output*: two rows per deploy, `running` and `evaluated`, with release,
+    version and the revision to 12 characters; `--json` has the full
+    revision. A note names deploys whose two sides differ in version or (both
+    known) revision. A side that can't be read shows `unread` and a note
+    with the reason; `versions` still exits 0, as it does for any deploy.
+    The deploys half's `schema` is 2, since `nixos` lists these rows instead
+    of names.
 
 ## Order of work
 
@@ -1370,7 +1406,10 @@ to end until slice 9, and confirm-or-revert (slice 5) lands before it.
 10. **Done. Fingerprint and records read back.** The shared enumerator for `nixos:`
     inputs; `status --records`, `--changed=applied`. A VM test reads the record
     back after a deploy, and selects the deploy once its flake is edited.
-11. **`drift` and `versions`.**
+11. **Done. `drift` and `versions`.** `nix eval` of the toplevel's out path
+    against the host's running system and profile; the NixOS release and
+    nixpkgs revision, running and evaluated. The deploy VM test runs both
+    after a deploy, and sees drift once the flake evaluates to another system.
 12. **`--rollback` and `--boot`.**
 13. **`diff --save` / `deploy --saved`**, with the GC root. (The
     `kest doctor` check that `.kest/saved/` is git-ignored landed in slice 7.)

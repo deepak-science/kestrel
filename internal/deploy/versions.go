@@ -3,6 +3,7 @@ package deploy
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,12 +17,13 @@ import (
 	"text/tabwriter"
 
 	"github.com/deepak-science/kestrel/internal/config"
+	"github.com/deepak-science/kestrel/internal/nixhost"
 	"github.com/deepak-science/kestrel/internal/swoop"
 	"gopkg.in/yaml.v3"
 )
 
-// VersionsSchema is bumped when the JSON document changes incompatibly.
-const VersionsSchema = 1
+// VersionsSchema is bumped when the JSON document changes incompatibly. 2: nixos lists objects, not names.
+const VersionsSchema = 2
 
 // VersionUse is one version of a chart or image and the deploys on it.
 type VersionUse struct {
@@ -47,8 +49,53 @@ type VersionReport struct {
 	Unpinned []string `json:"unpinned"`
 	// Unrendered are helm deploys: a chart's images are known only once it is rendered, so none are listed.
 	Unrendered []string `json:"unrendered"`
-	// Nixos are nixos deploys, whose versions kest doesn't read yet.
-	Nixos []string `json:"nixos,omitempty"`
+	// Nixos is one row per nixos deploy: the release its host runs and the one its flake evaluates to.
+	Nixos []NixosVersion `json:"nixos,omitempty"`
+}
+
+// NixosVersion is a nixos deploy's NixOS release and nixpkgs revision, running and evaluated.
+// A side that couldn't be read is nil, and Errors says why.
+type NixosVersion struct {
+	Deploy    string           `json:"deploy"`
+	Target    string           `json:"target"`
+	Running   *nixhost.Release `json:"running"`
+	Evaluated *nixhost.Release `json:"evaluated"`
+	Errors    []string         `json:"errors,omitempty"`
+}
+
+// Differs reports whether both sides were read and name another release or nixpkgs revision.
+func (v NixosVersion) Differs() bool {
+	if v.Running == nil || v.Evaluated == nil {
+		return false
+	}
+	if v.Running.Version != v.Evaluated.Version {
+		return true
+	}
+	return v.Running.Revision != "" && v.Evaluated.Revision != "" && v.Running.Revision != v.Evaluated.Revision
+}
+
+// nixosVersion reads the host's current release over SSH and evaluates the flake's, without a build.
+func nixosVersion(cfg *config.Config, name string, d config.Deploy) NixosVersion {
+	v := NixosVersion{Deploy: name, Target: d.Target}
+	ctx := context.Background()
+	if t, ok := cfg.Targets[d.Target]; !ok {
+		v.Errors = append(v.Errors, fmt.Sprintf("target %q not configured", d.Target))
+	} else {
+		h := nixhost.New(t.Host)
+		h.Run = NixosRunner
+		if rel, err := h.Release(ctx); err != nil {
+			v.Errors = append(v.Errors, fmt.Sprintf("running: host %s: %s", d.Target, firstLine(err.Error())))
+		} else {
+			v.Running = &rel
+		}
+	}
+	flake, attr, _ := strings.Cut(d.Nixos, "#")
+	if rel, err := nixhost.EvalRelease(ctx, NixosRunner, cfg.ProjectDir(), cfg.ProjectPath(flake), attr); err != nil {
+		v.Errors = append(v.Errors, "evaluated: "+firstLine(err.Error()))
+	} else {
+		v.Evaluated = &rel
+	}
+	return v
 }
 
 // untagged is the version shown for an image reference with no tag or digest.
@@ -77,7 +124,7 @@ func Versions(cfg *config.Config, names []string) (VersionReport, error) {
 		}
 		switch d.Kind() {
 		case config.DeployNixos:
-			report.Nixos = append(report.Nixos, name)
+			report.Nixos = append(report.Nixos, nixosVersion(cfg, name, d))
 		case config.DeployHelm:
 			report.Unrendered = append(report.Unrendered, name)
 			version := d.Version
@@ -309,6 +356,40 @@ func PrintVersionsJSON(w io.Writer, report VersionReport) error {
 // PrintVersions writes one row per version in use, then a row for unpinned charts.
 // A skewed entry names the deploys on each version except the most common one.
 func PrintVersions(w io.Writer, report VersionReport) {
+	if len(report.Entries) > 0 || len(report.Unpinned) > 0 || len(report.Nixos) == 0 {
+		printChartsAndImages(w, report)
+		if len(report.Nixos) > 0 {
+			_, _ = fmt.Fprintln(w)
+		}
+	}
+	if len(report.Nixos) > 0 {
+		printNixosVersions(w, report.Nixos)
+	}
+}
+
+// printNixosVersions writes two rows per nixos deploy, the running system and the evaluated one.
+func printNixosVersions(w io.Writer, rows []NixosVersion) {
+	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "NIXOS\tSYSTEM\tRELEASE\tVERSION\tNIXPKGS")
+	line := func(name, side string, rel *nixhost.Release) {
+		if rel == nil {
+			_, _ = fmt.Fprintf(tw, "%s\t%s\tunread\t-\t-\n", name, side)
+			return
+		}
+		rev := "-"
+		if rel.Revision != "" {
+			rev = rel.Revision[:min(12, len(rel.Revision))]
+		}
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", name, side, rel.Release, rel.Version, rev)
+	}
+	for _, v := range rows {
+		line(v.Deploy, "running", v.Running)
+		line("", "evaluated", v.Evaluated)
+	}
+	_ = tw.Flush()
+}
+
+func printChartsAndImages(w io.Writer, report VersionReport) {
 	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "KIND\tNAME\tVERSION\tDEPLOYS\tWHERE")
 	for _, e := range report.Entries {
@@ -348,8 +429,19 @@ func VersionNotes(report VersionReport) []string {
 	if n := len(report.Unrendered); n > 0 {
 		notes = append(notes, fmt.Sprintf("not covered: images of %d helm deploy(s), which need a render: %s", n, swoop.NameList(report.Unrendered)))
 	}
-	if n := len(report.Nixos); n > 0 {
-		notes = append(notes, fmt.Sprintf("not covered: %d nixos deploy(s), whose versions are not implemented yet: %s", n, swoop.NameList(report.Nixos)))
+	var differ []string
+	for _, v := range report.Nixos {
+		if v.Differs() {
+			differ = append(differ, v.Deploy)
+		}
+	}
+	if len(differ) > 0 {
+		notes = append(notes, fmt.Sprintf("differs: %d nixos deploy(s) run another NixOS version or nixpkgs than their flake evaluates to: %s", len(differ), swoop.NameList(differ)))
+	}
+	for _, v := range report.Nixos {
+		for _, e := range v.Errors {
+			notes = append(notes, fmt.Sprintf("unread: %s: %s", v.Deploy, e))
+		}
 	}
 	return notes
 }

@@ -27,10 +27,16 @@ pkgs.testers.runNixOSTest (
               PATH=${pkgs.busybox}/bin
               mkdir -p $out/bin $out/etc/kest
               cp ${next}/etc/kest/host.json $out/etc/kest/host.json
+              ln -s ${next}/etc/os-release $out/etc/os-release
               ln -s ${next}/sw $out/sw
               printf '#!/bin/sh\nexec ${next}/bin/switch-to-configuration "$@"\n' > $out/bin/switch-to-configuration
               chmod +x $out/bin/switch-to-configuration
             ''' ];
+          };
+          # What kest versions evaluates: the release of the system it wraps.
+          nixosConfigurations.app.config.system.nixos = {
+            release = "${nodes.host.system.nixos.release}";
+            version = "${nodes.host.system.nixos.version}";
           };
         };
       }
@@ -136,6 +142,24 @@ pkgs.testers.runNixOSTest (
           client.succeed("echo '# edited' >> /root/proj/nixos/flake.nix")
           assert kest("deploy --changed=applied --list").split() == ["app"], "flake edit not selected"
           client.succeed("cp ${flake} /root/proj/nixos/flake.nix")
+
+      with subtest("drift is clean after the deploy, and drifts once the flake evaluates to another system"):
+          status, out = client.execute("cd /root/proj && HOME=/root kest drift app 2>&1")
+          assert status == 0, out
+          assert "deploy  app   CLEAN" in out, out
+          client.succeed("sed -i 's/nixos-system-app/nixos-system-app-next/' /root/proj/nixos/flake.nix")
+          status, out = client.execute("cd /root/proj && HOME=/root kest drift app 2>&1")
+          assert status == 2, out
+          assert "DRIFT" in out and f"running   {new}" in out, out
+          assert "the running system is the one the record names" in out and "git moved on" in out, out
+          client.succeed("cp ${flake} /root/proj/nixos/flake.nix")
+
+      with subtest("versions reads the running release and evaluates the flake's"):
+          doc = json.loads(kest("versions app --json"))
+          row = doc["deploys"]["nixos"][0]
+          assert row["deploy"] == "app" and not row.get("errors"), row
+          assert row["running"]["release"] == "${nodes.host.system.nixos.release}", row
+          assert row["running"]["version"] == row["evaluated"]["version"] == "${nodes.host.system.nixos.version}", row
 
       with subtest("another deploy name is refused before anything changes"):
           before = host.succeed("cat /var/lib/kest/record.json")

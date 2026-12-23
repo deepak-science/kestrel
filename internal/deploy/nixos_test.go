@@ -28,9 +28,6 @@ func TestNixos_NoClusterPath(t *testing.T) {
 	if _, err := Execute(cfg, "myapp", d, Resolution{}, ActionApply, Policy{}, nil); err == nil || !strings.Contains(err.Error(), "applied by NixosDeploy") {
 		t.Errorf("Execute: %v", err)
 	}
-	if _, err := Drift(cfg, "myapp", d, Resolution{}, Policy{}); err == nil || !strings.Contains(err.Error(), "not implemented yet") {
-		t.Errorf("Drift: %v", err)
-	}
 	if err := Snapshot(cfg, "myapp", d, Resolution{}, Policy{}, 0); err == nil || !strings.Contains(err.Error(), "kest snapshot does not apply to a nixos deploy") {
 		t.Errorf("Snapshot: %v", err)
 	}
@@ -74,14 +71,6 @@ func TestNixos_Records(t *testing.T) {
 	cfg.Deploys["myapp"] = d
 	if place, _ := PlaceRecord(cfg, "myapp"); !place.Off {
 		t.Errorf("records: false = %+v", place)
-	}
-}
-
-func TestNixos_Versions(t *testing.T) {
-	cfg := nixosFixture()
-	report, err := Versions(cfg, []string{"myapp"})
-	if err != nil || !slices.Equal(report.Nixos, []string{"myapp"}) || len(report.Entries) != 0 {
-		t.Errorf("report = %+v, %v", report, err)
 	}
 }
 
