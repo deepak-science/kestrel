@@ -204,6 +204,9 @@ func TestSwitchOutcomes(t *testing.T) {
 
 			res := startSwitch(h, to)
 			wantRec := SwitchRecord{From: from, To: to, State: StateDone, Outcome: tt.outcome, Started: h.Now(), Finished: h.Now()}
+			if tt.outcome == OutcomeRolledBack || tt.outcome == OutcomeReverted || tt.outcome == OutcomeRollbackFailed {
+				wantRec.RevertedTo = from
+			}
 			if tt.confirm {
 				awaiting := awaitingConfirm(t, h)
 				if wantAwaiting := (SwitchRecord{From: from, To: to, State: StateAwaitingConfirm, Started: h.Now()}); awaiting != wantAwaiting {
@@ -276,6 +279,9 @@ func TestSwitchRevertsWithoutConfirm(t *testing.T) {
 				t.Errorf("calls:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 			}
 			wantRec := SwitchRecord{From: from, To: to, State: StateDone, Outcome: tt.outcome, Started: h.Now(), Finished: h.Now()}
+			if tt.outcome == OutcomeRolledBack || tt.outcome == OutcomeReverted || tt.outcome == OutcomeRollbackFailed {
+				wantRec.RevertedTo = from
+			}
 			if written := readSwitchJSON(t, h); written != wantRec {
 				t.Errorf("written %+v, want %+v", written, wantRec)
 			}
@@ -503,6 +509,9 @@ func TestSwitchBoot(t *testing.T) {
 				t.Errorf("calls:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 			}
 			wantRec := SwitchRecord{From: from, To: to, State: StateDone, Outcome: tt.outcome, Started: h.Now(), Finished: h.Now(), Activation: ActivationBoot}
+			if tt.outcome == OutcomeRolledBack || tt.outcome == OutcomeReverted || tt.outcome == OutcomeRollbackFailed {
+				wantRec.RevertedTo = from
+			}
 			if written := readSwitchJSON(t, h); written != wantRec {
 				t.Errorf("written %+v, want %+v", written, wantRec)
 			}
@@ -585,5 +594,26 @@ func TestSwitchGenerationRefused(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(h.StateDir, "switch.json")); !os.IsNotExist(err) {
 		t.Errorf("switch.json written for a refused switch: %v", err)
+	}
+}
+
+// A failed --boot under rollbackOnFailure puts back the system the profile boots, which isn't the running one while an earlier --boot is pending.
+func TestSwitchBootRevertsToPendingBoot(t *testing.T) {
+	h, from, to := newFakeHost(t, hostConfig(true, "1min", "1min"))
+	pending := filepath.Join(h.StoreDir, "ccc-plain")
+	withProfile(t, h, map[int]string{41: from, 42: pending}, 42)
+	h.fail = []string{"bbb-new/bin/switch-to-configuration boot"}
+	if code := h.run([]string{"switch", "--boot", to}, nil, &bytes.Buffer{}, &bytes.Buffer{}); code != 1 {
+		t.Errorf("exit %d, want 1", code)
+	}
+	want := []string{
+		callPre, "bbb-new/sw/bin/nix-env -p " + h.Profile + " --set " + to, "bbb-new/bin/switch-to-configuration boot",
+		"bbb-new/sw/bin/nix-env -p " + h.Profile + " --switch-generation 42", "ccc-plain/bin/switch-to-configuration boot",
+	}
+	if got := h.Calls(); !reflect.DeepEqual(got, want) {
+		t.Errorf("calls:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+	if rec := readSwitchJSON(t, h); rec.Outcome != OutcomeRolledBack || rec.From != from || rec.RevertedTo != pending || rec.Restored() != pending {
+		t.Errorf("record %+v", rec)
 	}
 }

@@ -132,7 +132,7 @@ func NixosDeploy(cfg *config.Config, name string, d config.Deploy, res Resolutio
 	}
 	result, err := switchResult(name, d.Target, final)
 	if result == ResultRolledBack {
-		rec.rec.StorePath = final.From
+		rec.rec.StorePath = final.Restored()
 	}
 	if sys, sysErr := h.System(ctx); sysErr == nil && sys.Profile == rec.rec.StorePath {
 		rec.rec.Generation = sys.Generation
@@ -269,11 +269,11 @@ func switchResult(name, target string, sw activator.SwitchRecord) (string, error
 	case activator.OutcomeChecksFailed:
 		return ResultFailed, fail("kest-healthy.service failed on %s; the new system stays live (rollbackOnFailure is off)", target)
 	case activator.OutcomeRolledBack:
-		return ResultRolledBack, fail("the new system failed on %s, and rollbackOnFailure switched it back to %s; %s", target, sw.From, rollbackDataNote)
+		return ResultRolledBack, fail("the new system failed on %s, and rollbackOnFailure switched it back to %s; %s", target, sw.Restored(), rollbackDataNote)
 	case activator.OutcomeReverted:
-		return ResultRolledBack, fail("no confirm reached %s in time, so it reverted to %s; %s", target, sw.From, rollbackDataNote)
+		return ResultRolledBack, fail("no confirm reached %s in time, so it reverted to %s; %s", target, sw.Restored(), rollbackDataNote)
 	case activator.OutcomeRollbackFailed:
-		return ResultFailed, fail("switching %s back to %s failed, so it may be on either system; look at it from a console", target, sw.From)
+		return ResultFailed, fail("switching %s back to %s failed, so it may be on either system; look at it from a console", target, sw.Restored())
 	}
 	return ResultFailed, fail("the switch ended with an outcome this kest doesn't know: %q", sw.Outcome)
 }

@@ -42,6 +42,16 @@ type SwitchRecord struct {
 	Finished time.Time `json:"finished,omitzero"`
 	// Activation is "boot" for a --boot switch, which leaves the running system as it is; empty for a live switch.
 	Activation string `json:"activation,omitempty"`
+	// RevertedTo is the system a revert set the host back to: From, or for a --boot the system the profile held before.
+	RevertedTo string `json:"reverted_to,omitempty"`
+}
+
+// Restored is the system a revert put back: RevertedTo, or From from an activator that doesn't write it.
+func (r SwitchRecord) Restored() string {
+	if r.RevertedTo != "" {
+		return r.RevertedTo
+	}
+	return r.From
 }
 
 // ActivationBoot is SwitchRecord.Activation for a --boot switch.
@@ -120,10 +130,17 @@ func (h Host) Switch(to string, opts SwitchOptions, log io.Writer) (SwitchRecord
 	if err != nil {
 		return SwitchRecord{}, fmt.Errorf("reading the current system: %w", err)
 	}
-	// backGen is the profile's generation when it holds the running system. A revert moves the profile back to it
+	// A revert puts back what the switch replaced: the running system for a live switch, the profile's system for a boot,
+	// which differ while an earlier --boot is pending. It moves the profile back to backGen when that generation holds it,
 	// rather than adding a generation, so the system that failed stays out of the way of a later --rollback.
-	backGen := h.profileGeneration()
-	if held, err := filepath.EvalSymlinks(h.generationLink(backGen)); backGen > 0 && (err != nil || held != from) {
+	back, backGen := from, h.profileGeneration()
+	held, err := filepath.EvalSymlinks(h.generationLink(backGen))
+	switch {
+	case backGen == 0 || err != nil:
+		backGen = 0
+	case opts.Boot:
+		back = held
+	case held != from:
 		backGen = 0
 	}
 	verb := "switch"
@@ -154,12 +171,13 @@ func (h Host) Switch(to string, opts SwitchOptions, log io.Writer) (SwitchRecord
 		return rec, h.write(rec)
 	}
 	revert := func(outcome string) (SwitchRecord, error) {
-		step("reverting to " + from)
-		if err := setProfile(from, backGen); err != nil {
+		step("reverting to " + back)
+		rec.RevertedTo = back
+		if err := setProfile(back, backGen); err != nil {
 			step("setting the profile back: " + err.Error())
 			return done(OutcomeRollbackFailed)
 		}
-		if err := h.Run(filepath.Join(from, "bin/switch-to-configuration"), verb); err != nil {
+		if err := h.Run(filepath.Join(back, "bin/switch-to-configuration"), verb); err != nil {
 			step("switching back: " + err.Error())
 			return done(OutcomeRollbackFailed)
 		}

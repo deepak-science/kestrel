@@ -1091,7 +1091,10 @@ Settled by the slice that built them:
 - **`switch.json`** (slice 4) holds `from` and `to` (store paths), `state`
   (`switching`, `awaiting-confirm` from slice 5, then `done`), `outcome` once
   done, `started` and `finished` (UTC, RFC 3339), and from slice 12
-  `activation: "boot"` for a `--boot` switch. It is written,
+  `activation: "boot"` for a `--boot` switch, and `reverted_to` once a revert
+  ran: the system it put back, which for a `--boot` is the profile's, not
+  the running one, and which the record's `store_path` names on `rolled back`.
+  It is written,
   atomically, when the switch starts, when it starts awaiting a confirm, and
   when it ends. `switch` prints the
   final record on stdout and exits 0 only on `switched`. A path refused
@@ -1337,8 +1340,11 @@ Settled by the slice that built them:
   one is refused before the switch, with the record `failed`. The activator
   runs the pre-switch target, sets the profile and runs
   `switch-to-configuration boot`, and ends: `switched` on success, otherwise
-  `switch-failed`, or under `rollbackOnFailure` a revert (the profile set
-  back, then the running system's `switch-to-configuration boot`). There is
+  `switch-failed`, or under `rollbackOnFailure` a revert: the profile goes
+  back to the generation it was on before, with `--switch-generation`, and
+  that system's `switch-to-configuration boot` runs, so a pending boot from an
+  earlier `--boot` stays the next boot (only a profile that wasn't on a
+  generation link falls back to `--set` of the running system). There is
   no health unit, revert timer, confirm socket or `awaiting-confirm`, since
   the running system doesn't change. Everything else (owner check, scripts,
   build, fingerprint, `--confirm`) is a plain deploy's, and the record says
@@ -1357,7 +1363,7 @@ Settled by the slice that built them:
     `switch --generation <n> <path>`, checks that `system-<n>-link` resolves
     to `<path>` (refused, writing nothing, if not), and sets the profile with
     `nix-env --switch-generation <n>` instead of `--set`, as `nixos-rebuild
-    --rollback` does. Every revert does the same when the profile's
+    --rollback` does. Every revert of a live switch does the same when the profile's
     generation held the running system before the switch, and adds a
     generation with `--set` only when it didn't (a pending `--boot`). Without
     that, a revert would add a generation holding the old system, and the
