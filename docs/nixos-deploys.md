@@ -1231,7 +1231,11 @@ Settled by the slice that built them:
     that names another deploy, or whose content isn't a kest record, is
     refused unless `--take-over`; so is a read that fails. Then the record is
     swapped to `attempting` with the hash just read (or `off` with records
-    off, when one exists). A lost swap stops the deploy.
+    off, when one exists). A lost swap stops the deploy. With records off,
+    a record already this deploy's is kept with `result: off`; a takeover
+    (of another owner's record, or an unreadable one) writes a new `off`
+    record naming this deploy, with `previous_owner` when there was one, so
+    the old owner is refused next time as it would be with records on.
   - *The deploy scripts* run as for a cluster deploy, with `KEST_HOST` (the
     target's `host:`) and the target's AWS profile, and without `KUBE_CTX` or
     `KUBECONFIG`.

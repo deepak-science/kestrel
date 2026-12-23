@@ -71,7 +71,7 @@ func NixosDeploy(cfg *config.Config, name string, d config.Deploy, res Resolutio
 			case fpErr != nil:
 				return "", fmt.Errorf("%s: can't fingerprint its inputs to check them against the diff: %w", name, fpErr)
 			case fp != opts.Diffed.Fingerprint:
-				return "", fmt.Errorf("%s: its inputs changed since the diff (a deploy script wrote into them?), so the reviewed system is no longer what they build; run the diff again", name)
+				return "", fmt.Errorf("%s: its config or scripts changed since the diff (a deploy script wrote into them?), so the reviewed system may no longer be what they build; run the diff again", name)
 			}
 			rec.rec.Fingerprint = fp
 			return opts.Diffed.StorePath, nil
@@ -257,6 +257,8 @@ func startHostRecord(ctx context.Context, cfg *config.Config, name string, d con
 	}
 	r.hash = read.Hash
 	var prior *Record
+	// replacing is a --take-over of a record that is another deploy's, or unreadable.
+	replacing := false
 	if read.Hash != "" {
 		owner, mine, err := HostOwner(cfg, name, read.Content)
 		switch {
@@ -264,19 +266,29 @@ func startHostRecord(ctx context.Context, cfg *config.Config, name string, d con
 			return nil, fmt.Errorf("%s: the host's record is unreadable (%v), so it can't tell who owns %s; --take-over replaces it", name, err, d.Target)
 		case err == nil && !mine && !opts.TakeOver:
 			return nil, fmt.Errorf("%s: host %s is deployed by %s/%s; --take-over makes it this deploy's", name, d.Target, owner.Project, owner.Deploy)
+		case err != nil:
+			replacing = true
 		case err == nil && !mine:
+			replacing = true
 			r.rec.PreviousOwner = &RecordOwner{Project: owner.Project, Deploy: owner.Deploy}
-			prior = &owner
 		case err == nil:
 			prior = &owner
 		}
 	}
 
 	if !r.on {
-		if prior == nil {
+		var off Record
+		switch {
+		case replacing:
+			// The host is this deploy's from now on, so the off record names it: left naming the old owner, it would let that owner back in without --take-over.
+			previous := r.rec.PreviousOwner
+			off = newRecord(cfg, name, d, pol, nil, opts.Who, r.out)
+			off.PreviousOwner = previous
+		case prior != nil:
+			off = *prior
+		default:
 			return r, nil
 		}
-		off := *prior
 		off.Result = ResultOff
 		if err := r.write(ctx, off); err != nil {
 			return nil, fmt.Errorf("%s: records are off, and the host's record can't be marked off, so the deploy stops before changing anything: %w", name, err)
@@ -288,7 +300,7 @@ func startHostRecord(ctx context.Context, cfg *config.Config, name string, d con
 	r.rec = newRecord(cfg, name, d, pol, nil, opts.Who, r.out)
 	r.rec.Activation = "switch"
 	r.rec.PreviousOwner = previous
-	if prior != nil && previous == nil {
+	if prior != nil && !replacing {
 		// The same owner as before: its last good deploy and the owner it took over from carry on.
 		r.rec.PreviousOwner = prior.PreviousOwner
 		r.rec.LastOK = prior.LastOK

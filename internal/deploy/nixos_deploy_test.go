@@ -498,7 +498,7 @@ func TestNixosDeploy_Confirmed(t *testing.T) {
 	writeScript(t, cfg, "scripts/pre.sh", "echo '# changed' >> scripts/post.sh\n")
 	f = &fakeHost{}
 	_, err = runNixosDeploy(t, f, cfg, NixosApply{Diffed: &ExecResult{StorePath: builtSys, Fingerprint: fp}})
-	if err == nil || !strings.Contains(err.Error(), "its inputs changed since the diff") {
+	if err == nil || !strings.Contains(err.Error(), "its config or scripts changed since the diff") {
 		t.Errorf("err = %v", err)
 	}
 	if steps := strings.Join(f.steps, ","); strings.Contains(steps, "start") || results(f.writes) != "attempting,failed" {
@@ -521,5 +521,43 @@ func TestNixosDeploy_RecordRequest(t *testing.T) {
 	}
 	if b, err := base64.StdEncoding.DecodeString(first.Content); err != nil || !strings.Contains(string(b), `"result":"attempting"`) {
 		t.Errorf("content %q: %v", b, err)
+	}
+}
+
+// A takeover with records off still makes the host this deploy's: the off record names it, so the old owner is refused next time.
+func TestNixosDeploy_RecordsOffTakeOver(t *testing.T) {
+	other := []byte(`{"schema":1,"project":"other","deploy":"theirs","result":"ok"}`)
+	for name, tc := range map[string]struct {
+		record   []byte
+		previous *RecordOwner
+	}{
+		"other owner": {other, &RecordOwner{Project: "other", Deploy: "theirs"}},
+		"unreadable":  {[]byte("{"), nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeHost{record: tc.record, hash: activator.HashRecord(tc.record)}
+			cfg := hostProject(t, "    records: false\n")
+			if _, err := runNixosDeploy(t, f, cfg, NixosApply{TakeOver: true}); err != nil {
+				t.Fatal(err)
+			}
+			if got := results(f.writes); got != "off" {
+				t.Fatalf("writes %s", got)
+			}
+			w := f.writes[0]
+			if w.Project != "shop" || w.Deploy != "myapp" || w.Target != "app-vm" {
+				t.Errorf("off record names %s/%s", w.Project, w.Deploy)
+			}
+			if (w.PreviousOwner == nil) != (tc.previous == nil) || (w.PreviousOwner != nil && *w.PreviousOwner != *tc.previous) {
+				t.Errorf("previous_owner %+v, want %+v", w.PreviousOwner, tc.previous)
+			}
+			if _, mine, err := HostOwner(cfg, "myapp", f.record); err != nil || !mine {
+				t.Errorf("the host isn't this deploy's after the takeover: %v", err)
+			}
+			other := *cfg
+			other.Project = "other"
+			if _, mine, _ := HostOwner(&other, "theirs", f.record); mine {
+				t.Error("the old owner still passes the owner check")
+			}
+		})
 	}
 }
