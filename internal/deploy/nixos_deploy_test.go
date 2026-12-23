@@ -30,19 +30,24 @@ type fakeHost struct {
 	busy bool
 	// dropPolls is how many polls after the start fail as unreachable.
 	dropPolls int
-	// confirmFails is a confirm that doesn't get through.
-	confirmFails bool
+	// confirmFails is how many confirms don't get through; confirmRejected is a host that refuses every confirm.
+	confirmFails    int
+	confirmRejected bool
+	// timerAfter is how many awaiting-confirm polls pass before the revert timer wins; 0 is never.
+	timerAfter int
 	// overtake is another deploy writing the record while this one runs.
 	overtake    bool
 	buildFails  bool
 	recordFails bool
 
-	steps   []string
-	writes  []Record
-	stdins  []string
-	phase   int
-	started time.Time
-	confirm int
+	steps     []string
+	writes    []Record
+	stdins    []string
+	phase     int
+	started   time.Time
+	confirm   int
+	confirmed bool
+	awaited   int
 }
 
 func (f *fakeHost) reply(step, out string) (nixhost.Output, error) {
@@ -106,10 +111,13 @@ func (f *fakeHost) Run(_ context.Context, c nixhost.Cmd) (nixhost.Output, error)
 		return f.poll()
 	case strings.Contains(line, "kest-activate confirm"):
 		f.confirm++
-		if f.confirmFails {
+		if f.confirm <= f.confirmFails {
 			return f.fail("confirm", 255, "ssh: connect to host myapp-vm port 22: Connection timed out")
 		}
-		f.phase = 3
+		if f.confirmRejected {
+			return f.fail("confirm", 1, "kest-activate: no switch is awaiting a confirm for "+builtSys)
+		}
+		f.phase, f.confirmed = 3, true
 		return f.reply("confirm", f.switchRecord(activator.StateDone, f.outcome))
 	case strings.Contains(line, "readlink"):
 		return f.reply("system", liveSys+"\n"+builtSys+"\nsystem-42-link\n")
@@ -139,7 +147,8 @@ func (f *fakeHost) poll() (nixhost.Output, error) {
 		f.phase = 2
 		return step(true, f.switchRecord(activator.StateSwitching, ""), "kest-activate: switch-to-configuration switch\n")
 	case 2:
-		if f.awaits && f.confirm == 0 {
+		if f.awaits && !f.confirmed && (f.timerAfter == 0 || f.awaited < f.timerAfter) {
+			f.awaited++
 			return step(true, f.switchRecord(activator.StateAwaitingConfirm, ""), "kest-activate: awaiting-confirm\n")
 		}
 		f.phase = 4
@@ -264,7 +273,7 @@ func TestNixosDeploy_Outcomes(t *testing.T) {
 		"pre-switch failed": {&fakeHost{outcome: activator.OutcomePreSwitchFailed}, ResultFailed, builtSys, "kest-pre-switch.target failed on app-vm, so nothing was switched"},
 		"switch failed":     {&fakeHost{outcome: activator.OutcomeSwitchFailed, awaits: true}, ResultFailed, builtSys, "switch-to-configuration failed on app-vm"},
 		"rolled back":       {&fakeHost{outcome: activator.OutcomeRolledBack}, ResultRolledBack, liveSys, "rollbackOnFailure switched it back to " + liveSys + "; a rollback never restores data"},
-		"reverted":          {&fakeHost{outcome: activator.OutcomeReverted, awaits: true, confirmFails: true}, ResultRolledBack, liveSys, "no confirm reached app-vm in time, so it reverted to " + liveSys},
+		"reverted":          {&fakeHost{outcome: activator.OutcomeReverted, awaits: true, confirmFails: 99, timerAfter: 3}, ResultRolledBack, liveSys, "no confirm reached app-vm in time, so it reverted to " + liveSys},
 		"rollback failed":   {&fakeHost{outcome: activator.OutcomeRollbackFailed}, ResultFailed, builtSys, "may be on either system"},
 		"unknown outcome":   {&fakeHost{outcome: "exploded"}, ResultFailed, builtSys, `an outcome this kest doesn't know: "exploded"`},
 	} {
@@ -281,11 +290,37 @@ func TestNixosDeploy_Outcomes(t *testing.T) {
 	}
 }
 
-// A confirm that doesn't get through leaves the outcome to the host, read from switch.json.
+// A confirm that doesn't get through is retried while the switch awaits it; once the timer wins, the outcome is the host's.
 func TestNixosDeploy_ConfirmFails(t *testing.T) {
-	f := &fakeHost{outcome: activator.OutcomeReverted, awaits: true, confirmFails: true}
+	f := &fakeHost{outcome: activator.OutcomeReverted, awaits: true, confirmFails: 99, timerAfter: 3}
 	out, _ := runNixosDeploy(t, f, hostProject(t, ""), NixosApply{})
-	if !strings.Contains(out, "warning: confirm: ssh could not reach the host") || f.confirm != 1 {
+	if strings.Count(out, "warning: confirm: ssh could not reach the host") != 1 || f.confirm != 3 {
+		t.Errorf("confirms %d, output:\n%s", f.confirm, out)
+	}
+}
+
+func TestNixosDeploy_ConfirmRetried(t *testing.T) {
+	f := &fakeHost{outcome: activator.OutcomeSwitched, awaits: true, confirmFails: 1}
+	out, err := runNixosDeploy(t, f, hostProject(t, ""), NixosApply{})
+	if err != nil {
+		t.Fatalf("err = %v, output:\n%s", err, out)
+	}
+	if f.confirm != 2 || !strings.Contains(out, "retrying while the switch awaits it") {
+		t.Errorf("confirms %d, output:\n%s", f.confirm, out)
+	}
+	if final := f.writes[len(f.writes)-1]; final.Result != ResultOK || final.StorePath != builtSys {
+		t.Errorf("final record %s %s", final.Result, final.StorePath)
+	}
+}
+
+// A confirm the host refuses is not retried.
+func TestNixosDeploy_ConfirmRejected(t *testing.T) {
+	f := &fakeHost{outcome: activator.OutcomeReverted, awaits: true, confirmRejected: true, timerAfter: 3}
+	out, err := runNixosDeploy(t, f, hostProject(t, ""), NixosApply{})
+	if err == nil || !strings.Contains(err.Error(), "no confirm reached app-vm in time") {
+		t.Errorf("err = %v", err)
+	}
+	if f.confirm != 1 || !strings.Contains(out, "warning: confirm: ") {
 		t.Errorf("confirms %d, output:\n%s", f.confirm, out)
 	}
 }
