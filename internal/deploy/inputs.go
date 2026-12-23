@@ -168,7 +168,7 @@ func (in inputs) files() ([]inputFile, error) {
 }
 
 // flakeRoot is the directory Nix copies for the flake at dir: the root of the git work tree holding it, which the flake can import from with ../, or dir itself outside git.
-// The root is dir with git's prefix stripped rather than --show-toplevel, so it is spelled as dir is even with a symlink above the work tree.
+// The root is dir with git's prefix stripped rather than --show-toplevel, so it is spelled as dir is even with a symlink above the work tree; a symlink inside it is refused.
 func flakeRoot(dir string) (root string, inGit bool, err error) {
 	info, err := os.Stat(dir)
 	if err != nil {
@@ -177,7 +177,7 @@ func flakeRoot(dir string) (root string, inGit bool, err error) {
 	if !info.IsDir() {
 		return "", false, fmt.Errorf("flake path %s is not a directory", dir)
 	}
-	cmd := exec.Command("git", "rev-parse", "--is-inside-work-tree", "--show-prefix")
+	cmd := exec.Command("git", "rev-parse", "--is-inside-work-tree", "--show-toplevel", "--show-prefix")
 	cmd.Dir = dir
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
@@ -190,15 +190,29 @@ func flakeRoot(dir string) (root string, inGit bool, err error) {
 		}
 		return "", false, fmt.Errorf("finding the git work tree of flake %s: %w: %s", dir, err, strings.TrimSpace(stderr.String()))
 	}
-	inside, prefix, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
-	if inside != "true" {
+	lines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
+	if len(lines) < 2 || lines[0] != "true" {
 		return "", false, fmt.Errorf("flake %s is inside a git directory but not in a work tree", dir)
+	}
+	toplevel, prefix := lines[1], ""
+	if len(lines) > 2 {
+		prefix = lines[2]
 	}
 	root = dir
 	if prefix = strings.Trim(prefix, "/"); prefix != "" {
 		for range strings.Split(prefix, "/") {
 			root = filepath.Dir(root)
 		}
+	}
+	// git's prefix is of the resolved path, so a symlink inside the work tree makes the count wrong.
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", false, err
+	}
+	if top, err := filepath.EvalSymlinks(toplevel); err != nil {
+		return "", false, err
+	} else if resolved != top {
+		return "", false, fmt.Errorf("flake path %s crosses a symlink inside its git work tree %s, which can't be fingerprinted: don't use symlinks for deploy inputs", dir, toplevel)
 	}
 	return root, true, nil
 }

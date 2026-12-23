@@ -412,3 +412,37 @@ func TestSelect_ChangedAppliedHost(t *testing.T) {
 		t.Errorf("notes = %s", notes)
 	}
 }
+
+// git's prefix is of the resolved path, so a flake path through a symlink inside the work tree is refused rather than given the wrong root, here the repository around it.
+func TestFingerprint_NixosFlakeSymlinkInsideWorkTree(t *testing.T) {
+	cfg := hostProject(t, "")
+	dir := cfg.ProjectDir()
+	outer := filepath.Dir(dir)
+	if err := os.WriteFile(filepath.Join(outer, "outer.txt"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitOuter := gitIn(t, outer)
+	gitOuter("init", "-q")
+	gitOuter("add", "outer.txt")
+	gitOuter("commit", "-q", "-m", "outer")
+
+	writeScript(t, cfg, "real/sub/flake.nix", "{ outputs = _: { }; }\n")
+	if err := os.RemoveAll(filepath.Join(dir, "nixos")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real/sub", filepath.Join(dir, "nixos")); err != nil {
+		t.Fatal(err)
+	}
+	git := gitIn(t, dir)
+	git("init", "-q")
+	git("add", ".")
+	git("commit", "-q", "-m", "init")
+
+	_, err := nixosFingerprint(cfg, "myapp")
+	if err == nil || !strings.Contains(err.Error(), "crosses a symlink inside its git work tree") {
+		t.Errorf("fingerprint error = %v, want the symlink refused", err)
+	}
+	if _, err := changedDeploys(cfg, nil, nil, false, []string{"myapp"}, nil); err == nil {
+		t.Error("--changed selected through a symlink inside the work tree")
+	}
+}

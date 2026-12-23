@@ -1304,7 +1304,9 @@ Settled by the slice that built them:
   selects on, so any changed file under it selects the deploy; that includes
   an untracked one, which the fingerprint leaves out, and errs toward
   selecting. A flake directory that is a symlink, or sits behind one, is
-  refused by `--changed` as any symlinked input is.
+  refused by `--changed` as any symlinked input is; one whose path crosses a
+  symlink inside its work tree is refused by the fingerprint too, since git
+  would then place the work tree's root wrongly.
 - **Reading the record back** (slice 10), for `status --records` and
   `--changed=applied`, is the activator probe and `record --read`, over the
   same runner and SSH options as `diff`. A record that is missing, another
