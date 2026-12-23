@@ -39,6 +39,8 @@ type Item struct {
 	Error   string   `json:"error,omitempty"`
 	// Ignored lists what drift.ignore left out of a deploy's check. It never makes an item drift.
 	Ignored []string `json:"ignored,omitempty"`
+	// RebootPending is a clean nixos deploy whose host runs the evaluated system only after a reboot.
+	RebootPending bool `json:"reboot_pending,omitempty"`
 }
 
 // Sweep checks roots and deploys. The zero value is the `kest drift` posture; Ambient is kestci's.
@@ -199,16 +201,19 @@ func (s Sweep) checkDeploy(name string) Item {
 		return it
 	}
 	it.Target = d.Target
+	var rep deploy.DriftReport
+	var err error
 	if d.Kind() == config.DeployNixos {
-		it.Status, it.Summary = Skipped, deploy.NotYet(name, "drift").Error()
-		return it
+		// A host target has no cluster to resolve.
+		rep, err = deploy.NixosDrift(s.Cfg, name, d)
+	} else {
+		var res deploy.Resolution
+		if res, err = deploy.Resolve(s.Cfg, d.Target); err != nil {
+			it.Status, it.Error = Error, err.Error()
+			return it
+		}
+		rep, err = deploy.Drift(s.Cfg, name, d, res, deploy.Policy{Ambient: s.Ambient, DriftIgnore: s.Ignore[name]})
 	}
-	res, err := deploy.Resolve(s.Cfg, d.Target)
-	if err != nil {
-		it.Status, it.Error = Error, err.Error()
-		return it
-	}
-	rep, err := deploy.Drift(s.Cfg, name, d, res, deploy.Policy{Ambient: s.Ambient, DriftIgnore: s.Ignore[name]})
 	it.Ignored = rep.Ignored
 	switch {
 	case err != nil:
@@ -216,7 +221,7 @@ func (s Sweep) checkDeploy(name string) Item {
 	case rep.Drift:
 		it.Status, it.Details = Drift, rep.Details
 	default:
-		it.Status = Clean
+		it.Status, it.Details, it.RebootPending = Clean, rep.Details, rep.RebootPending
 	}
 	return it
 }
@@ -271,7 +276,11 @@ func PrintTable(w io.Writer, items []Item) {
 				lines = append(lines, note)
 			}
 		}
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", it.Kind, it.Name, strings.ToUpper(it.Status), lines[0])
+		status := strings.ToUpper(it.Status)
+		if it.RebootPending {
+			status += " (reboot pending)"
+		}
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", it.Kind, it.Name, status, lines[0])
 		for _, l := range lines[1:] {
 			_, _ = fmt.Fprintf(tw, "\t\t\t%s\n", l)
 		}

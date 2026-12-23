@@ -139,3 +139,56 @@ func TestGenerations(t *testing.T) {
 		t.Error("garbage: no error")
 	}
 }
+
+func TestEvalOutPath(t *testing.T) {
+	f := ok(sysB)
+	got, err := EvalOutPath(context.Background(), f, "/src/proj", "/src/proj/nixos", "myapp-vm")
+	if err != nil || got != sysB {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	c := f.calls[0]
+	want := []string{"--extra-experimental-features", "nix-command flakes", "eval", "--no-write-lock-file", "--raw", `/src/proj/nixos#nixosConfigurations."myapp-vm".config.system.build.toplevel.outPath`}
+	if c.Name != "nix" || !slices.Equal(c.Args, want) || c.Dir != "/src/proj" {
+		t.Errorf("ran %+v", c)
+	}
+	if _, err := EvalOutPath(context.Background(), ok("«derivation»"), "", "x", "y"); err == nil {
+		t.Error("no store path: no error")
+	}
+	if _, err := EvalOutPath(context.Background(), exit(1, "error: attribute 'y' missing"), "", "x", "y"); err == nil || !strings.Contains(err.Error(), "attribute 'y' missing") {
+		t.Errorf("failed eval: %v", err)
+	}
+}
+
+func TestEvalRelease(t *testing.T) {
+	f := ok(`{"release":"26.11","revision":null,"version":"26.11pre-git"}`)
+	got, err := EvalRelease(context.Background(), f, "/src/proj", "/src/proj/nixos", "myapp-vm")
+	if err != nil || got != (Release{Release: "26.11", Version: "26.11pre-git"}) {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	args := strings.Join(f.calls[0].Args, " ")
+	if !strings.Contains(args, `eval --no-write-lock-file --json /src/proj/nixos#nixosConfigurations."myapp-vm".config.system.nixos --apply`) {
+		t.Errorf("ran %s", args)
+	}
+	if _, err := EvalRelease(context.Background(), ok("{}"), "", "x", "y"); err == nil {
+		t.Error("no release: no error")
+	}
+}
+
+func TestHostRelease(t *testing.T) {
+	f := ok("\"26.11\"\n26.11.20261201.abc1234\n{\"nixosVersion\":\"26.11.20261201.abc1234\",\"nixpkgsRevision\":\"abc1234\"}\n")
+	got, err := Host{Dest: "myapp-vm", Run: f}.Release(context.Background())
+	if err != nil || got != (Release{Release: "26.11", Version: "26.11.20261201.abc1234", Revision: "abc1234"}) {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if c := f.calls[0]; c.Name != "ssh" || !strings.Contains(strings.Join(c.Args, " "), "/run/current-system/etc/os-release") {
+		t.Errorf("ran %+v", c)
+	}
+	// No nixos-version in the system: the release without a revision.
+	got, err = Host{Dest: "myapp-vm", Run: ok("26.11\n26.11.20261201.abc1234\n\n")}.Release(context.Background())
+	if err != nil || got.Revision != "" || got.Version != "26.11.20261201.abc1234" {
+		t.Errorf("got %+v, %v", got, err)
+	}
+	if _, err := (Host{Dest: "myapp-vm", Run: ok("\n")}).Release(context.Background()); err == nil {
+		t.Error("no os-release: no error")
+	}
+}

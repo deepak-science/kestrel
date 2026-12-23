@@ -29,6 +29,7 @@ check failed, the same contract as `plan -detailed-exitcode`.
 | | `helm upgrade --install --dry-run=server`, then the two manifest checks on its output | live objects differ from the rendered chart, or a hand-run kubectl command owns a field the chart doesn't set |
 | | `helm get manifest` | the release has an object the chart no longer renders |
 | manifest deploy with an inventory | the deploy's record, and a `kubectl get` per object it no longer holds | an object it applied is gone from git and still on the cluster |
+| nixos deploy | `nix eval` of the system's out path, and `readlink` of `/run/current-system` and the system profile over SSH | the host neither runs nor boots the evaluated system |
 | each target | `kubectl get configmaps -A -l kest/record=true`, and helm release labels in the namespaces helm deploys use | a record has no deploy in `.kestconfig` behind it |
 
 Plans skip the state lock, so a sweep never blocks a real apply. Their output
@@ -95,6 +96,32 @@ How far the orphan search reaches depends on what the identity may read:
 - A target that no deploy names any more isn't searched.
 
 Both checks only report. Nothing in a sweep deletes anything.
+
+### NixOS deploys
+
+A [`nixos:` deploy](nixos-deploys.md) is checked against its host, not a
+cluster. kest evaluates the system's store path from the flake without
+building it (`nix eval --raw <flake>#nixosConfigurations.<name>.config.system.build.toplevel.outPath`),
+then reads `/run/current-system` and the system profile over SSH:
+
+```
+deploy  appliance  CLEAN (reboot pending)  the system profile boots it; the host runs /nix/store/…-nixos-system-app-vm
+deploy  kiosk      DRIFT                   evaluated /nix/store/…-nixos-system-kiosk
+                                           running   /nix/store/…-nixos-system-kiosk
+                                           the running system is the one the record names (3f2a9c1 at 2026-01-15T10:04:05Z): git moved on
+```
+
+- **`CLEAN`**: the host runs the evaluated system. If the profile boots
+  another one, the detail says so.
+- **`CLEAN (reboot pending)`**: the profile boots the evaluated system but the
+  host still runs another, as after `nixos-rebuild boot`. It counts as clean.
+- **`DRIFT`**: neither. The detail gives the paths, and says whether the
+  running system is the one the host's record names (git moved on since the
+  last deploy) or not (someone rebuilt the host by hand).
+
+The evaluation fetches every flake input, so a sweep needs the same access to
+them that a build does. A host's record is its own deploy's, so a host target
+isn't searched for orphans.
 
 ## Narrowing a sweep
 
@@ -252,6 +279,7 @@ ambient credentials like the rest of kestci; a fresh checkout needs `--init`.
 - `generated_at` is UTC. `commit` is the checked-out `HEAD`, absent outside a git repo; it says nothing about uncommitted changes.
 - `target` is a deploy's target, or the target a root is bound to under `roots:`; absent for an unbound root.
 - `status` is `clean`, `drift`, `error` or `skipped`. `details` lines are for people: their wording isn't covered by `schema`.
+- `reboot_pending` is `true` on a clean nixos deploy whose host boots the evaluated system but doesn't run it yet.
 - `ignored` lists what `drift.ignore` left out of a helm deploy's check; like `details`, its wording is for people.
 
 Before 1.5 `--json` printed the `items` array alone.

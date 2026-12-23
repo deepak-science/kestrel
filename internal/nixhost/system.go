@@ -2,6 +2,7 @@ package nixhost
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"path"
 	"regexp"
@@ -151,4 +152,74 @@ func (h Host) Generations(ctx context.Context) ([]Generation, error) {
 	}
 	slices.SortFunc(gens, func(a, b Generation) int { return a.Number - b.Number })
 	return gens, nil
+}
+
+// configAttr is the installable for an attribute of a nixosConfiguration: <flake dir>#nixosConfigurations."<name>".config.<attr>.
+func configAttr(flakeDir, name, attr string) string {
+	return fmt.Sprintf("%s#nixosConfigurations.%q.config.%s", flakeDir, name, attr)
+}
+
+// EvalOutPath evaluates a nixosConfiguration's system out path on this machine, without building it.
+// Evaluation still fetches the flake's inputs, but never writes a flake.lock into the work tree.
+func EvalOutPath(ctx context.Context, r Runner, dir, flakeDir, name string) (string, error) {
+	args := append(append([]string{}, nixFeatures...), "eval", "--no-write-lock-file", "--raw", configAttr(flakeDir, name, "system.build.toplevel.outPath"))
+	out, err := r.Run(ctx, Cmd{Name: "nix", Args: args, Dir: dir})
+	if err != nil {
+		return "", fmt.Errorf("nix eval: %s", runner.ErrorExcerpt(out.Stderr, err))
+	}
+	p := strings.TrimSpace(out.Stdout)
+	if !IsStorePath(p) {
+		return "", fmt.Errorf("nix eval printed no store path: %q", p)
+	}
+	return p, nil
+}
+
+// Release is a NixOS system's version: config.system.nixos's release (26.11) and version (26.11.20261201.abc1234),
+// and the nixpkgs revision it was built from, empty when that isn't known.
+type Release struct {
+	Release  string `json:"release"`
+	Version  string `json:"version"`
+	Revision string `json:"revision,omitempty"`
+}
+
+// EvalRelease evaluates a nixosConfiguration's release on this machine, without building it.
+func EvalRelease(ctx context.Context, r Runner, dir, flakeDir, name string) (Release, error) {
+	args := append(append([]string{}, nixFeatures...), "eval", "--no-write-lock-file", "--json", configAttr(flakeDir, name, "system.nixos"),
+		"--apply", "n: { inherit (n) release version; revision = n.revision or null; }")
+	out, err := r.Run(ctx, Cmd{Name: "nix", Args: args, Dir: dir})
+	if err != nil {
+		return Release{}, fmt.Errorf("nix eval: %s", runner.ErrorExcerpt(out.Stderr, err))
+	}
+	var rel Release
+	if err := json.Unmarshal([]byte(out.Stdout), &rel); err != nil || rel.Release == "" {
+		return Release{}, fmt.Errorf("nix eval: unreadable release %q", strings.TrimSpace(out.Stdout))
+	}
+	return rel, nil
+}
+
+// Release reads the current system's release from its os-release, and the nixpkgs revision from its nixos-version, which a system with
+// system.disableInstallerTools lacks.
+func (h Host) Release(ctx context.Context) (Release, error) {
+	// One line per key, whatever order os-release lists them in.
+	script := fmt.Sprintf(`f=%[1]s/etc/os-release; printf '%%s\n' "$(sed -n 's/^VERSION_ID=//p' $f)" "$(sed -n 's/^BUILD_ID=//p' $f)"; %[1]s/sw/bin/nixos-version --json 2>/dev/null || echo`, currentSystem)
+	out, err := h.SSH(ctx, "sh", "-c", script)
+	if err != nil {
+		return Release{}, err
+	}
+	lines := strings.Split(strings.TrimSuffix(out.Stdout, "\n"), "\n")
+	if len(lines) != 3 || lines[0] == "" {
+		return Release{}, fmt.Errorf("reading the host's release: unexpected output %q", strings.TrimSpace(out.Stdout))
+	}
+	unquote := func(s string) string { return strings.Trim(s, `"'`) }
+	rel := Release{Release: unquote(lines[0]), Version: unquote(lines[1])}
+	if strings.TrimSpace(lines[2]) != "" {
+		var v struct {
+			NixpkgsRevision string `json:"nixpkgsRevision"`
+		}
+		if err := json.Unmarshal([]byte(lines[2]), &v); err != nil {
+			return Release{}, fmt.Errorf("nixos-version --json: unreadable output %q", lines[2])
+		}
+		rel.Revision = v.NixpkgsRevision
+	}
+	return rel, nil
 }
