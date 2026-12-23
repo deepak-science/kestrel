@@ -9,7 +9,9 @@ var diffCmd = &cobra.Command{
 	Use:   "diff [app] [-- extra args]",
 	Short: "Preview what deploy would change (kubectl diff / helm --dry-run), read-only",
 	Long: `Show what deploying an app would change, without applying anything: kubectl
-diff for a manifest deploy, helm upgrade --dry-run for a helm deploy. The same
+diff for a manifest deploy, helm upgrade --dry-run for a helm deploy, and for a
+nixos deploy a build, a copy to the host, its closure diff and
+switch-to-configuration dry-activate. The same
 as kest deploy --diff, with deploy's selection: an app, --all, --target or
 --changed. Guards don't apply, since nothing is written.
 Args after -- are passed through to helm/kubectl.`,

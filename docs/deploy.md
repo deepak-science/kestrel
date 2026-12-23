@@ -78,12 +78,12 @@ nothing and pass. The helm keys (`repo`, `version`, `release_name`, `set`,
 `values`) are refused on a manifest deploy, since kubectl applies the
 manifests as they are.
 
-### NixOS hosts (`nixos:` and `host:`): config and doctor only so far
+### NixOS hosts (`nixos:` and `host:`): config, doctor and diff so far
 
 A third deploy kind, for a single-use appliance host whose system is a NixOS
 flake, is being built in slices ([nixos-deploys.md](nixos-deploys.md)). Today
 kest reads and checks the config, lists the deploy, checks the host with
-`kest doctor`, and refuses to act on it:
+`kest doctor`, and diffs it with `kest diff`, but refuses to deploy it:
 
 ```yaml
 targets:
@@ -108,11 +108,29 @@ deploys:
 - `removed:` and `drift.ignore` refuse a `nixos:` deploy (and `removed:` a
   host target); `drift.exclude_deploys` takes one.
 - `kest list` shows it with KIND `nixos` and RECORD `host`. Named on its own,
-  `diff` and `deploy` say "not implemented yet" and `snapshot` refuses it. In
-  a batch (`--all`, `--changed`, a glob) all three skip it and go on, so the
-  batch still exits 0. A drift sweep marks it skipped; `versions` lists it as
-  not covered. Its record reads as unknown, so `--changed=applied` always
-  selects it, and the batch skips it.
+  `deploy` (and `deploy --confirm`) says "not implemented yet" and `snapshot`
+  refuses it. In a batch (`--all`, `--changed`, a glob) both skip it and go
+  on, so the batch still exits 0. A drift sweep marks it skipped; `versions`
+  lists it as not covered. Its record reads as unknown, so `--changed=applied`
+  always selects it, and a deploy batch skips it.
+- `kest diff` (and `kestci deploy --diff`) on a `nixos:` deploy, alone or in a
+  batch:
+  1. checks the host's `kest-activate` protocol, and warns when the host's
+     record names another owner;
+  2. builds `<flake>#nixosConfigurations."<name>".config.system.build.toplevel`
+     on the machine running kest, and refuses a system that doesn't import
+     `kest.nixosModules.host`;
+  3. stops when that is the host's `/run/current-system`, which already holds
+     it: with **no changes** when the system profile is the same path or the
+     host has none, otherwise noting that a deploy resets the boot profile to
+     it;
+  4. otherwise copies the closure to the host (`nix copy --no-check-sigs --to
+     ssh-ng://<host>`), and prints `nix store diff-closures` from the current
+     system and the new system's `switch-to-configuration dry-activate`, run as
+     root through `sudo systemd-run`.
+
+  It exits 0 with or without changes. The copy writes to the host's store but
+  changes nothing that runs; the paths are garbage for the host's `nix.gc`.
 - Commands that need a cluster (`exec`, `terraform -e`, `profile use` /
   `set` / `export`, a `roots:` binding) refuse a host target by name, and
   `profile use`'s picker leaves host targets out.

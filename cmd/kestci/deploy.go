@@ -117,7 +117,11 @@ func ciDeploySingleApp(name string, extra []string) error {
 		return err
 	}
 	if d.Kind() == config.DeployNixos {
-		return deploy.NotYet(name, "diff and deploy")
+		if !deployDiff {
+			return deploy.NotYet(name, "deploy")
+		}
+		_, err := deploy.NixosDiff(cfg, name, d, deploy.Policy{Ambient: true, PrintContext: true})
+		return err
 	}
 	// Before the record, snapshot and scripts, so a bad name stops the deploy while nothing has changed.
 	_, only, err := deploy.NarrowManifests(cfg, name, d, deployOnly)
@@ -221,8 +225,10 @@ func ciDeployBatch(sel cli.PickedDeploys, extra []string) error {
 		removals = cfg.RemovedFor("", deploySel.Target)
 	}
 	_, err := deploy.RunBatch(os.Stderr, deploy.DeploySteps(names, func(name string) error {
-		if err := deploy.SkipNotYet(cfg, name, "diff and deploy"); err != nil {
-			return err
+		if !deployDiff {
+			if err := deploy.SkipNotYet(cfg, name, "deploy"); err != nil {
+				return err
+			}
 		}
 		return ciDeploySingleApp(name, extra)
 	}), deploy.RemovalSteps(removals, ciRemoveEntry))

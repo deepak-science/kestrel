@@ -89,6 +89,10 @@ type ExecResult struct {
 	Applied []ObjectRef
 	// Prune is what a manifest diff found the deploy would prune.
 	Prune Pruning
+	// Unchanged is a diff's finding that applying would change nothing. Helm's dry-run can't tell, so it is never set for helm.
+	Unchanged bool
+	// StorePath is the system a nixos diff built.
+	StorePath string
 }
 
 // Inventory is Applied, or nil for a deploy that ended before it produced a result.
@@ -129,7 +133,10 @@ func Execute(cfg *config.Config, name string, d config.Deploy, res Resolution, a
 		return nil, err
 	}
 	if d.Kind() == config.DeployNixos {
-		return nil, NotYet(name, "diff and deploy")
+		if action == ActionDiff {
+			return NixosDiff(cfg, name, d, pol)
+		}
+		return nil, NotYet(name, "deploy")
 	}
 	d, _, err := NarrowManifests(cfg, name, d, pol.Only)
 	if err != nil {
@@ -200,6 +207,7 @@ func Execute(cfg *config.Config, name string, d config.Deploy, res Resolution, a
 			}
 			PrintPrunePlan(pol.stdout(), out.Prune)
 		}
+		out.Unchanged = result.ExitCode == 0 && out.Prune.Pending() == 0
 		return out, nil
 	}
 	if err != nil {

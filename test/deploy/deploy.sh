@@ -362,10 +362,14 @@ sed -i 's|^deploys:$|&\n  myapp:\n    nixos: nixos#myapp-vm\n    target: app-vm|
 out=$(cd "$proj" && "$KEST" list 2>&1 || true)
 assert_contains "list shows KIND nixos, the host target and the flake ref" "myapp" "$(grep -E 'myapp +nixos +app-vm +- +nixos#myapp-vm' <<<"$out")"
 out=$(cd "$proj" && "$KEST" deploy myapp --force 2>&1) && rc=0 || rc=$?
-assert_contains "deploy refuses a nixos deploy" "myapp: diff and deploy on a nixos deploy: not implemented yet" "$out"
+assert_contains "deploy refuses a nixos deploy" "myapp: deploy on a nixos deploy: not implemented yet" "$out"
 assert_contains "and exits non-zero" "rc=1" "rc=$rc"
-out=$(cd "$proj" && "$KEST" diff --all --target app-vm 2>&1 || true)
-assert_contains "--target selects the host's nixos deploy" "myapp: diff and deploy on a nixos deploy: not implemented yet" "$out"
+out=$(cd "$proj" && "$KEST" deploy myapp --confirm 2>&1 || true)
+assert_contains "--confirm is a deploy, so it refuses too" "myapp: deploy on a nixos deploy: not implemented yet" "$out"
+# No ssh in the sandbox, so the diff stops at its first step, the activator probe.
+out=$(cd "$proj" && "$KEST" diff --all --target app-vm 2>&1) && rc=0 || rc=$?
+assert_contains "--target selects the host's nixos deploy, and diff probes the host" "error: myapp: host app-vm: ssh could not reach the host" "$out"
+assert_contains "and the batch fails" "rc=1" "rc=$rc"
 assert_not_contains "nothing reaches kubectl" "KUBECTL" "$out"
 out=$(cd "$proj" && "$KEST" deploy myapp --wait-timeout=5m 2>&1 || true)
 assert_contains "a tuning flag the kind refuses names it" "myapp: --wait-timeout does not apply to a nixos deploy" "$out"
@@ -377,15 +381,17 @@ out=$(cd "$proj" && "$KEST" snapshot --all --target app-vm 2>&1) && rc=0 || rc=$
 assert_contains "a snapshot batch skips a nixos deploy" "skipped   myapp: kest snapshot does not apply to a nixos deploy" "$out"
 assert_contains "and exits 0" "rc=0" "rc=$rc"
 out=$(cd "$proj" && "$KEST" deploy --all --force 2>&1) && rc=0 || rc=$?
-assert_contains "a deploy batch skips a nixos deploy" "skipped   myapp: diff and deploy on a nixos deploy: not implemented yet" "$out"
+assert_contains "a deploy batch skips a nixos deploy" "skipped   myapp: deploy on a nixos deploy: not implemented yet" "$out"
 assert_contains "and deploys the rest" "summary: 3 succeeded, 0 failed, 1 skipped" "$out"
 assert_contains "and exits 0" "rc=0" "rc=$rc"
 if [[ -n $KESTCI && -x $KESTCI ]]; then
+  out=$(cd "$proj" && CI=true "$KESTCI" deploy myapp 2>&1 || true)
+  assert_contains "kestci refuses a nixos deploy" "myapp: deploy on a nixos deploy: not implemented yet" "$out"
   out=$(cd "$proj" && CI=true "$KESTCI" deploy myapp --diff 2>&1 || true)
-  assert_contains "kestci refuses a nixos deploy" "myapp: diff and deploy on a nixos deploy: not implemented yet" "$out"
+  assert_contains "kestci diffs a nixos deploy" "host app-vm: ssh could not reach the host" "$out"
   out=$(cd "$proj" && CI=true "$KESTCI" deploy --all --diff 2>&1) && rc=0 || rc=$?
-  assert_contains "a kestci batch skips a nixos deploy" "skipped   myapp: diff and deploy on a nixos deploy: not implemented yet" "$out"
-  assert_contains "and exits 0" "rc=0" "rc=$rc"
+  assert_contains "a kestci diff batch takes the nixos deploy" "error: myapp: host app-vm: ssh could not reach the host" "$out"
+  assert_contains "and diffs the rest" "summary: 3 succeeded, 1 failed, 0 skipped" "$out"
 fi
 out=$(cd "$proj" && "$KEST" profile set app-vm 2>&1 || true)
 assert_contains "a cluster command refuses a host target by name" "target app-vm is a host: target, and this needs a cluster" "$out"

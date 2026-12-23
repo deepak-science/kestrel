@@ -1,8 +1,8 @@
 # NixOS host deploys — design
 
-Status: **agreed in scope, details open.** The config side, the host side and
-`kest doctor` for a host are built (slices 1–7 under [Order of
-work](#order-of-work)); kest can't diff or deploy a host yet. It describes
+Status: **agreed in scope, details open.** The config side, the host side,
+`kest doctor` for a host and `kest diff` are built (slices 1–8 under [Order of
+work](#order-of-work)); kest can't deploy a host yet. It describes
 how kest deploys an app that ships as a NixOS host configuration instead of as
 Kubernetes objects, for the [scope](#scope) below. [How deep the problem
 is](#how-deep-the-problem-is) and [The deeper shape](#the-deeper-shape) carry
@@ -506,7 +506,8 @@ the switch isn't kest's process, so restarting kest doesn't stop it.
 ### `kest diff myapp` (the plan)
 
 1. Build the toplevel. A deploy whose built path equals the host's
-   `/run/current-system` stops here and reports **no changes**.
+   `/run/current-system` stops here, and reports **no changes** unless the
+   system profile boots another system, which a deploy still resets.
 2. Copy the closure to the host.
 3. On the host, `<new path>/bin/switch-to-configuration dry-activate`, which
    prints the units it would stop, restart, start and reload, with no change.
@@ -541,6 +542,7 @@ myapp → app-vm (myapp-vm)
 - **The diff result carries the built store path**, so `--confirm` and
   `--save` can use it without evaluating again, along with the fingerprint
   taken at diff time.
+- Built in slice 8; how each step runs is under [Details open](#details-open).
 
 ### Reviewed == applied
 
@@ -1032,7 +1034,6 @@ the revision before being agreed:
 
 Left for the slice that builds each one, not blocking the design:
 
-- The closure diff: `nix store diff-closures` only, or `nvd` when present.
 - The record file's exact fields beyond the ConfigMap record's.
 
 Settled by the slice that built them:
@@ -1146,7 +1147,9 @@ Settled by the slice that built them:
 - **The protocol stays 1** with `switch`, `confirm` and `record` added: no kest client calls any
   verb but `version` until slice 9, so verbs added before then are part of
   protocol 1. Slice 7's `kest doctor` also calls `record --read`, which
-  doesn't change that: the verb was already part of protocol 1.
+  doesn't change that: the verb was already part of protocol 1. Slice 8's
+  `kest diff` calls the same two verbs, and runs dry-activate through
+  `systemd-run` rather than a new verb.
 - **How `kest doctor` probes a host** (slice 7). Every SSH call is
   `ssh -o BatchMode=yes -o ConnectTimeout=10 -- <host> <command>`, so a
   missing key or unknown host key fails instead of prompting; a `host:` that
@@ -1181,6 +1184,41 @@ Settled by the slice that built them:
     Outside a git repo there is nothing to check. A project with no `host:`
     target gets neither this check nor any host section, so a cluster-only
     project's doctor output is unchanged.
+- **How `kest diff` runs** (slice 8), through the same `internal/nixhost`
+  runner and SSH options as `kest doctor`, in this order:
+  - *The activator* is probed first, as `kest-activate version`: no
+    activator, or a protocol kest doesn't list, fails before anything is
+    built or copied. The record is then read as doctor reads it, and another
+    owner, or a record that can't be read, is a warning.
+  - *The build* is `nix build --no-link --print-out-paths
+    <flake dir>#nixosConfigurations."<name>".config.system.build.toplevel`,
+    run in the project with the flake dir made absolute (a bare relative
+    name would be read as a registry flake), streaming Nix's output. A built
+    system without `etc/kest/host.json` doesn't import the module and is
+    refused, as `switch` would refuse it.
+  - *The host's system* is `readlink -f` of `/run/current-system` and of the
+    system profile, and the profile's `system-<n>-link`, for the generation.
+    A host with no profile (a VM booted straight from a closure) shows none.
+    A built path equal to the current system copies nothing, since the host
+    already has it. It is **no changes**, which `deploy --confirm` will read,
+    when the profile is that path too, or the host has no profile and so
+    boots what it was started from. A profile naming another system (after a
+    `nixos-rebuild boot`, say) is a change: the diff says a deploy resets the
+    boot profile to the running system.
+  - *The copy* is `nix copy --no-check-sigs --to ssh-ng://<host>`. A local
+    build is unsigned, and the host's daemon accepts `--no-check-sigs` only
+    from a trusted user, so Nix trust stays the guard.
+  - *The closure diff* is `nix store diff-closures /run/current-system <path>`
+    on the host, from `/run/current-system/sw/bin/nix`; `nvd` isn't used.
+  - *Dry-activate* is `sudo -n systemd-run --unit=kest-dry-activate --collect
+    --pipe --wait --quiet --service-type=exec -- <path>/bin/switch-to-configuration
+    dry-activate`. `switch-to-configuration` needs root even to dry-run, and
+    `systemd-run` is what the sudo rule already allows, so no verb is added
+    and the protocol stays 1. The fixed unit name keeps two from overlapping.
+  - Output: the header (`<deploy> → <target> (<host>)`) on stderr; the
+    current, boot (when the profile differs) and new paths, the closure diff
+    and the dry-activate lines on stdout, indented. A kernel change shows as a
+    package change; kest adds no "reboot needed" note.
 
 ## Order of work
 
@@ -1221,8 +1259,8 @@ to end until slice 9, and confirm-or-revert (slice 5) lands before it.
 7. **Done. `kest doctor` for a host.** SSH, Nix trust, module and protocol version,
    duplicate machine-id, the record's owner, the flake path holds a `flake.nix`,
    and the `.kest/saved/` git-ignore check brought forward from slice 13.
-8. **`kest diff`.** Build, copy, dry-activate, closure diff; the no-changes
-   result.
+8. **Done. `kest diff`.** Build, copy, dry-activate, closure diff; the no-changes
+   result. A VM test diffs a host from a client over SSH.
 9. **`kest deploy`.** Guards, owner check and `--take-over`, record mark, scripts, build and copy, start and
    stream the activator, confirm, final record; `--confirm` carrying the
    path and fingerprint from the diff.
