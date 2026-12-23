@@ -11,13 +11,13 @@ func TestVersion(t *testing.T) {
 	if code := Run([]string{"version"}, nil, &out, &errOut); code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, errOut.String())
 	}
-	if got, want := out.String(), "{\"protocol\":1}\n"; got != want {
+	if got, want := out.String(), "{\"protocol\":1,\"features\":[\"switch-boot\",\"switch-generation\"]}\n"; got != want {
 		t.Errorf("stdout = %q, want %q", got, want)
 	}
 }
 
 func TestUsageErrors(t *testing.T) {
-	for _, args := range [][]string{nil, {"version", "extra"}, {"switch"}, {"switch", "a", "b"}, {"confirm"}, {"confirm", "a", "b"}, {"record", "x"}} {
+	for _, args := range [][]string{nil, {"version", "extra"}, {"switch"}, {"switch", "a", "b"}, {"switch", "--boot"}, {"switch", "--generation", "x", "a"}, {"switch", "--generation", "0", "a"}, {"switch", "a", "--generation"}, {"confirm"}, {"confirm", "a", "b"}, {"record", "x"}} {
 		var out, errOut bytes.Buffer
 		if code := Run(args, nil, &out, &errOut); code != 2 {
 			t.Errorf("%q: exit %d, want 2", args, code)

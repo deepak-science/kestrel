@@ -7,18 +7,29 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 )
 
 // ProtocolVersion is bumped on any change to a verb's arguments or output
 // that an older kest can't read; adding an optional output field is not one.
 const ProtocolVersion = 1
 
-// VersionOutput is what `kest-activate version` prints.
+// Features name the switch flags an activator takes, so a kest can tell before it passes one. They are not a protocol bump:
+// an older kest never passes them, and an older activator refuses them with exit 2 before anything runs.
+const (
+	// FeatureBoot is `switch --boot`.
+	FeatureBoot = "switch-boot"
+	// FeatureGeneration is `switch --generation <n>`.
+	FeatureGeneration = "switch-generation"
+)
+
+// VersionOutput is what `kest-activate version` prints. An activator without Features takes neither flag.
 type VersionOutput struct {
-	Protocol int `json:"protocol"`
+	Protocol int      `json:"protocol"`
+	Features []string `json:"features,omitempty"`
 }
 
-const usage = "usage: kest-activate version\n       kest-activate switch <path>\n       kest-activate confirm <path>\n       kest-activate record < request.json\n       kest-activate record --read\n"
+const usage = "usage: kest-activate version\n       kest-activate switch [--boot] [--generation <n>] <path>\n       kest-activate confirm <path>\n       kest-activate record < request.json\n       kest-activate record --read\n"
 
 // Run executes one verb and returns the process exit code.
 func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -36,17 +47,18 @@ func (h Host) run(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 			_, _ = fmt.Fprint(stderr, usage)
 			return 2
 		}
-		if err := json.NewEncoder(stdout).Encode(VersionOutput{Protocol: ProtocolVersion}); err != nil {
+		if err := json.NewEncoder(stdout).Encode(VersionOutput{Protocol: ProtocolVersion, Features: []string{FeatureBoot, FeatureGeneration}}); err != nil {
 			_, _ = fmt.Fprintln(stderr, "kest-activate:", err)
 			return 1
 		}
 		return 0
 	case "switch":
-		if len(args) != 2 {
-			_, _ = fmt.Fprint(stderr, usage)
+		to, opts, err := parseSwitchArgs(args[1:])
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "kest-activate: %v\n%s", err, usage)
 			return 2
 		}
-		return h.switchVerb(args[1], stdout, stderr)
+		return h.switchVerb(to, opts, stdout, stderr)
 	case "confirm":
 		if len(args) != 2 {
 			_, _ = fmt.Fprint(stderr, usage)
@@ -69,8 +81,8 @@ func (h Host) run(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 }
 
 // switchVerb prints the switch record and exits 0 only on a switched outcome.
-func (h Host) switchVerb(to string, stdout, stderr io.Writer) int {
-	rec, err := h.Switch(to, stderr)
+func (h Host) switchVerb(to string, opts SwitchOptions, stdout, stderr io.Writer) int {
+	rec, err := h.Switch(to, opts, stderr)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "kest-activate:", err)
 	}
@@ -85,6 +97,34 @@ func (h Host) switchVerb(to string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// parseSwitchArgs reads `switch [--boot] [--generation <n>] <path>`.
+func parseSwitchArgs(args []string) (string, SwitchOptions, error) {
+	var opts SwitchOptions
+	var paths []string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--boot":
+			opts.Boot = true
+		case "--generation":
+			if i+1 == len(args) {
+				return "", opts, errors.New("--generation needs a number")
+			}
+			i++
+			n, err := strconv.Atoi(args[i])
+			if err != nil || n < 1 {
+				return "", opts, fmt.Errorf("--generation %q is not a generation number", args[i])
+			}
+			opts.Generation = n
+		default:
+			paths = append(paths, args[i])
+		}
+	}
+	if len(paths) != 1 {
+		return "", opts, errors.New("switch takes one path")
+	}
+	return paths[0], opts, nil
 }
 
 // confirmVerb prints the switch's final record once the confirm is accepted.
