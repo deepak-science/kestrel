@@ -3,6 +3,7 @@ package deploy
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/deepak-science/kestrel/internal/config"
+	"github.com/deepak-science/kestrel/internal/nixhost"
 	"github.com/deepak-science/kestrel/internal/runner"
 )
 
@@ -135,8 +137,7 @@ func (r *recordReader) status(name string) RecordStatus {
 		st.Reason = "no record (unplaced)"
 		return st
 	case place.Host:
-		st.Reason = "reading a host's record is not implemented yet"
-		return st
+		return r.host(name, d)
 	}
 	if place.Helm {
 		st.Record, st.Reason = r.helm(name, d)
@@ -332,6 +333,57 @@ func decodeReleaseDescription(data string) (string, error) {
 		return "", err
 	}
 	return rel.Info.Description, nil
+}
+
+// host reads a nixos deploy's record from its host, and believes a good one only while the system profile is still the store path it names.
+func (r *recordReader) host(name string, d config.Deploy) RecordStatus {
+	st := RecordStatus{Name: name}
+	t, ok := r.cfg.Targets[d.Target]
+	if !ok {
+		st.Reason = fmt.Sprintf("target %q not configured", d.Target)
+		return st
+	}
+	ctx := context.Background()
+	h := nixhost.New(t.Host)
+	h.Run = NixosRunner
+	if err := checkActivator(ctx, h); err != nil {
+		st.Reason = fmt.Sprintf("can't read host %s: %s", d.Target, firstLine(err.Error()))
+		return st
+	}
+	read, err := h.ReadRecord(ctx)
+	switch {
+	case err != nil:
+		st.Reason = fmt.Sprintf("can't read host %s's record: %s", d.Target, firstLine(err.Error()))
+		return st
+	case read.Hash == "":
+		st.Reason = "no record"
+		return st
+	}
+	rec, mine, err := HostOwner(r.cfg, name, read.Content)
+	switch {
+	case err != nil:
+		st.Reason = "record unreadable"
+		return st
+	case rec.Deploy != name:
+		st.Reason = fmt.Sprintf("record belongs to deploy %q", rec.Deploy)
+		return st
+	case !mine:
+		st.Reason = fmt.Sprintf("record written by project %q", rec.Project)
+		return st
+	}
+	st.Record = &rec
+	if st.Reason = r.judge(name, rec); st.Reason != "" {
+		return st
+	}
+	// A nixos-rebuild outside kest moves the profile and leaves the record as it was.
+	sys, err := h.System(ctx)
+	switch {
+	case err != nil:
+		st.Reason = fmt.Sprintf("can't read host %s's system: %s", d.Target, firstLine(err.Error()))
+	case sys.Profile != rec.StorePath:
+		st.Reason = "the host's system profile isn't the one the record names (deployed outside kest?)"
+	}
+	return st
 }
 
 // judge sets a record that is this deploy's against the tree. Only an ok record of exactly these inputs gives "".

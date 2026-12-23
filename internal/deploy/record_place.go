@@ -153,7 +153,11 @@ type objectHeader struct {
 
 // deployObjects reads every object the deploy's manifest files hold, Lists opened.
 func deployObjects(cfg *config.Config, d config.Deploy) ([]manifestObject, error) {
-	files, err := deployInputs(cfg, d).files()
+	in, err := deployInputs(cfg, d)
+	if err != nil {
+		return nil, err
+	}
+	files, err := in.files()
 	if err != nil {
 		return nil, err
 	}

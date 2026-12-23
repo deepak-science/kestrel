@@ -91,7 +91,7 @@ func TestFingerprint_Files(t *testing.T) {
 			}
 		}
 		var selected []string
-		for _, name := range changedDeploys(cfg, nil, nil, false, cfg.DeployNames(), []string{p}) {
+		for _, name := range mustChangedDeploys(t, cfg, nil, nil, false, cfg.DeployNames(), []string{p}) {
 			if base[name] != Unpinned {
 				selected = append(selected, name)
 			}

@@ -75,11 +75,6 @@ func TestNixos_Records(t *testing.T) {
 	if place, _ := PlaceRecord(cfg, "myapp"); !place.Off {
 		t.Errorf("records: false = %+v", place)
 	}
-	cfg = nixosFixture()
-	st := ReadRecords(cfg, []string{"myapp"}, Policy{})
-	if len(st) != 1 || !st[0].Changed() || !strings.Contains(st[0].Reason, "not implemented yet") {
-		t.Errorf("status = %+v", st)
-	}
 }
 
 func TestNixos_Versions(t *testing.T) {

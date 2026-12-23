@@ -55,6 +55,8 @@ pkgs.testers.runNixOSTest (
         environment.systemPackages = [
           kest
           pkgs.busybox
+          # kest asks git whether the flake is in a work tree.
+          pkgs.git
         ];
         nix.settings.sandbox = false;
         nix.settings.experimental-features = [
@@ -122,6 +124,18 @@ pkgs.testers.runNixOSTest (
           assert rec["store_path"] == new and rec["activation"] == "switch" and rec["generation"] >= 1, rec
           host.fail("systemctl status kest-switch.service")
           assert host.succeed("stat -c %a /var/lib/kest/record.json").strip() == "600"
+
+      with subtest("status --records and --changed=applied read the record back"):
+          def kest(args):
+              return client.succeed(f"cd /root/proj && HOME=/root kest {args} 2>/dev/null")
+
+          rows = json.loads(kest("status app --records --json"))["rows"]
+          row = next(r for r in rows if r["kind"] == "deploy" and r["name"] == "app")
+          assert row["last_apply"]["value"] == "ok" and row["changed"]["value"] == "no", row
+          assert kest("deploy --changed=applied --list").strip() == "", "selected with nothing changed"
+          client.succeed("echo '# edited' >> /root/proj/nixos/flake.nix")
+          assert kest("deploy --changed=applied --list").split() == ["app"], "flake edit not selected"
+          client.succeed("cp ${flake} /root/proj/nixos/flake.nix")
 
       with subtest("another deploy name is refused before anything changes"):
           before = host.succeed("cat /var/lib/kest/record.json")

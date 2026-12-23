@@ -552,10 +552,11 @@ switches to a path nobody reviewed. Two ways to close that, matching what
 roots have, and both follow one rule: **neither evaluates again**. Each
 switches to the path the diff built, and each recomputes the deploy's
 fingerprint after its deploy scripts and refuses if it differs from the
-fingerprint taken at diff time. The fingerprint hashes the flake's
-git-tracked files and the deploy's config ([below](#inputs-and-fingerprint)),
-so a script that writes into the flake fails the deploy instead of being
-silently left out, and no evaluation is needed to tell.
+fingerprint taken at diff time. The fingerprint hashes what Nix copies for
+the flake (in git, the whole work tree's tracked files) and the deploy's
+config ([below](#inputs-and-fingerprint)), so a script that writes into what
+Nix copies fails the deploy instead of being silently left out, and no
+evaluation is needed to tell.
 
 - **`deploy --confirm`**: one run builds, shows the diff, asks, and switches.
   On master, `diffAndConfirm` runs its own diff `Execute`, then the deploy
@@ -784,8 +785,11 @@ Locally, kest keeps only the file `diff --save` writes.
 The same enumerator as every other deploy ([records.md](records.md#fingerprint)),
 so `--changed=<ref>` and the fingerprint agree:
 
-- the flake directory's git-tracked files (all a flake can see), read
-  recursively, including `flake.lock`;
+- what Nix copies for the flake: for a flake in a git work tree, every file
+  git tracks in that work tree, not only under the flake directory, since a
+  flake in a subdirectory can import `../shared/common.nix`; outside git,
+  every file under the flake directory. Either way that includes
+  `flake.lock`;
 - the deploy's `deploy_scripts` and `post_deploy_scripts`;
 - the deploy's and its target's entries in `.kestconfig`, so a change to
   `host:` reads as changed. Checks and hooks are in the flake, so they are
@@ -794,8 +798,10 @@ so `--changed=<ref>` and the fingerprint agree:
 A bump of an input from another repo shows as a lock change. A `path:` input
 outside the project isn't tracked, as what a deploy script reads isn't. One
 flake serving several hosts marks every host changed on any edit to it,
-including another host's config. That is accepted as conservative: telling
-which hosts an edit reaches would mean evaluating each one.
+including another host's config, and a flake in a subdirectory of a git
+repository marks its hosts changed on an edit to any tracked file in the
+repository. That is accepted as conservative: telling which hosts an edit
+reaches would mean evaluating each one.
 
 ## Flags and config on a `nixos:` deploy
 
@@ -1241,8 +1247,7 @@ Settled by the slice that built them:
     `KUBECONFIG`.
   - *The fingerprint* is taken after the scripts. `--confirm` refuses when it
     differs from the one `diff` took before its build; a plain deploy records
-    it. Until slice 10 it covers the deploy's config and scripts, not the
-    flake's files.
+    it. It covers the flake's files from slice 10.
   - *The build and copy* are `diff`'s. `--confirm` skips both and switches to
     the diff's path, which the diff already copied (or which is the running
     system).
@@ -1286,6 +1291,36 @@ Settled by the slice that built them:
   `--take-over` replaced one. A takeover starts with no `last_ok`; later
   deploys by the same owner carry `previous_owner` and `last_ok` forward.
   The new result `rolled back` reads, like `failed`, as not ok.
+- **The fingerprint's flake files** (slice 10) are what Nix copies for the
+  flake. In a git work tree that is the whole work tree, not the flake
+  directory alone, since a flake in a subdirectory can import from `../`:
+  the files `git ls-files --cached` lists from the work tree's root (so a new
+  file counts once it is staged, as Nix sees it, and an untracked one
+  doesn't). Outside git it is every file under the flake directory but
+  `.git`. Each is labelled by its path from that root. A symlink counts by
+  its target, not followed, as Nix copies it. A tracked file deleted from the
+  work tree and a submodule's directory are left out. Only `git rev-parse`
+  failing with "not a git repository" reads as outside git; any other
+  failure, such as git missing or refusing the repository as not a
+  `safe.directory`, is an error, since walking the directory instead would
+  hash files Nix doesn't copy. The same root is what `--changed=<ref>`
+  selects on, so any changed file under it selects the deploy; that includes
+  an untracked one, which the fingerprint leaves out, and errs toward
+  selecting. A flake directory that is a symlink, or sits behind one, is
+  refused by `--changed` as any symlinked input is; one whose path crosses a
+  symlink inside its work tree is refused by the fingerprint too, since git
+  would then place the work tree's root wrongly.
+- **Reading the record back** (slice 10), for `status --records` and
+  `--changed=applied`, is the activator probe and `record --read`, over the
+  same runner and SSH options as `diff`. A record that is missing, another
+  deploy's or project's, unreadable, or not `ok` is changed, as a ConfigMap
+  record would be, and so is one whose fingerprint differs. Only a record
+  that would otherwise read as unchanged costs a third call, `readlink -f` of
+  the system profile: a profile that isn't the record's `store_path` (a hand
+  `nixos-rebuild`, or a host with no profile) is changed. A host that can't
+  be reached is that deploy's reason, not a failure of the command. A deploy
+  with `records: false` is refused by `--changed=applied`, as for any kind,
+  and shows the record unknown in `status`.
 
 ## Order of work
 
@@ -1332,8 +1367,9 @@ to end until slice 9, and confirm-or-revert (slice 5) lands before it.
    stream the activator, confirm, final record; `--confirm` carrying the
    path and fingerprint from the diff. A VM test deploys a host from a client
    over SSH, then refuses a deploy of another name until `--take-over`.
-10. **Fingerprint and records read back.** The shared enumerator for `nixos:`
-    inputs; `status --records`, `--changed=applied`.
+10. **Done. Fingerprint and records read back.** The shared enumerator for `nixos:`
+    inputs; `status --records`, `--changed=applied`. A VM test reads the record
+    back after a deploy, and selects the deploy once its flake is edited.
 11. **`drift` and `versions`.**
 12. **`--rollback` and `--boot`.**
 13. **`diff --save` / `deploy --saved`**, with the GC root. (The

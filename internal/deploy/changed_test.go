@@ -46,7 +46,7 @@ func TestChangedDeploys_Files(t *testing.T) {
 		{"scripts/after.sh", "web"},
 		{"docs/notes.md", ""},
 	} {
-		got := changedDeploys(cfg, nil, nil, false, names, []string{filepath.Join(dir, tc.file)})
+		got := mustChangedDeploys(t, cfg, nil, nil, false, names, []string{filepath.Join(dir, tc.file)})
 		if strings.Join(got, ",") != tc.want {
 			t.Errorf("%s selected %v, want %q", tc.file, got, tc.want)
 		}
@@ -58,7 +58,7 @@ func TestChangedDeploys_Files(t *testing.T) {
 		"local": {Target: "dev", Chart: filepath.Join(dir, "charts/app") + "/"},
 	}
 	for file, want := range map[string]string{"k8s/web/10-deployment.yaml": "web", "charts/app/templates/deployment.yaml": "local"} {
-		got := changedDeploys(cfg, nil, nil, false, cfg.DeployNames(), []string{filepath.Join(dir, file)})
+		got := mustChangedDeploys(t, cfg, nil, nil, false, cfg.DeployNames(), []string{filepath.Join(dir, file)})
 		if strings.Join(got, ",") != want {
 			t.Errorf("%s with a trailing-slash absolute path selected %v, want %q", file, got, want)
 		}
@@ -103,7 +103,7 @@ func TestChangedDeploys_Config(t *testing.T) {
 			old = changedCfg(dir)
 			tc.mutate(old)
 		}
-		got := changedDeploys(cfg, changedCfg(dir), old, true, cfg.DeployNames(), nil)
+		got := mustChangedDeploys(t, cfg, changedCfg(dir), old, true, cfg.DeployNames(), nil)
 		if strings.Join(got, ",") != tc.want {
 			t.Errorf("%s: selected %v, want %q", tc.name, got, tc.want)
 		}
@@ -115,14 +115,14 @@ func TestChangedDeploys_Config(t *testing.T) {
 	now.Helm, old.Helm = config.HelmConfig{}, config.HelmConfig{}
 	inheritScripts(now, global)
 	inheritScripts(old, global)
-	if got := changedDeploys(cfg, now, old, true, cfg.DeployNames(), nil); len(got) != 0 {
+	if got := mustChangedDeploys(t, cfg, now, old, true, cfg.DeployNames(), nil); len(got) != 0 {
 		t.Errorf("global deploy scripts selected %v, want nothing", got)
 	}
 	// Opting one deploy out of them is a change to that deploy.
 	d := now.Deploys["web"]
 	d.DeployScripts = &[]string{}
 	now.Deploys["web"] = d
-	if got := changedDeploys(cfg, now, old, true, cfg.DeployNames(), nil); strings.Join(got, ",") != "web" {
+	if got := mustChangedDeploys(t, cfg, now, old, true, cfg.DeployNames(), nil); strings.Join(got, ",") != "web" {
 		t.Errorf("opting out of global deploy scripts selected %v, want web", got)
 	}
 }
@@ -494,4 +494,13 @@ func TestRows(t *testing.T) {
 			t.Errorf("table missing %q:\n%s", want, got)
 		}
 	}
+}
+
+func mustChangedDeploys(t *testing.T, cfg, now, old *config.Config, configChanged bool, names, files []string) []string {
+	t.Helper()
+	got, err := changedDeploys(cfg, now, old, configChanged, names, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
 }

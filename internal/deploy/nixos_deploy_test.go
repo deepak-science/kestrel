@@ -169,6 +169,12 @@ func hostProject(t *testing.T, deployYAML string) *config.Config {
 	if err := os.WriteFile(path, []byte(conf), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(dir, "nixos"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "nixos", "flake.nix"), []byte("{ outputs = _: { }; }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	cfg, err := config.LoadFromPath(path)
 	if err != nil {
 		t.Fatal(err)
@@ -533,11 +539,22 @@ func TestNixosDeploy_Confirmed(t *testing.T) {
 	writeScript(t, cfg, "scripts/pre.sh", "echo '# changed' >> scripts/post.sh\n")
 	f = &fakeHost{}
 	_, err = runNixosDeploy(t, f, cfg, NixosApply{Diffed: &ExecResult{StorePath: builtSys, Fingerprint: fp}})
-	if err == nil || !strings.Contains(err.Error(), "its config or scripts changed since the diff") {
+	if err == nil || !strings.Contains(err.Error(), "its inputs changed since the diff") {
 		t.Errorf("err = %v", err)
 	}
 	if steps := strings.Join(f.steps, ","); strings.Contains(steps, "start") || results(f.writes) != "attempting,failed" {
 		t.Errorf("steps %s, writes %s", steps, results(f.writes))
+	}
+
+	// So does one that writes into the flake.
+	writeScript(t, cfg, "scripts/post.sh", "true\n")
+	writeScript(t, cfg, "scripts/pre.sh", "echo '# changed' >> nixos/flake.nix\n")
+	if fp, err = nixosFingerprint(cfg, "myapp"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = runNixosDeploy(t, &fakeHost{}, cfg, NixosApply{Diffed: &ExecResult{StorePath: builtSys, Fingerprint: fp}})
+	if err == nil || !strings.Contains(err.Error(), "its inputs changed since the diff") {
+		t.Errorf("flake written: err = %v", err)
 	}
 }
 
