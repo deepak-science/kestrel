@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"hash"
-	"os"
 
 	"gopkg.in/yaml.v3"
 
@@ -75,7 +74,7 @@ func (f *Fingerprinter) Of(name string) (string, error) {
 	h := sha256.New()
 	writeField(h, "config", conf)
 	for _, file := range files {
-		data, err := os.ReadFile(file.path)
+		data, err := file.read()
 		if err != nil {
 			return "", fmt.Errorf("%s: %w", name, err)
 		}

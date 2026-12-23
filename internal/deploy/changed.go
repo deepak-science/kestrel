@@ -237,6 +237,10 @@ func symlinkedInputs(cfg *config.Config, names []string) map[string][]string {
 		if localChart(d) {
 			inputs = append(inputs, d.Chart)
 		}
+		if d.Nixos != "" {
+			flake, _, _ := strings.Cut(d.Nixos, "#")
+			inputs = append(inputs, flake)
+		}
 		for _, p := range inputs {
 			if through(p) {
 				found[name] = append(found[name], p)

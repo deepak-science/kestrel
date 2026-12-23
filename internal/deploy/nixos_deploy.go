@@ -71,7 +71,7 @@ func NixosDeploy(cfg *config.Config, name string, d config.Deploy, res Resolutio
 			case fpErr != nil:
 				return "", fmt.Errorf("%s: can't fingerprint its inputs to check them against the diff: %w", name, fpErr)
 			case fp != opts.Diffed.Fingerprint:
-				return "", fmt.Errorf("%s: its config or scripts changed since the diff (a deploy script wrote into them?), so the reviewed system may no longer be what they build; run the diff again", name)
+				return "", fmt.Errorf("%s: its inputs changed since the diff (a deploy script wrote into the flake or the config?), so the reviewed system may no longer be what they build; run the diff again", name)
 			}
 			rec.rec.Fingerprint = fp
 			return opts.Diffed.StorePath, nil
