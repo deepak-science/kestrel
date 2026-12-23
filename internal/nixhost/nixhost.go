@@ -36,6 +36,8 @@ type Cmd struct {
 	Dir string
 	// Stream shows stderr as the command runs, for long builds and copies, and still captures it.
 	Stream bool
+	// Stdin is the command's whole input; empty gives it none.
+	Stdin string
 }
 
 // Output is a finished command's captured output. ExitCode is -1 when it did not start.
@@ -59,7 +61,7 @@ func (Exec) Run(ctx context.Context, c Cmd) (Output, error) {
 		Context:       ctx,
 		Dir:           c.Dir,
 		Env:           c.Env,
-		Stdin:         strings.NewReader(""),
+		Stdin:         strings.NewReader(c.Stdin),
 		CaptureStdout: true,
 		Silent:        true,
 		CaptureStderr: c.Stream,
@@ -104,6 +106,16 @@ func (h Host) run(ctx context.Context, c Cmd) (Output, error) {
 // SSH runs a command on the host. The remote shell joins its words, so each is quoted.
 // A failure of SSH itself wraps ErrUnreachable.
 func (h Host) SSH(ctx context.Context, remote ...string) (Output, error) {
+	return h.ssh(ctx, sshCall{}, remote...)
+}
+
+// sshCall is how one SSH call differs from the default: extra ssh options, and input for the remote command.
+type sshCall struct {
+	opts  []string
+	stdin string
+}
+
+func (h Host) ssh(ctx context.Context, call sshCall, remote ...string) (Output, error) {
 	if err := h.checkDest(); err != nil {
 		return Output{ExitCode: -1}, err
 	}
@@ -111,8 +123,8 @@ func (h Host) SSH(ctx context.Context, remote ...string) (Output, error) {
 	for i, w := range remote {
 		quoted[i] = shellQuote(w)
 	}
-	args := append(slices.Clone(sshOpts), "--", h.Dest, strings.Join(quoted, " "))
-	out, err := h.run(ctx, Cmd{Name: "ssh", Args: args})
+	args := append(append(slices.Clone(sshOpts), call.opts...), "--", h.Dest, strings.Join(quoted, " "))
+	out, err := h.run(ctx, Cmd{Name: "ssh", Args: args, Stdin: call.stdin})
 	if err != nil {
 		if out.ExitCode == sshUnreachable || out.ExitCode == -1 {
 			return out, fmt.Errorf("%w: %s", ErrUnreachable, runner.ErrorExcerpt(out.Stderr, err))

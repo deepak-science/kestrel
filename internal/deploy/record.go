@@ -29,6 +29,8 @@ const (
 	ResultFailed     = "failed"
 	ResultAttempting = "attempting"
 	ResultOff        = "off"
+	// ResultRolledBack is a nixos deploy whose host went back to the system it ran before.
+	ResultRolledBack = "rolled back"
 )
 
 const (
@@ -55,8 +57,20 @@ type Record struct {
 	By          string      `json:"by"`
 	Version     string      `json:"version"`
 	Flags       RecordFlags `json:"flags"`
+	// StorePath, Generation and Activation are a host record's: the system the host is on after the deploy, its profile generation (0 when unknown), and "switch" or "boot".
+	StorePath  string `json:"store_path,omitempty"`
+	Generation int    `json:"generation,omitempty"`
+	Activation string `json:"activation,omitempty"`
+	// PreviousOwner is the deploy a --take-over replaced as the host's owner.
+	PreviousOwner *RecordOwner `json:"previous_owner,omitempty"`
 	// LastOK is the last good record, kept while this one is an attempt or a failure.
 	LastOK *Record `json:"last_ok"`
+}
+
+// RecordOwner names a deploy that owned a host.
+type RecordOwner struct {
+	Project string `json:"project"`
+	Deploy  string `json:"deploy"`
 }
 
 type RecordFlags struct {

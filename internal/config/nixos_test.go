@@ -72,6 +72,9 @@ func TestNixosDeploy_FlakeRef(t *testing.T) {
 
 func TestNixosDeploy_Flags(t *testing.T) {
 	nixos, _ := DeployAccepts(DeployNixos)
+	if !nixos.TakesFlag("take-over") {
+		t.Error("nixos deploy refuses --take-over")
+	}
 	if !nixos.TakesFlag("wait") {
 		t.Error("--wait (true) is a nixos deploy's default and does nothing")
 	}
@@ -81,7 +84,7 @@ func TestNixosDeploy_Flags(t *testing.T) {
 		}
 	}
 	err := nixos.FlagRefusal("myapp", "wait-timeout", DeployNixos)
-	if want := "myapp: --wait-timeout does not apply to a nixos deploy; the checks and their timeout are the host's (kest.checks in its config) (accepted: --wait)"; err.Error() != want {
+	if want := "myapp: --wait-timeout does not apply to a nixos deploy; the checks and their timeout are the host's (kest.checks in its config) (accepted: --wait, --take-over)"; err.Error() != want {
 		t.Errorf("refusal = %q", err)
 	}
 	if nixos.TakesRef("drift.ignore") || nixos.TakesRef("removed") {

@@ -255,6 +255,11 @@
             inherit pkgs;
             hostModule = self.nixosModules.host;
           };
+          kest-deploy = import ./nix/deploy-test.nix {
+            inherit pkgs;
+            inherit (pkgs) kest;
+            hostModule = self.nixosModules.host;
+          };
           kest-diff = import ./nix/diff-test.nix {
             inherit pkgs;
             inherit (pkgs) kest;

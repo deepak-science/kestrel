@@ -605,6 +605,8 @@ the transition in the middle.
 8. Write the record: `ok` when every step passed, `failed` or `rolled back`
    otherwise.
 
+Built in slice 9; how each step runs is under [Details open](#details-open).
+
 A `--boot` flag has the activator run `switch-to-configuration boot` instead,
 for changes that shouldn't activate live (a kernel, or a unit that can't be
 restarted under load). It skips the health unit and the revert timer, since
@@ -1034,7 +1036,7 @@ the revision before being agreed:
 
 Left for the slice that builds each one, not blocking the design:
 
-- The record file's exact fields beyond the ConfigMap record's.
+- Nothing: each detail was settled by the slice that built it, below.
 
 Settled by the slice that built them:
 
@@ -1149,7 +1151,9 @@ Settled by the slice that built them:
   protocol 1. Slice 7's `kest doctor` also calls `record --read`, which
   doesn't change that: the verb was already part of protocol 1. Slice 8's
   `kest diff` calls the same two verbs, and runs dry-activate through
-  `systemd-run` rather than a new verb.
+  `systemd-run` rather than a new verb. Slice 9's `kest deploy` is the first
+  client of `switch`, `confirm` and `record`, all already in protocol 1, so it
+  stays 1.
 - **How `kest doctor` probes a host** (slice 7). Every SSH call is
   `ssh -o BatchMode=yes -o ConnectTimeout=10 -- <host> <command>`, so a
   missing key or unknown host key fails instead of prompting; a `host:` that
@@ -1219,6 +1223,62 @@ Settled by the slice that built them:
     current, boot (when the profile differs) and new paths, the closure diff
     and the dry-activate lines on stdout, indented. A kernel change shows as a
     package change; kest adds no "reboot needed" note.
+- **How `kest deploy` runs** (slice 9), through the same `internal/nixhost`
+  runner and SSH options as `diff`, in this order:
+  - *The activator* is probed as for `diff`. A `kest-switch` unit already
+    running on the host is refused here, before the record is marked.
+  - *The owner check and mark.* The record is read with `record --read`. One
+    that names another deploy, or whose content isn't a kest record, is
+    refused unless `--take-over`; so is a read that fails. Then the record is
+    swapped to `attempting` with the hash just read (or `off` with records
+    off, when one exists). A lost swap stops the deploy.
+  - *The deploy scripts* run as for a cluster deploy, with `KEST_HOST` (the
+    target's `host:`) and the target's AWS profile, and without `KUBE_CTX` or
+    `KUBECONFIG`.
+  - *The fingerprint* is taken after the scripts. `--confirm` refuses when it
+    differs from the one `diff` took before its build; a plain deploy records
+    it. Until slice 10 it covers the deploy's config and scripts, not the
+    flake's files.
+  - *The build and copy* are `diff`'s. `--confirm` skips both and switches to
+    the diff's path, which the diff already copied (or which is the running
+    system).
+  - *The switch* is `sudo -n systemd-run --unit=kest-switch.service --collect
+    --quiet --service-type=exec --property=StandardOutput=truncate:/var/lib/kest/switch.log
+    --property=StandardError=inherit -- <path>/sw/bin/kest-activate switch
+    <path>`. The deploy user isn't in `systemd-journal`, so the activator's
+    output goes to `/var/lib/kest/switch.log` (`0644`, truncated per switch)
+    rather than the journal, and kest streams that file. systemd refuses a
+    second `kest-switch` while one is loaded.
+  - *Following the switch* is a poll each second, each a new SSH call that
+    reads the unit's `ActiveState`, then `switch.json`, then the log from
+    where the last poll stopped. Reading the unit first means a unit seen
+    ended has already written the `switch.json` read after it. The switch is
+    this deploy's when `switch.json`'s `to` is its path and its `started`
+    differs from the record there before the start; a unit that ends without
+    one wrote nothing, so it was refused before anything ran. A poll that
+    can't reach the host is retried for five minutes before kest gives up and
+    says the host decides on its own.
+  - *The confirm* is `sudo -n kest-activate confirm <path>` with `-o
+    ControlMaster=no -o ControlPath=none` added, so an `ssh_config` that
+    multiplexes connections can't carry it over an old one. A confirm that
+    fails (the host unreachable, or the revert timer first) is a warning:
+    the outcome is read from `switch.json` either way.
+  - *The outcome* maps to the record: `switched` is `ok` once the post-deploy
+    scripts pass; `rolled-back` and `reverted` are `rolled back`, naming the
+    system the host is back on (`from`); every other outcome, a failed
+    post-deploy script, or a deploy that stops after the mark is `failed`,
+    naming the attempted path. Every outcome but `switched` exits non-zero,
+    and a rollback's message says a rollback never restores data.
+  - *The final write* is a swap with the hash of kest's own mark. A lost swap
+    (another deploy wrote since) is a warning and writes nothing, as for a
+    ConfigMap record; so is any other failed write.
+- **The host record's fields** (slice 9) are the ConfigMap record's, plus
+  `store_path`, `generation` (the system profile's, when the profile is that
+  path) and `activation` (`switch`; `boot` arrives in slice 12), all omitted
+  from cluster records, and `previous_owner` (`project`, `deploy`) once a
+  `--take-over` replaced one. A takeover starts with no `last_ok`; later
+  deploys by the same owner carry `previous_owner` and `last_ok` forward.
+  The new result `rolled back` reads, like `failed`, as not ok.
 
 ## Order of work
 
@@ -1261,9 +1321,10 @@ to end until slice 9, and confirm-or-revert (slice 5) lands before it.
    and the `.kest/saved/` git-ignore check brought forward from slice 13.
 8. **Done. `kest diff`.** Build, copy, dry-activate, closure diff; the no-changes
    result. A VM test diffs a host from a client over SSH.
-9. **`kest deploy`.** Guards, owner check and `--take-over`, record mark, scripts, build and copy, start and
+9. **Done. `kest deploy`.** Guards, owner check and `--take-over`, record mark, scripts, build and copy, start and
    stream the activator, confirm, final record; `--confirm` carrying the
-   path and fingerprint from the diff.
+   path and fingerprint from the diff. A VM test deploys a host from a client
+   over SSH, then refuses a deploy of another name until `--take-over`.
 10. **Fingerprint and records read back.** The shared enumerator for `nixos:`
     inputs; `status --records`, `--changed=applied`.
 11. **`drift` and `versions`.**

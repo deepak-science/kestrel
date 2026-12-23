@@ -343,6 +343,8 @@ func (r *recordReader) judge(name string, rec Record) string {
 		return "last deploy failed"
 	case rec.Result == ResultAttempting:
 		return "last deploy didn't finish"
+	case rec.Result == ResultRolledBack:
+		return "last deploy was rolled back"
 	case rec.Result == ResultOff:
 		return "deployed since with records off"
 	case rec.Result != ResultOK:

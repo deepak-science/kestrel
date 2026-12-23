@@ -37,12 +37,17 @@ func RunScripts(cfg *config.Config, name string, d config.Deploy, res Resolution
 
 // scriptEnv is what kest adds to a script's environment.
 // kubectl has no context env var, so scripts pass --context "$KUBE_CTX"; empty means the current context.
+// A host target's scripts get KEST_HOST instead, and no kube settings.
 func scriptEnv(name string, d config.Deploy, res Resolution, pol Policy, phase string) map[string]string {
 	env := map[string]string{
 		"KEST_DEPLOY":       name,
 		"KEST_TARGET":       d.Target,
 		"KEST_SCRIPT_PHASE": phase,
-		"KUBE_CTX":          res.KubeContext,
+	}
+	if res.Host != "" {
+		env["KEST_HOST"] = res.Host
+	} else {
+		env["KUBE_CTX"] = res.KubeContext
 	}
 	if res.Kubeconfig != "" {
 		env["KUBECONFIG"] = res.Kubeconfig
