@@ -51,6 +51,8 @@ pkgs.testers.runNixOSTest (
         environment.systemPackages = [
           kest
           pkgs.busybox
+          # kest asks git whether the flake is in a work tree.
+          pkgs.git
         ];
         # The stand-in builder runs a store path it doesn't declare as an input.
         nix.settings.sandbox = false;

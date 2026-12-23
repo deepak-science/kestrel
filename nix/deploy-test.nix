@@ -55,6 +55,8 @@ pkgs.testers.runNixOSTest (
         environment.systemPackages = [
           kest
           pkgs.busybox
+          # kest asks git whether the flake is in a work tree.
+          pkgs.git
         ];
         nix.settings.sandbox = false;
         nix.settings.experimental-features = [

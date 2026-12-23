@@ -67,7 +67,11 @@ func (f *Fingerprinter) Of(name string) (string, error) {
 		return "", err
 	}
 
-	files, err := deployInputs(f.cfg, d).files()
+	in, err := deployInputs(f.cfg, d)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", name, err)
+	}
+	files, err := in.files()
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", name, err)
 	}

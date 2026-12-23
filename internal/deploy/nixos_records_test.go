@@ -100,19 +100,9 @@ func TestFingerprint_NixosFlake(t *testing.T) {
 
 // In a git work tree the flake is what git tracks: an untracked file isn't copied by Nix, so it doesn't count, and flake.lock does.
 func TestFingerprint_NixosFlakeGitTracked(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("no git")
-	}
 	cfg := hostProject(t, "")
 	dir := cfg.ProjectDir()
-	git := func(args ...string) {
-		t.Helper()
-		cmd := exec.Command("git", append([]string{"-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false"}, args...)...)
-		cmd.Dir = dir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
+	git := gitIn(t, dir)
 	git("init", "-q")
 	writeScript(t, cfg, "nixos/flake.lock", `{"nodes":{}}`+"\n")
 	git("add", ".")
@@ -182,24 +172,165 @@ func TestChangedDeploys_NixosFlake(t *testing.T) {
 		"nixos-other/flake.nix":    false,
 		"README.md":                false,
 	} {
-		got := changedDeploys(cfg, nil, nil, false, []string{"myapp"}, []string{filepath.Join(dir, file)})
+		got := mustChangedDeploys(t, cfg, nil, nil, false, []string{"myapp"}, []string{filepath.Join(dir, file)})
 		if (len(got) == 1) != want {
 			t.Errorf("%s: selected %v, want %v", file, got, want)
 		}
 	}
-	files, err := deployInputs(cfg, cfg.Deploys["myapp"]).files()
+	files := selectedCoversFingerprinted(t, cfg)
+	if !slices.ContainsFunc(files, func(f inputFile) bool { return f.label == "flake/flake.nix" }) {
+		t.Errorf("files = %+v", files)
+	}
+}
+
+// selectedCoversFingerprinted checks that --changed selects on every file the deploy's fingerprint hashes, and returns those files.
+func selectedCoversFingerprinted(t *testing.T, cfg *config.Config) []inputFile {
+	t.Helper()
+	in, err := deployInputs(cfg, cfg.Deploys["myapp"])
 	if err != nil {
 		t.Fatal(err)
 	}
-	in := deployInputs(cfg, cfg.Deploys["myapp"])
+	files, err := in.files()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, f := range files {
 		if !in.has(f.path) {
 			t.Errorf("fingerprinted %s, which --changed doesn't select on", f.path)
 		}
 	}
-	if !slices.ContainsFunc(files, func(f inputFile) bool { return f.label == "flake/flake.nix" }) {
-		t.Errorf("files = %+v", files)
+	return files
+}
+
+func gitIn(t *testing.T, dir string) func(args ...string) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
 	}
+	return func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+}
+
+// A flake in a subdirectory of a git work tree can import from ../, as Nix copies the whole work tree: a tracked file there counts for both the fingerprint and --changed.
+func TestFingerprint_NixosFlakeGitSubdirImportsParent(t *testing.T) {
+	cfg := hostProject(t, "")
+	dir := cfg.ProjectDir()
+	git := gitIn(t, dir)
+	writeScript(t, cfg, "nixos/flake.nix", "{ outputs = _: { v = (import ../shared/common.nix).v; }; }\n")
+	writeScript(t, cfg, "shared/common.nix", "{ v = 1; }\n")
+	git("init", "-q")
+	git("add", ".")
+	git("commit", "-q", "-m", "init")
+
+	fp := func() string {
+		t.Helper()
+		got, err := nixosFingerprint(cfg, "myapp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	base := fp()
+	writeScript(t, cfg, "shared/common.nix", "{ v = 2; }\n")
+	if fp() == base {
+		t.Error("an edit to a tracked file the flake imports from ../ left the fingerprint alone")
+	}
+	edited := fp()
+	writeScript(t, cfg, "shared/scratch.nix", "{ }\n")
+	if fp() != edited {
+		t.Error("an untracked file outside the flake changed the fingerprint")
+	}
+
+	for file, want := range map[string]bool{
+		"shared/common.nix": true,
+		"nixos/flake.nix":   true,
+		".kestconfig":       true,
+	} {
+		got := mustChangedDeploys(t, cfg, nil, nil, false, []string{"myapp"}, []string{filepath.Join(dir, file)})
+		if (len(got) == 1) != want {
+			t.Errorf("%s: selected %v, want %v", file, got, want)
+		}
+	}
+	if got := mustChangedDeploys(t, cfg, nil, nil, false, []string{"myapp"}, []string{filepath.Join(filepath.Dir(dir), "elsewhere.nix")}); len(got) != 0 {
+		t.Errorf("a file outside the work tree selected %v", got)
+	}
+
+	files := selectedCoversFingerprinted(t, cfg)
+	for _, label := range []string{"flake/nixos/flake.nix", "flake/shared/common.nix"} {
+		if !slices.ContainsFunc(files, func(f inputFile) bool { return f.label == label }) {
+			t.Errorf("no %s in %+v", label, files)
+		}
+	}
+}
+
+// Outside git the flake is every file under it, but a stray .git directory isn't something Nix copies.
+func TestFingerprint_NixosFlakeOutsideGitSkipsDotGit(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	cfg := hostProject(t, "")
+	writeScript(t, cfg, "nixos/.git/junk", "a\n")
+	in, err := deployInputs(cfg, cfg.Deploys["myapp"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.flakeInGit {
+		t.Fatal("a directory git doesn't recognise read as a work tree")
+	}
+	a, err := nixosFingerprint(cfg, "myapp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeScript(t, cfg, "nixos/.git/junk", "b\n")
+	if b, err := nixosFingerprint(cfg, "myapp"); err != nil || b != a {
+		t.Errorf("an edit under .git: %v, fingerprint changed %v", err, b != a)
+	}
+}
+
+// Only git saying the flake isn't in a repository reads as outside git; any other failure would fingerprint files Nix doesn't copy.
+func TestFingerprint_NixosFlakeGitFailure(t *testing.T) {
+	fakeGit := func(t *testing.T, script string) {
+		t.Helper()
+		bin := t.TempDir()
+		if script != "" {
+			if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("PATH", bin)
+	}
+	for _, tc := range []struct {
+		name, script, want string
+	}{
+		{"git missing", "", "executable file not found"},
+		{"dubious ownership", "echo \"fatal: detected dubious ownership in repository at '$PWD'\" >&2\nexit 128\n", "dubious ownership"},
+		{"other exit", "echo 'fatal: index file corrupt' >&2\nexit 1\n", "index file corrupt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := hostProject(t, "")
+			fakeGit(t, tc.script)
+			_, err := nixosFingerprint(cfg, "myapp")
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("fingerprint error = %v, want one mentioning %q", err, tc.want)
+			}
+			if _, err := changedDeploys(cfg, nil, nil, false, []string{"myapp"}, nil); err == nil {
+				t.Error("--changed selected with git failing")
+			}
+		})
+	}
+	t.Run("not a git repository", func(t *testing.T) {
+		cfg := hostProject(t, "")
+		fakeGit(t, "echo 'fatal: not a git repository (or any of the parent directories): .git' >&2\nexit 128\n")
+		if _, err := nixosFingerprint(cfg, "myapp"); err != nil {
+			t.Errorf("outside git: %v", err)
+		}
+	})
 }
 
 func TestReadRecords_Host(t *testing.T) {

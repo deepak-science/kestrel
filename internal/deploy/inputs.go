@@ -23,13 +23,14 @@ type inputs struct {
 	manifests string
 	// chart is a local chart directory, read recursively. Empty for a chart that isn't in this repo.
 	chart string
-	// flake is a nixos deploy's flake directory: its git-tracked files, read recursively, as Nix sees them.
-	flake string
+	// flake is a nixos deploy's flake directory; flakeRoot is what Nix copies for it, and flakeInGit whether that is a git work tree.
+	flake, flakeRoot string
+	flakeInGit       bool
 	// values and scripts are in the order config gives them.
 	values, scripts, postScripts []string
 }
 
-func deployInputs(cfg *config.Config, d config.Deploy) inputs {
+func deployInputs(cfg *config.Config, d config.Deploy) (inputs, error) {
 	// Cleaned: an absolute path is used as written, and a trailing slash would never match a changed file.
 	resolve := func(p string) string { return filepath.Clean(cfg.ProjectPath(p)) }
 	var in inputs
@@ -42,6 +43,10 @@ func deployInputs(cfg *config.Config, d config.Deploy) inputs {
 	if d.Nixos != "" {
 		flake, _, _ := strings.Cut(d.Nixos, "#")
 		in.flake = resolve(flake)
+		var err error
+		if in.flakeRoot, in.flakeInGit, err = flakeRoot(in.flake); err != nil {
+			return inputs{}, err
+		}
 	}
 	for _, p := range d.Values {
 		in.values = append(in.values, resolve(p))
@@ -52,7 +57,7 @@ func deployInputs(cfg *config.Config, d config.Deploy) inputs {
 	for _, p := range d.PostDeployScripts {
 		in.postScripts = append(in.postScripts, resolve(p))
 	}
-	return in
+	return in, nil
 }
 
 // has reports whether file, an absolute path, is one of the inputs. The file needn't exist: a deleted input is a change.
@@ -65,7 +70,7 @@ func (in inputs) has(file string) bool {
 			return true
 		}
 	}
-	for _, dir := range []string{in.chart, in.flake} {
+	for _, dir := range []string{in.chart, in.flakeRoot} {
 		if dir != "" && (file == dir || strings.HasPrefix(file, dir+string(filepath.Separator))) {
 			return true
 		}
@@ -144,7 +149,7 @@ func (in inputs) files() ([]inputFile, error) {
 		}
 	}
 	if in.flake != "" {
-		files, err := flakeFiles(in.flake)
+		files, err := flakeFiles(in.flakeRoot, in.flakeInGit)
 		if err != nil {
 			return nil, err
 		}
@@ -162,37 +167,72 @@ func (in inputs) files() ([]inputFile, error) {
 	return out, nil
 }
 
-// flakeFiles lists what Nix copies of a flake directory: in a git work tree its tracked files, outside one every file. Paths are sorted, so the order is fixed.
-// A tracked file deleted from the work tree isn't copied, and a submodule's directory isn't either without ?submodules=1, so both are left out.
-func flakeFiles(dir string) ([]inputFile, error) {
+// flakeRoot is the directory Nix copies for the flake at dir: the root of the git work tree holding it, which the flake can import from with ../, or dir itself outside git.
+// The root is dir with git's prefix stripped rather than --show-toplevel, so it is spelled as dir is even with a symlink above the work tree.
+func flakeRoot(dir string) (root string, inGit bool, err error) {
 	info, err := os.Stat(dir)
 	if err != nil {
-		return nil, err
+		return "", false, err
 	}
 	if !info.IsDir() {
-		return nil, fmt.Errorf("flake path %s is not a directory", dir)
+		return "", false, fmt.Errorf("flake path %s is not a directory", dir)
 	}
-	rels, inGit, err := gitTracked(dir)
+	cmd := exec.Command("git", "rev-parse", "--is-inside-work-tree", "--show-prefix")
+	cmd.Dir = dir
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if err != nil {
-		return nil, err
+		// Only this means outside git; on any other failure the files Nix copies are unknown.
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 128 && strings.Contains(stderr.String(), "not a git repository") {
+			return dir, false, nil
+		}
+		return "", false, fmt.Errorf("finding the git work tree of flake %s: %w: %s", dir, err, strings.TrimSpace(stderr.String()))
 	}
-	if !inGit {
-		err := filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
-			if err != nil || e.IsDir() {
+	inside, prefix, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	if inside != "true" {
+		return "", false, fmt.Errorf("flake %s is inside a git directory but not in a work tree", dir)
+	}
+	root = dir
+	if prefix = strings.Trim(prefix, "/"); prefix != "" {
+		for range strings.Split(prefix, "/") {
+			root = filepath.Dir(root)
+		}
+	}
+	return root, true, nil
+}
+
+// flakeFiles lists what Nix copies of root, a flakeRoot: in git the files tracked in the work tree, outside it every file but .git. Paths are sorted, so the order is fixed.
+// A tracked file deleted from the work tree isn't copied, and a submodule's directory isn't either without ?submodules=1, so both are left out.
+func flakeFiles(root string, inGit bool) ([]inputFile, error) {
+	var rels []string
+	var err error
+	if inGit {
+		rels, err = gitTracked(root)
+	} else {
+		err = filepath.WalkDir(root, func(p string, e fs.DirEntry, err error) error {
+			if err != nil {
 				return err
 			}
-			rel, err := filepath.Rel(dir, p)
+			if e.IsDir() {
+				if e.Name() == ".git" {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			rel, err := filepath.Rel(root, p)
 			rels = append(rels, rel)
 			return err
 		})
-		if err != nil {
-			return nil, err
-		}
+	}
+	if err != nil {
+		return nil, err
 	}
 	slices.Sort(rels)
 	var out []inputFile
 	for _, rel := range slices.Compact(rels) {
-		p := filepath.Join(dir, rel)
+		p := filepath.Join(root, rel)
 		fi, err := os.Lstat(p)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
@@ -212,23 +252,19 @@ func flakeFiles(dir string) ([]inputFile, error) {
 	return out, nil
 }
 
-// gitTracked lists the files git tracks under dir, relative to it; inGit is false when dir isn't in a git work tree.
-func gitTracked(dir string) (files []string, inGit bool, err error) {
-	inside := exec.Command("git", "rev-parse", "--is-inside-work-tree")
-	inside.Dir = dir
-	if out, err := inside.Output(); err != nil || strings.TrimSpace(string(out)) != "true" {
-		return nil, false, nil
-	}
-	cmd := exec.Command("git", "ls-files", "-z", "--cached", "--", ".")
-	cmd.Dir = dir
+// gitTracked lists the files git tracks in the work tree rooted at root, relative to it.
+func gitTracked(root string) ([]string, error) {
+	cmd := exec.Command("git", "ls-files", "-z", "--cached")
+	cmd.Dir = root
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, true, fmt.Errorf("listing the flake's git-tracked files: %w", err)
+		return nil, fmt.Errorf("listing the flake's git-tracked files: %w", err)
 	}
+	var files []string
 	for f := range strings.SplitSeq(string(out), "\x00") {
 		if f != "" {
 			files = append(files, filepath.FromSlash(f))
 		}
 	}
-	return files, true, nil
+	return files, nil
 }

@@ -166,7 +166,9 @@ func changedSince(cfg *config.Config, names []string, ref string) (Selected, err
 	if configChanged {
 		out.removals = changedRemovals(now.Removed, old)
 	}
-	out.Names = changedDeploys(cfg, now, old, configChanged, names, files)
+	if out.Names, err = changedDeploys(cfg, now, old, configChanged, names, files); err != nil {
+		return Selected{}, err
+	}
 	return out, nil
 }
 
@@ -274,10 +276,13 @@ func configAt(configPath, ref string) *config.Config {
 }
 
 // changedDeploys is the pure logic: the names whose entry differs between the project configs now and old, or that have an input among files (absolute paths).
-func changedDeploys(cfg, now, old *config.Config, configChanged bool, names, files []string) []string {
+func changedDeploys(cfg, now, old *config.Config, configChanged bool, names, files []string) ([]string, error) {
 	var out []string
 	for _, name := range names {
-		in := deployInputs(cfg, cfg.Deploys[name])
+		in, err := deployInputs(cfg, cfg.Deploys[name])
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
 		changed := configChanged && entryChanged(now, old, name)
 		for i := 0; !changed && i < len(files); i++ {
 			changed = in.has(files[i])
@@ -286,7 +291,7 @@ func changedDeploys(cfg, now, old *config.Config, configChanged bool, names, fil
 			out = append(out, name)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // entryChanged compares what a deploy applies, and where, between two project configs.
