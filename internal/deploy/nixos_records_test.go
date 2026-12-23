@@ -446,3 +446,21 @@ func TestFingerprint_NixosFlakeSymlinkInsideWorkTree(t *testing.T) {
 		t.Error("--changed selected through a symlink inside the work tree")
 	}
 }
+
+// A symlink above the work tree is fine, and the root keeps the spelling of the path given.
+func TestFlakeRoot_SymlinkAboveWorkTree(t *testing.T) {
+	cfg := hostProject(t, "")
+	dir := cfg.ProjectDir()
+	git := gitIn(t, dir)
+	git("init", "-q")
+	git("add", ".")
+	git("commit", "-q", "-m", "init")
+	via := filepath.Join(t.TempDir(), "via")
+	if err := os.Symlink(dir, via); err != nil {
+		t.Fatal(err)
+	}
+	root, inGit, err := flakeRoot(filepath.Join(via, "nixos"))
+	if err != nil || !inGit || root != via {
+		t.Fatalf("flakeRoot = %q, %v, %v; want %q, true, nil", root, inGit, err, via)
+	}
+}
