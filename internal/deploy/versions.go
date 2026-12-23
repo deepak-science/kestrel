@@ -353,7 +353,7 @@ func PrintVersionsJSON(w io.Writer, report VersionReport) error {
 	return enc.Encode(report)
 }
 
-// PrintVersions writes one row per version in use, then a row for unpinned charts.
+// PrintVersions writes one row per version in use, then a row for unpinned charts, then a table of nixos deploys.
 // A skewed entry names the deploys on each version except the most common one.
 func PrintVersions(w io.Writer, report VersionReport) {
 	if len(report.Entries) > 0 || len(report.Unpinned) > 0 || len(report.Nixos) == 0 {

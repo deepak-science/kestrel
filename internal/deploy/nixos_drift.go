@@ -31,13 +31,13 @@ func NixosDrift(cfg *config.Config, name string, d config.Deploy) (DriftReport, 
 	if err != nil {
 		return DriftReport{}, fmt.Errorf("host %s: %w", d.Target, err)
 	}
-	switch {
-	case evaluated == sys.Current:
+	switch evaluated {
+	case sys.Current:
 		if sys.Profile != "" && sys.Profile != sys.Current {
 			return DriftReport{Details: []string{"the system profile boots another system: " + sys.Profile}}, nil
 		}
 		return DriftReport{}, nil
-	case evaluated == sys.Profile:
+	case sys.Profile:
 		return DriftReport{RebootPending: true, Details: []string{"the system profile boots it; the host runs " + sys.Current}}, nil
 	}
 	rep := DriftReport{Drift: true, Details: []string{"evaluated " + evaluated, "running   " + sys.Current}}

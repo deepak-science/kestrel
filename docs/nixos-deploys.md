@@ -1409,7 +1409,8 @@ to end until slice 9, and confirm-or-revert (slice 5) lands before it.
 11. **Done. `drift` and `versions`.** `nix eval` of the toplevel's out path
     against the host's running system and profile; the NixOS release and
     nixpkgs revision, running and evaluated. The deploy VM test runs both
-    after a deploy, and sees drift once the flake evaluates to another system.
+    after a deploy: drift reads a profile that boots the evaluated system as
+    a pending reboot, and a flake that evaluates to another system as drift.
 12. **`--rollback` and `--boot`.**
 13. **`diff --save` / `deploy --saved`**, with the GC root. (The
     `kest doctor` check that `.kest/saved/` is git-ignored landed in slice 7.)

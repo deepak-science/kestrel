@@ -143,15 +143,17 @@ pkgs.testers.runNixOSTest (
           assert kest("deploy --changed=applied --list").split() == ["app"], "flake edit not selected"
           client.succeed("cp ${flake} /root/proj/nixos/flake.nix")
 
-      with subtest("drift is clean after the deploy, and drifts once the flake evaluates to another system"):
+      # The wrapper's switch runs next's, which makes /run/current-system next itself:
+      # the host runs next and its profile boots the wrapper, the system the flake evaluates to.
+      with subtest("drift reads the profile's system as a pending reboot, and drifts once the flake evaluates to another"):
           status, out = client.execute("cd /root/proj && HOME=/root kest drift app 2>&1")
           assert status == 0, out
-          assert "deploy  app   CLEAN" in out, out
+          assert "CLEAN (reboot pending)" in out and f"the host runs {nxt}" in out, out
           client.succeed("sed -i 's/nixos-system-app/nixos-system-app-next/' /root/proj/nixos/flake.nix")
           status, out = client.execute("cd /root/proj && HOME=/root kest drift app 2>&1")
           assert status == 2, out
-          assert "DRIFT" in out and f"running   {new}" in out, out
-          assert "the running system is the one the record names" in out and "git moved on" in out, out
+          assert "DRIFT" in out and f"running   {nxt}" in out and f"profile   {new}" in out, out
+          assert f"the running system is not the one the record names ({new}): changed outside kest" in out, out
           client.succeed("cp ${flake} /root/proj/nixos/flake.nix")
 
       with subtest("versions reads the running release and evaluates the flake's"):
