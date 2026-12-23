@@ -1241,8 +1241,7 @@ Settled by the slice that built them:
     `KUBECONFIG`.
   - *The fingerprint* is taken after the scripts. `--confirm` refuses when it
     differs from the one `diff` took before its build; a plain deploy records
-    it. Until slice 10 it covers the deploy's config and scripts, not the
-    flake's files.
+    it. It covers the flake's files from slice 10.
   - *The build and copy* are `diff`'s. `--confirm` skips both and switches to
     the diff's path, which the diff already copied (or which is the running
     system).
@@ -1283,6 +1282,28 @@ Settled by the slice that built them:
   `--take-over` replaced one. A takeover starts with no `last_ok`; later
   deploys by the same owner carry `previous_owner` and `last_ok` forward.
   The new result `rolled back` reads, like `failed`, as not ok.
+- **The fingerprint's flake files** (slice 10) are what Nix copies of the
+  flake directory: in a git work tree, the files `git ls-files --cached`
+  lists under it (so a new file counts once it is staged, as Nix sees it, and
+  an untracked one doesn't); outside one, every file under it. Each is
+  labelled by its path in the flake. A symlink counts by its target, not
+  followed, as Nix copies it. A tracked file deleted from the work tree and a
+  submodule's directory are left out. The same directory is what
+  `--changed=<ref>` selects on, so any changed file under it selects the
+  deploy; that includes an untracked one, which the fingerprint leaves out,
+  and errs toward selecting. A flake directory that is a symlink, or sits
+  behind one, is refused by `--changed` as any symlinked input is.
+- **Reading the record back** (slice 10), for `status --records` and
+  `--changed=applied`, is the activator probe and `record --read`, over the
+  same runner and SSH options as `diff`. A record that is missing, another
+  deploy's or project's, unreadable, or not `ok` is changed, as a ConfigMap
+  record would be, and so is one whose fingerprint differs. Only a record
+  that would otherwise read as unchanged costs a third call, `readlink -f` of
+  the system profile: a profile that isn't the record's `store_path` (a hand
+  `nixos-rebuild`, or a host with no profile) is changed. A host that can't
+  be reached is that deploy's reason, not a failure of the command. A deploy
+  with `records: false` is refused by `--changed=applied`, as for any kind,
+  and shows the record unknown in `status`.
 
 ## Order of work
 
@@ -1329,8 +1350,9 @@ to end until slice 9, and confirm-or-revert (slice 5) lands before it.
    stream the activator, confirm, final record; `--confirm` carrying the
    path and fingerprint from the diff. A VM test deploys a host from a client
    over SSH, then refuses a deploy of another name until `--take-over`.
-10. **Fingerprint and records read back.** The shared enumerator for `nixos:`
-    inputs; `status --records`, `--changed=applied`.
+10. **Done. Fingerprint and records read back.** The shared enumerator for `nixos:`
+    inputs; `status --records`, `--changed=applied`. A VM test reads the record
+    back after a deploy, and selects the deploy once its flake is edited.
 11. **`drift` and `versions`.**
 12. **`--rollback` and `--boot`.**
 13. **`diff --save` / `deploy --saved`**, with the GC root. (The
