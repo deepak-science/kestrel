@@ -32,7 +32,7 @@ pkgs.testers.runNixOSTest {
 
         with subtest(f"{machine.name}: kest-activate version"):
             out = machine.succeed(as_user("kest-activate version"))
-            assert json.loads(out) == {"protocol": 1}, out
+            assert json.loads(out) == {"protocol": 1, "features": ["switch-boot", "switch-generation"]}, out
             machine.fail(as_user("kest-activate nope"))
 
         with subtest(f"{machine.name}: login shell"):
