@@ -661,7 +661,10 @@ than the failed deploy.
 
 - **`kest deploy myapp --rollback`** switches to the previous system
   generation (`--rollback=<n>` to a given one) through the same activator,
-  guards, checks and record. It undoes the system, never data.
+  guards, checks and record. It undoes the system, never data. The profile
+  moves back to that generation instead of gaining a new one, and so does
+  every revert, so "previous" keeps meaning the one before, not the system
+  that just failed ([how it runs](#details-open)).
 - **`kest.rollbackOnFailure = true`** opts a host into rolling back when
   `kest-healthy.service` fails. It is for hosts without one-way state
   changes. The deploy still exits non-zero and the record says `rolled back`.
@@ -1081,12 +1084,14 @@ Settled by the slice that built them:
   exits 4 when a unit fails to start) is `switch-failed`, a failure like a
   failed check: the new system stays live, or is switched back under
   `rollbackOnFailure`, and the health unit doesn't run. A failure to set the
-  profile is also `switch-failed`, with nothing changed. A revert is
-  `nix-env --set` of the profile back to the system that was live before the
-  switch, then that system's `switch-to-configuration switch`.
+  profile is also `switch-failed`, with nothing changed. A revert sets the
+  profile back to the system that was live before the switch (from slice 12,
+  by moving it back to its generation when it held that system), then runs
+  that system's `switch-to-configuration switch`.
 - **`switch.json`** (slice 4) holds `from` and `to` (store paths), `state`
   (`switching`, `awaiting-confirm` from slice 5, then `done`), `outcome` once
-  done, and `started` and `finished` (UTC, RFC 3339). It is written,
+  done, `started` and `finished` (UTC, RFC 3339), and from slice 12
+  `activation: "boot"` for a `--boot` switch. It is written,
   atomically, when the switch starts, when it starts awaiting a confirm, and
   when it ends. `switch` prints the
   final record on stdout and exits 0 only on `switched`. A path refused
@@ -1159,7 +1164,13 @@ Settled by the slice that built them:
   `kest diff` calls the same two verbs, and runs dry-activate through
   `systemd-run` rather than a new verb. Slice 9's `kest deploy` is the first
   client of `switch`, `confirm` and `record`, all already in protocol 1, so it
-  stays 1.
+  stays 1. Slice 12 adds `switch --boot` and `switch --generation <n>`, and an
+  optional `features` list to `version`'s output, and it stays 1 too: an
+  older kest never passes the flags and reads the same output, and an older
+  activator refuses them with exit 2 before anything runs. kest reads
+  `features` (`switch-boot`, `switch-generation`) from the activator that
+  will run the switch, and refuses a mode it doesn't list, so it never has to
+  read that exit.
 - **How `kest doctor` probes a host** (slice 7). Every SSH call is
   `ssh -o BatchMode=yes -o ConnectTimeout=10 -- <host> <command>`, so a
   missing key or unknown host key fails instead of prompting; a `host:` that
@@ -1286,7 +1297,7 @@ Settled by the slice that built them:
     ConfigMap record; so is any other failed write.
 - **The host record's fields** (slice 9) are the ConfigMap record's, plus
   `store_path`, `generation` (the system profile's, when the profile is that
-  path) and `activation` (`switch`; `boot` arrives in slice 12), all omitted
+  path) and `activation` (`switch`, or `boot` from slice 12), all omitted
   from cluster records, and `previous_owner` (`project`, `deploy`) once a
   `--take-over` replaced one. A takeover starts with no `last_ok`; later
   deploys by the same owner carry `previous_owner` and `last_ok` forward.
@@ -1321,6 +1332,57 @@ Settled by the slice that built them:
   be reached is that deploy's reason, not a failure of the command. A deploy
   with `records: false` is refused by `--changed=applied`, as for any kind,
   and shows the record unknown in `status`.
+- **How `--boot` runs** (slice 12). kest passes `switch --boot <path>`, once
+  `version` from the built system's activator lists `switch-boot`; an older
+  one is refused before the switch, with the record `failed`. The activator
+  runs the pre-switch target, sets the profile and runs
+  `switch-to-configuration boot`, and ends: `switched` on success, otherwise
+  `switch-failed`, or under `rollbackOnFailure` a revert (the profile set
+  back, then the running system's `switch-to-configuration boot`). There is
+  no health unit, revert timer, confirm socket or `awaiting-confirm`, since
+  the running system doesn't change. Everything else (owner check, scripts,
+  build, fingerprint, `--confirm`) is a plain deploy's, and the record says
+  `activation: boot`.
+- **How `--rollback` runs** (slice 12).
+  - *Which generation.* kest lists the profile's `system-<n>-link`s
+    (`readlink -f` of each) and reads the profile's own generation.
+    `--rollback=<n>` takes generation `n` if it exists. A bare `--rollback`
+    takes the newest generation numbered below the profile's whose path is
+    not the profile's path, so duplicates of the current system are skipped.
+    No generations, no readable profile generation (a bare `--rollback`
+    only), or nothing earlier holding another system is refused, as is a
+    generation without `etc/kest/host.json`, all before the record is
+    marked.
+  - *The profile moves back, it doesn't grow.* The activator takes
+    `switch --generation <n> <path>`, checks that `system-<n>-link` resolves
+    to `<path>` (refused, writing nothing, if not), and sets the profile with
+    `nix-env --switch-generation <n>` instead of `--set`, as `nixos-rebuild
+    --rollback` does. Every revert does the same when the profile's
+    generation held the running system before the switch, and adds a
+    generation with `--set` only when it didn't (a pending `--boot`). Without
+    that, a revert would add a generation holding the old system, and the
+    previous one would then be the system that just failed. Generations
+    above the profile's stay until the next `--set` adds one after the
+    highest.
+  - *Whose activator.* The current system's, from its resolved store path,
+    since the generation's own may predate `--generation`; kest refuses one
+    whose `version` doesn't list `switch-generation`. The health unit and
+    `host.json` are still the generation's, read from `<path>`. With
+    `--boot` as well, the activator also needs `switch-boot`, and runs
+    `switch-to-configuration boot` of the generation.
+  - *What else runs.* The guards, the owner check and `--take-over`, the
+    mark, the switch, its checks and confirm-or-revert, and the final record,
+    as for a deploy. Nothing is built or copied, and neither
+    `deploy_scripts` nor `post_deploy_scripts` run, since they belong to
+    what git builds now, not to the generation. `--diff` and `--confirm` are
+    refused with it.
+  - *The record* has `flags.rollback: <n>`, the generation's `store_path`
+    and `generation`, and no `commit` or `fingerprint`, since the system
+    isn't what any commit builds now. `--changed=applied` and `status`
+    read it as changed ("last deploy rolled back to generation n") until a
+    deploy from git replaces it.
+  - *The output* says the rollback never restores data, when it starts and
+    when it ends, naming the generation and path.
 
 ## Order of work
 
@@ -1371,7 +1433,11 @@ to end until slice 9, and confirm-or-revert (slice 5) lands before it.
     inputs; `status --records`, `--changed=applied`. A VM test reads the record
     back after a deploy, and selects the deploy once its flake is edited.
 11. **`drift` and `versions`.**
-12. **`--rollback` and `--boot`.**
+12. **Done. `--rollback` and `--boot`.** `switch --boot` and `switch
+    --generation <n>` in the activator, with an optional `features` list in
+    `version`; a revert moves the profile back to its generation. The VM test
+    deploys with `--boot`, then rolls back through the profile's generations,
+    once cancelling the pending boot and once switching a live system back.
 13. **`diff --save` / `deploy --saved`**, with the GC root. (The
     `kest doctor` check that `.kest/saved/` is git-ignored landed in slice 7.)
 14. **User guide and example.** A section in [deploy.md](deploy.md) (scope,

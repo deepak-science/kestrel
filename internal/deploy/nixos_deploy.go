@@ -43,6 +43,7 @@ var (
 
 // NixosDeploy is kest deploy for a nixos deploy, after the guards: owner check and record mark, deploy scripts, build and copy (or the diffed path),
 // the switch in the kest-switch unit, a confirm over a new connection, post-deploy scripts, and the final record.
+// A rollback picks a generation before the mark and then only switches to it: no scripts, build or copy.
 // res is ResolveHost's, for the scripts. Any outcome but switched is an error.
 func NixosDeploy(cfg *config.Config, name string, d config.Deploy, res Resolution, pol Policy, opts NixosApply) error {
 	if err := d.Validate(name); err != nil {
