@@ -117,6 +117,17 @@ func TestActivatorProtocol(t *testing.T) {
 	}
 }
 
+func TestActivatorVersionOfSystem(t *testing.T) {
+	f := ok(`{"protocol":1,"features":["switch-boot"]}` + "\n")
+	v, err := Host{Dest: "myapp-vm", Run: f}.ActivatorVersion(context.Background(), sysB)
+	if err != nil || v.Protocol != 1 || !slices.Equal(v.Features, []string{"switch-boot"}) {
+		t.Errorf("version %+v, err %v", v, err)
+	}
+	if remote := f.calls[0].Args[len(f.calls[0].Args)-1]; remote != sysB+"/sw/bin/kest-activate version" {
+		t.Errorf("remote command %q", remote)
+	}
+}
+
 func TestReadRecord(t *testing.T) {
 	f := ok(`{"content":"eyJkZXBsb3kiOiJteWFwcCJ9","hash":"sha256:00"}`)
 	rec, err := Host{Dest: "myapp-vm", Run: f}.ReadRecord(context.Background())

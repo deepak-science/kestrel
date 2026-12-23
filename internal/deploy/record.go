@@ -79,6 +79,8 @@ type RecordFlags struct {
 	ExtraArgs bool `json:"extra_args"`
 	// Only lists the manifest files a `deploy --only` applied; the rest of the deploy wasn't.
 	Only []string `json:"only,omitempty"`
+	// Rollback is the system profile generation a `deploy --rollback` switched a host to.
+	Rollback int `json:"rollback,omitempty"`
 }
 
 func (f RecordFlags) partialReason() string {

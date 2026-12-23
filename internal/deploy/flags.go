@@ -94,3 +94,15 @@ func checkFlags(cfg *config.Config, names []string, batch bool, set []string, ac
 	}
 	return notes, nil
 }
+
+// CheckRollback refuses a --rollback=<n> that can't name a generation, and --rollback with a diff (--diff, --confirm):
+// a diff previews what git builds, and a rollback builds nothing.
+func CheckRollback(n int, diff bool) error {
+	if n < 0 {
+		return fmt.Errorf("--rollback=%d: a generation number is 1 or more; --rollback alone is the previous generation", n)
+	}
+	if diff {
+		return fmt.Errorf("--rollback builds nothing, so there is no diff to show; run it without --diff or --confirm")
+	}
+	return nil
+}

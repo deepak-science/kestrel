@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/deepak-science/kestrel/internal/activator"
@@ -21,16 +22,39 @@ const (
 // ErrSwitchRunning marks a start refused because a kest-switch unit is already loaded on the host.
 var ErrSwitchRunning = errors.New("a switch is already running on the host (" + SwitchUnit + ")")
 
-// StartSwitch starts `<path>/sw/bin/kest-activate switch <path>` as root in the kest-switch transient unit and returns once it runs.
+// SwitchArgs are how a switch is started beyond the path it switches to.
+type SwitchArgs struct {
+	// ActivatorFrom is the system whose kest-activate runs the switch; empty is the new system's own.
+	ActivatorFrom string
+	// Boot makes the path the next boot's system only (switch --boot).
+	Boot bool
+	// Generation is the profile's existing generation that holds the path (switch --generation).
+	Generation int
+}
+
+// StartSwitch starts `<system>/sw/bin/kest-activate switch [flags] <path>` as root in the kest-switch transient unit and returns once it runs.
 // The unit isn't this SSH session's: it goes on if the connection drops, and --collect unloads it when it ends, failed or not.
-func (h Host) StartSwitch(ctx context.Context, storePath string) error {
-	if !IsStorePath(storePath) {
-		return fmt.Errorf("%q is not a store path", storePath)
+func (h Host) StartSwitch(ctx context.Context, storePath string, args SwitchArgs) error {
+	from := args.ActivatorFrom
+	if from == "" {
+		from = storePath
 	}
-	out, err := h.SSH(ctx, "sudo", "-n", systemdRun,
-		"--unit="+SwitchUnit, "--collect", "--quiet", "--service-type=exec",
-		"--property=StandardOutput=truncate:"+SwitchLog, "--property=StandardError=inherit",
-		"--", storePath+"/sw/bin/kest-activate", "switch", storePath)
+	for _, p := range []string{storePath, from} {
+		if !IsStorePath(p) {
+			return fmt.Errorf("%q is not a store path", p)
+		}
+	}
+	remote := []string{"sudo", "-n", systemdRun,
+		"--unit=" + SwitchUnit, "--collect", "--quiet", "--service-type=exec",
+		"--property=StandardOutput=truncate:" + SwitchLog, "--property=StandardError=inherit",
+		"--", from + "/sw/bin/kest-activate", "switch"}
+	if args.Boot {
+		remote = append(remote, "--boot")
+	}
+	if args.Generation > 0 {
+		remote = append(remote, "--generation", strconv.Itoa(args.Generation))
+	}
+	out, err := h.SSH(ctx, append(remote, storePath)...)
 	if err != nil {
 		if strings.Contains(out.Stderr, "already loaded") {
 			return ErrSwitchRunning

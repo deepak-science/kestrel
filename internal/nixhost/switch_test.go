@@ -12,7 +12,7 @@ import (
 
 func TestStartSwitch(t *testing.T) {
 	f := ok("")
-	if err := (Host{Dest: "myapp-vm", Run: f}).StartSwitch(context.Background(), sysB); err != nil {
+	if err := (Host{Dest: "myapp-vm", Run: f}).StartSwitch(context.Background(), sysB, SwitchArgs{}); err != nil {
 		t.Fatal(err)
 	}
 	want := "sudo -n /run/current-system/sw/bin/systemd-run --unit=kest-switch.service --collect --quiet --service-type=exec " +
@@ -21,10 +21,10 @@ func TestStartSwitch(t *testing.T) {
 		t.Errorf("ran\n %s\nwant\n %s", got, want)
 	}
 	busy := exit(1, "Failed to start transient service unit: Unit kest-switch.service was already loaded or has a fragment file.\n")
-	if err := (Host{Dest: "myapp-vm", Run: busy}).StartSwitch(context.Background(), sysB); !errors.Is(err, ErrSwitchRunning) {
+	if err := (Host{Dest: "myapp-vm", Run: busy}).StartSwitch(context.Background(), sysB, SwitchArgs{}); !errors.Is(err, ErrSwitchRunning) {
 		t.Errorf("busy: %v", err)
 	}
-	if err := (Host{Dest: "myapp-vm", Run: ok("")}).StartSwitch(context.Background(), sysB+"/bin"); err == nil {
+	if err := (Host{Dest: "myapp-vm", Run: ok("")}).StartSwitch(context.Background(), sysB+"/bin", SwitchArgs{}); err == nil {
 		t.Error("not a store path: no error")
 	}
 }
@@ -89,5 +89,19 @@ func TestWriteRecord(t *testing.T) {
 	}
 	if _, err := (Host{Dest: "myapp-vm", Run: ok(`{"swapped":false,"hash":""}`)}).WriteRecord(context.Background(), "", nil); err == nil {
 		t.Error("not swapped: no error")
+	}
+}
+
+func TestStartSwitchArgs(t *testing.T) {
+	f := ok("")
+	if err := (Host{Dest: "myapp-vm", Run: f}).StartSwitch(context.Background(), sysA, SwitchArgs{ActivatorFrom: sysB, Boot: true, Generation: 40}); err != nil {
+		t.Fatal(err)
+	}
+	want := "-- " + sysB + "/sw/bin/kest-activate switch --boot --generation 40 " + sysA
+	if got := f.calls[0].Args[len(f.calls[0].Args)-1]; !strings.HasSuffix(got, want) {
+		t.Errorf("ran\n %s\nwant it to end\n %s", got, want)
+	}
+	if err := (Host{Dest: "myapp-vm", Run: ok("")}).StartSwitch(context.Background(), sysA, SwitchArgs{ActivatorFrom: "/tmp/x"}); err == nil {
+		t.Error("activator not in a store path: no error")
 	}
 }
