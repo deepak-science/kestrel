@@ -552,10 +552,11 @@ switches to a path nobody reviewed. Two ways to close that, matching what
 roots have, and both follow one rule: **neither evaluates again**. Each
 switches to the path the diff built, and each recomputes the deploy's
 fingerprint after its deploy scripts and refuses if it differs from the
-fingerprint taken at diff time. The fingerprint hashes the flake's
-git-tracked files and the deploy's config ([below](#inputs-and-fingerprint)),
-so a script that writes into the flake fails the deploy instead of being
-silently left out, and no evaluation is needed to tell.
+fingerprint taken at diff time. The fingerprint hashes what Nix copies for
+the flake (in git, the whole work tree's tracked files) and the deploy's
+config ([below](#inputs-and-fingerprint)), so a script that writes into what
+Nix copies fails the deploy instead of being silently left out, and no
+evaluation is needed to tell.
 
 - **`deploy --confirm`**: one run builds, shows the diff, asks, and switches.
   On master, `diffAndConfirm` runs its own diff `Execute`, then the deploy
@@ -784,8 +785,11 @@ Locally, kest keeps only the file `diff --save` writes.
 The same enumerator as every other deploy ([records.md](records.md#fingerprint)),
 so `--changed=<ref>` and the fingerprint agree:
 
-- the flake directory's git-tracked files (all a flake can see), read
-  recursively, including `flake.lock`;
+- what Nix copies for the flake: for a flake in a git work tree, every file
+  git tracks in that work tree, not only under the flake directory, since a
+  flake in a subdirectory can import `../shared/common.nix`; outside git,
+  every file under the flake directory. Either way that includes
+  `flake.lock`;
 - the deploy's `deploy_scripts` and `post_deploy_scripts`;
 - the deploy's and its target's entries in `.kestconfig`, so a change to
   `host:` reads as changed. Checks and hooks are in the flake, so they are
@@ -794,8 +798,10 @@ so `--changed=<ref>` and the fingerprint agree:
 A bump of an input from another repo shows as a lock change. A `path:` input
 outside the project isn't tracked, as what a deploy script reads isn't. One
 flake serving several hosts marks every host changed on any edit to it,
-including another host's config. That is accepted as conservative: telling
-which hosts an edit reaches would mean evaluating each one.
+including another host's config, and a flake in a subdirectory of a git
+repository marks its hosts changed on an edit to any tracked file in the
+repository. That is accepted as conservative: telling which hosts an edit
+reaches would mean evaluating each one.
 
 ## Flags and config on a `nixos:` deploy
 
@@ -1282,17 +1288,23 @@ Settled by the slice that built them:
   `--take-over` replaced one. A takeover starts with no `last_ok`; later
   deploys by the same owner carry `previous_owner` and `last_ok` forward.
   The new result `rolled back` reads, like `failed`, as not ok.
-- **The fingerprint's flake files** (slice 10) are what Nix copies of the
-  flake directory: in a git work tree, the files `git ls-files --cached`
-  lists under it (so a new file counts once it is staged, as Nix sees it, and
-  an untracked one doesn't); outside one, every file under it. Each is
-  labelled by its path in the flake. A symlink counts by its target, not
-  followed, as Nix copies it. A tracked file deleted from the work tree and a
-  submodule's directory are left out. The same directory is what
-  `--changed=<ref>` selects on, so any changed file under it selects the
-  deploy; that includes an untracked one, which the fingerprint leaves out,
-  and errs toward selecting. A flake directory that is a symlink, or sits
-  behind one, is refused by `--changed` as any symlinked input is.
+- **The fingerprint's flake files** (slice 10) are what Nix copies for the
+  flake. In a git work tree that is the whole work tree, not the flake
+  directory alone, since a flake in a subdirectory can import from `../`:
+  the files `git ls-files --cached` lists from the work tree's root (so a new
+  file counts once it is staged, as Nix sees it, and an untracked one
+  doesn't). Outside git it is every file under the flake directory but
+  `.git`. Each is labelled by its path from that root. A symlink counts by
+  its target, not followed, as Nix copies it. A tracked file deleted from the
+  work tree and a submodule's directory are left out. Only `git rev-parse`
+  failing with "not a git repository" reads as outside git; any other
+  failure, such as git missing or refusing the repository as not a
+  `safe.directory`, is an error, since walking the directory instead would
+  hash files Nix doesn't copy. The same root is what `--changed=<ref>`
+  selects on, so any changed file under it selects the deploy; that includes
+  an untracked one, which the fingerprint leaves out, and errs toward
+  selecting. A flake directory that is a symlink, or sits behind one, is
+  refused by `--changed` as any symlinked input is.
 - **Reading the record back** (slice 10), for `status --records` and
   `--changed=applied`, is the activator probe and `record --read`, over the
   same runner and SSH options as `diff`. A record that is missing, another
