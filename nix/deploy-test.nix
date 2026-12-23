@@ -96,7 +96,7 @@ pkgs.testers.runNixOSTest (
       nxt = host.succeed("readlink -f ${next}").strip()
 
       def deploy(name, *flags):
-          client.succeed(f"cp ${kestconfig "app"} /root/proj/.kestconfig")
+          client.succeed("cp ${kestconfig "app"} /root/proj/.kestconfig")
           if name != "app":
               client.succeed(f"sed -i 's/^  app:$/  {name}:/' /root/proj/.kestconfig")
           cmd = " ".join(["kest deploy", name, "--force", *flags])
