@@ -129,9 +129,9 @@ func configAttr(flakeDir, name, attr string) string {
 }
 
 // EvalOutPath evaluates a nixosConfiguration's system out path on this machine, without building it.
-// Evaluation still fetches the flake's inputs.
+// Evaluation still fetches the flake's inputs, but never writes a flake.lock into the work tree.
 func EvalOutPath(ctx context.Context, r Runner, dir, flakeDir, name string) (string, error) {
-	args := append(append([]string{}, nixFeatures...), "eval", "--raw", configAttr(flakeDir, name, "system.build.toplevel.outPath"))
+	args := append(append([]string{}, nixFeatures...), "eval", "--no-write-lock-file", "--raw", configAttr(flakeDir, name, "system.build.toplevel.outPath"))
 	out, err := r.Run(ctx, Cmd{Name: "nix", Args: args, Dir: dir})
 	if err != nil {
 		return "", fmt.Errorf("nix eval: %s", runner.ErrorExcerpt(out.Stderr, err))
@@ -153,7 +153,7 @@ type Release struct {
 
 // EvalRelease evaluates a nixosConfiguration's release on this machine, without building it.
 func EvalRelease(ctx context.Context, r Runner, dir, flakeDir, name string) (Release, error) {
-	args := append(append([]string{}, nixFeatures...), "eval", "--json", configAttr(flakeDir, name, "system.nixos"),
+	args := append(append([]string{}, nixFeatures...), "eval", "--no-write-lock-file", "--json", configAttr(flakeDir, name, "system.nixos"),
 		"--apply", "n: { inherit (n) release version; revision = n.revision or null; }")
 	out, err := r.Run(ctx, Cmd{Name: "nix", Args: args, Dir: dir})
 	if err != nil {

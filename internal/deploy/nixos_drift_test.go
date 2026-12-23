@@ -20,7 +20,8 @@ type evalHost struct {
 	evaluated, current, profile string
 	record                      []byte
 	// evalErr and sshErr fail the local eval and every SSH call.
-	evalErr, sshErr bool
+	evalErr, sshErr, recordErr bool
+	// recordErr fails record --read alone, as sudo refusing it would.
 	// release and evalRelease are the host's release script output and nix eval's JSON.
 	release, evalRelease string
 	cmds                 []nixhost.Cmd
@@ -50,6 +51,9 @@ func (f *evalHost) Run(_ context.Context, c nixhost.Cmd) (nixhost.Output, error)
 	case strings.Contains(line, "os-release"):
 		return nixhost.Output{Stdout: f.release}, nil
 	case strings.Contains(line, "record --read"):
+		if f.recordErr {
+			return nixhost.Output{ExitCode: 1, Stderr: "sudo: a password is required"}, fmt.Errorf("exit status 1")
+		}
 		read := activator.RecordRead{}
 		if f.record != nil {
 			read = activator.RecordRead{Content: f.record, Hash: activator.HashRecord(f.record)}
@@ -78,6 +82,7 @@ func TestNixosDrift(t *testing.T) {
 		name                        string
 		evaluated, current, profile string
 		record                      []byte
+		recordErr                   bool
 		drift, pending              bool
 		details                     []string
 	}{
@@ -93,9 +98,16 @@ func TestNixosDrift(t *testing.T) {
 			details: []string{"evaluated " + builtSys, "running   " + liveSys, "profile   " + bootSys, "the running system is not the one the record names (" + builtSys + "): changed outside kest"}},
 		{name: "no record", evaluated: builtSys, current: liveSys, profile: liveSys, drift: true,
 			details: []string{"evaluated " + builtSys, "running   " + liveSys, "no record on the host: nothing says what kest deployed"}},
+		// None of these fails the check: the record line only explains the drift.
+		{name: "another deploy's record", evaluated: builtSys, current: liveSys, profile: liveSys, record: otherRecord(), drift: true,
+			details: []string{"evaluated " + builtSys, "running   " + liveSys, "the host's record is shop/other's, not this deploy's"}},
+		{name: "unreadable record", evaluated: builtSys, current: liveSys, profile: liveSys, record: []byte("{"), drift: true,
+			details: []string{"evaluated " + builtSys, "running   " + liveSys, "the host's record: unreadable record: unexpected end of JSON input"}},
+		{name: "record read fails", evaluated: builtSys, current: liveSys, profile: liveSys, recordErr: true, drift: true,
+			details: []string{"evaluated " + builtSys, "running   " + liveSys, "can't read the host's record: sudo -n /run/current-system/sw/bin/kest-activate record --read: sudo: a password is required"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &evalHost{evaluated: tc.evaluated + "\n", current: tc.current, profile: tc.profile, record: tc.record}
+			f := &evalHost{evaluated: tc.evaluated + "\n", current: tc.current, profile: tc.profile, record: tc.record, recordErr: tc.recordErr}
 			cfg := useEvalHost(t, f)
 			rep, err := Drift(cfg, "myapp", cfg.Deploys["myapp"], Resolution{}, Policy{})
 			if err != nil {
@@ -116,7 +128,7 @@ func TestNixosDrift_EvalCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	eval := f.cmds[0]
-	want := fmt.Sprintf(`eval --raw %s#nixosConfigurations."myapp-vm".config.system.build.toplevel.outPath`, cfg.ProjectPath("nixos"))
+	want := fmt.Sprintf(`eval --no-write-lock-file --raw %s#nixosConfigurations."myapp-vm".config.system.build.toplevel.outPath`, cfg.ProjectPath("nixos"))
 	if eval.Name != "nix" || !strings.HasSuffix(strings.Join(eval.Args, " "), want) || eval.Dir != cfg.ProjectDir() {
 		t.Errorf("eval = %+v", eval)
 	}
@@ -198,4 +210,9 @@ func TestNixosVersions_Partial(t *testing.T) {
 	if !strings.Contains(out.String(), "myapp  running    unread") {
 		t.Errorf("table:\n%s", out.String())
 	}
+}
+
+func otherRecord() []byte {
+	b, _ := json.Marshal(Record{Schema: RecordSchema, Project: "shop", Deploy: "other", Target: "app-vm", Result: ResultOK, StorePath: liveSys})
+	return b
 }

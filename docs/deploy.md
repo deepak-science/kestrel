@@ -109,9 +109,13 @@ deploys:
 - `removed:` and `drift.ignore` refuse a `nixos:` deploy (and `removed:` a
   host target); `drift.exclude_deploys` takes one.
 - `kest list` shows it with KIND `nixos` and RECORD `host`. `snapshot`
-  refuses it, and skips it in a batch. A drift sweep marks it skipped;
-  `versions` lists it as not covered. kest doesn't read its record back yet,
-  so it reads as unknown and `--changed=applied` always selects it.
+  refuses it, and skips it in a batch. A drift sweep checks it against its
+  host: `CLEAN`, `CLEAN (reboot pending)` or `DRIFT`
+  ([drift.md](drift.md#nixos-deploys)). `versions` prints the NixOS release
+  and nixpkgs revision the host runs and the flake evaluates to.
+  `status --records` and `--changed=applied` read its record back from the
+  host: it is changed when the record isn't an `ok` one of this deploy, its
+  fingerprint differs, or the system profile isn't the store path it names.
 - `kest diff` (and `kestci deploy --diff`) on a `nixos:` deploy, alone or in a
   batch:
   1. checks the host's `kest-activate` protocol, and warns when the host's
@@ -485,7 +489,7 @@ A chart or image held at more than one version is skew, and the row names the de
 - Images are every `containers`, `initContainers` and `ephemeralContainers` entry in the files `kubectl apply -f` would read from a manifest deploy. The version is the tag, or the digest when there is no tag.
 - A helm deploy's images are known only once the chart is rendered, so they aren't listed. A note under the table names those deploys, and `--json` lists them as `unrendered`.
 
-It reads config and files alone: no cluster, no render, and no registry is asked what is newest. `--target` narrows the deploys, and the roots to those bound to the target under `roots:`. `--json` prints one document with a `roots` and a `deploys` half; the deploys half has `schema`, `deploys`, `entries`, `unpinned` and `unrendered`. `--check` is about roots only.
+It reads config and files alone: no cluster, no render, and no registry is asked what is newest. A `nixos:` deploy is the exception: one SSH call reads the NixOS release and nixpkgs revision its host runs, and one `nix eval` (no build) reads the ones its flake evaluates to. They print as a table of their own, a `running` and an `evaluated` row per deploy, and a note names deploys whose two differ or a side that couldn't be read. `--target` narrows the deploys, and the roots to those bound to the target under `roots:`. `--json` prints one document with a `roots` and a `deploys` half; the deploys half has `schema` (2), `deploys`, `entries`, `unpinned`, `unrendered` and, with nixos deploys, `nixos`: one object per deploy with `deploy`, `target`, `running` and `evaluated` (each `release`, `version` and `revision`, or `null` when unread) and `errors`. Schema 1 listed nixos deploys by name only. `--check` is about roots only.
 
 `--diff` is the plan analog: `helm upgrade --dry-run` for charts, `kubectl diff`
 for manifests (a present diff exits non-zero — kest treats that as "there's a

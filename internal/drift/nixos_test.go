@@ -24,7 +24,7 @@ type bootPending struct{}
 func (bootPending) Run(_ context.Context, c nixhost.Cmd) (nixhost.Output, error) {
 	line := c.Name + " " + strings.Join(c.Args, " ")
 	switch {
-	case c.Name == "nix" && strings.Contains(line, " eval --raw "):
+	case c.Name == "nix" && strings.Contains(line, " eval ") && strings.Contains(line, " --raw "):
 		return nixhost.Output{Stdout: bootSys}, nil
 	case c.Name == "ssh" && strings.Contains(line, "readlink"):
 		return nixhost.Output{Stdout: runningSys + "\n" + bootSys + "\nsystem-8-link\n"}, nil

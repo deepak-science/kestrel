@@ -1327,7 +1327,10 @@ Settled by the slice that built them:
   runner and SSH options as `diff`:
   - *The evaluation* is `nix eval --raw
     <flake>#nixosConfigurations."<name>".config.system.build.toplevel.outPath`
-    in the project, on the client. A failed evaluation is the deploy's error.
+    in the project, on the client, with `--no-write-lock-file`: a flake with
+    no `flake.lock` stays without one, so a sweep changes neither the work
+    tree nor the deploy's fingerprint. A failed evaluation is the deploy's
+    error.
   - *The host* is `diff`'s `readlink` of `/run/current-system` and the
     system profile. No activator probe: reading two symlinks needs none.
   - *The result*: the running system is `CLEAN`; the profile alone is
@@ -1348,7 +1351,8 @@ Settled by the slice that built them:
     `.version`), and `nixpkgsRevision` from the current system's
     `nixos-version --json`. A system without `nixos-version`
     (`system.disableInstallerTools`) has no revision, which is not an error.
-  - *Evaluated*: `nix eval --json` of `config.system.nixos`, applied to its
+  - *Evaluated*: `nix eval --no-write-lock-file --json` of
+    `config.system.nixos`, applied to its
     `release`, `version` and `revision` (`null` when nixpkgs isn't from git).
   - *Output*: two rows per deploy, `running` and `evaluated`, with release,
     version and the revision to 12 characters; `--json` has the full

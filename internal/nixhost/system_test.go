@@ -130,7 +130,7 @@ func TestEvalOutPath(t *testing.T) {
 		t.Fatalf("got %q, %v", got, err)
 	}
 	c := f.calls[0]
-	want := []string{"--extra-experimental-features", "nix-command flakes", "eval", "--raw", `/src/proj/nixos#nixosConfigurations."myapp-vm".config.system.build.toplevel.outPath`}
+	want := []string{"--extra-experimental-features", "nix-command flakes", "eval", "--no-write-lock-file", "--raw", `/src/proj/nixos#nixosConfigurations."myapp-vm".config.system.build.toplevel.outPath`}
 	if c.Name != "nix" || !slices.Equal(c.Args, want) || c.Dir != "/src/proj" {
 		t.Errorf("ran %+v", c)
 	}
@@ -149,7 +149,7 @@ func TestEvalRelease(t *testing.T) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 	args := strings.Join(f.calls[0].Args, " ")
-	if !strings.Contains(args, `eval --json /src/proj/nixos#nixosConfigurations."myapp-vm".config.system.nixos --apply`) {
+	if !strings.Contains(args, `eval --no-write-lock-file --json /src/proj/nixos#nixosConfigurations."myapp-vm".config.system.nixos --apply`) {
 		t.Errorf("ran %s", args)
 	}
 	if _, err := EvalRelease(context.Background(), ok("{}"), "", "x", "y"); err == nil {
