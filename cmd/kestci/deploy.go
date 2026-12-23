@@ -29,6 +29,7 @@ var (
 	deploySnapKeep    int
 	// deploySnapKeepSet is whether --snapshot-keep was passed, since 0 is a meaningful value.
 	deploySnapKeepSet bool
+	deployTakeOver    bool
 )
 
 var deployCmd = &cobra.Command{
@@ -117,11 +118,11 @@ func ciDeploySingleApp(name string, extra []string) error {
 		return err
 	}
 	if d.Kind() == config.DeployNixos {
-		if !deployDiff {
-			return deploy.NotYet(name, "deploy")
+		if deployDiff {
+			_, err := deploy.NixosDiff(cfg, name, d, deploy.Policy{Ambient: true, PrintContext: true})
+			return err
 		}
-		_, err := deploy.NixosDiff(cfg, name, d, deploy.Policy{Ambient: true, PrintContext: true})
-		return err
+		return ciDeployNixos(name, d)
 	}
 	// Before the record, snapshot and scripts, so a bad name stops the deploy while nothing has changed.
 	_, only, err := deploy.NarrowManifests(cfg, name, d, deployOnly)
@@ -225,11 +226,6 @@ func ciDeployBatch(sel cli.PickedDeploys, extra []string) error {
 		removals = cfg.RemovedFor("", deploySel.Target)
 	}
 	_, err := deploy.RunBatch(os.Stderr, deploy.DeploySteps(names, func(name string) error {
-		if !deployDiff {
-			if err := deploy.SkipNotYet(cfg, name, "deploy"); err != nil {
-				return err
-			}
-		}
 		return ciDeploySingleApp(name, extra)
 	}), deploy.RemovalSteps(removals, ciRemoveEntry))
 	return err
@@ -271,6 +267,7 @@ func init() {
 	deployCmd.Flags().BoolVar(&deployWait, "wait", true, "after a manifest apply, wait for the Deployments/StatefulSets/DaemonSets it changed to roll out and print each workload's images (--wait=false to skip)")
 	deployCmd.Flags().BoolVar(&deployWaitAll, "wait-all", false, "manifest deploys, with --wait: wait on every workload in the manifests and fail on any that isn't ready, changed or not; refused on a helm deploy")
 	deployCmd.Flags().StringSliceVar(&deployOnly, "only", nil, "apply only these files of the app's manifest dir, named with or without the extension (repeatable or comma-separated); the deploy record marks the deploy partial, and nothing is pruned")
+	deployCmd.Flags().BoolVar(&deployTakeOver, "take-over", false, "nixos deploys: deploy a host whose record names another project or deploy as its owner, and make it this deploy's")
 	deployCmd.Flags().DurationVar(&deployWaitTO, "wait-timeout", 5*time.Minute, "manifest deploys: overall rollout deadline for --wait; refused on a helm deploy (pass -- --timeout <duration> to helm)")
 	deployCmd.Flags().BoolVar(&deployForceConf, "force-conflicts", false, "server_side manifest deploys: take ownership of fields another field manager holds, reverting live edits to them; refused on a helm deploy")
 	deployCmd.Flags().BoolVar(&deploySnapshot, "snapshot", false, "before applying, snapshot every PVC in the app's namespace; abort if it fails (default: snapshot_on_deploy / snapshot.on_deploy; --snapshot=false skips)")
@@ -293,4 +290,20 @@ func waitTimeout() time.Duration {
 		return 0
 	}
 	return deployWaitTO
+}
+
+// ciDeployNixos runs a nixos deploy under the guards, which CI always enforces.
+func ciDeployNixos(name string, d config.Deploy) error {
+	res, err := deploy.ResolveHost(cfg, d.Target)
+	if err != nil {
+		return err
+	}
+	if err := guard.CheckCleanWorktree(); err != nil {
+		return err
+	}
+	if err := guard.CheckBranch(d.Target); err != nil {
+		return err
+	}
+	apply := deploy.NixosApply{TakeOver: deployTakeOver, Who: deploy.RecordWriter{By: "kestci", Version: buildVersion}}
+	return deploy.NixosDeploy(cfg, name, d, res, deploy.Policy{Ambient: true, PrintContext: true}, apply)
 }

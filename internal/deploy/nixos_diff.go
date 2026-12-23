@@ -49,13 +49,11 @@ func NixosDiff(cfg *config.Config, name string, d config.Deploy, pol Policy) (*E
 		p(out, "warning: %s\n", warning)
 	}
 
-	flake, attr, _ := strings.Cut(d.Nixos, "#")
-	path, err := nixhost.Build(ctx, NixosRunner, cfg.ProjectDir(), nixhost.Toplevel(cfg.ProjectPath(flake), attr))
+	// Before the build reads them, for deploy --confirm to hold its switch to.
+	fp, _ := nixosFingerprint(cfg, name)
+	path, err := buildSystem(ctx, cfg, d)
 	if err != nil {
 		return nil, err
-	}
-	if !importsHostModule(path) {
-		return nil, fmt.Errorf("%s doesn't import kest.nixosModules.host, so kest couldn't deploy it or revert the next one", path)
 	}
 	sys, err := h.System(ctx)
 	if err != nil {
@@ -70,7 +68,7 @@ func NixosDiff(cfg *config.Config, name string, d config.Deploy, pol Policy) (*E
 		p(stdout, "  boot     %s  (the profile: a reboot runs it)\n", sys.Profile)
 	}
 	p(stdout, "  new      %s\n", path)
-	res := &ExecResult{StorePath: path}
+	res := &ExecResult{StorePath: path, Fingerprint: fp}
 	if path == sys.Current {
 		// A host with no profile boots what it was started from, so only a profile naming another system is a change.
 		if sys.Profile == "" || sys.Profile == path {

@@ -25,7 +25,7 @@ func TestNixos_NoClusterPath(t *testing.T) {
 		t.Errorf("Resolve on a host target: %v", err)
 	}
 	d := cfg.Deploys["myapp"]
-	if _, err := Execute(cfg, "myapp", d, Resolution{}, ActionApply, Policy{}, nil); err == nil || err.Error() != "myapp: deploy on a nixos deploy: not implemented yet" {
+	if _, err := Execute(cfg, "myapp", d, Resolution{}, ActionApply, Policy{}, nil); err == nil || !strings.Contains(err.Error(), "applied by NixosDeploy") {
 		t.Errorf("Execute: %v", err)
 	}
 	if _, err := Drift(cfg, "myapp", d, Resolution{}, Policy{}); err == nil || !strings.Contains(err.Error(), "not implemented yet") {
@@ -90,17 +90,27 @@ func TestNixos_Versions(t *testing.T) {
 	}
 }
 
-// In a batch a nixos deploy is skipped, so the rest of the batch and its removals still run.
-func TestNixos_BatchSkip(t *testing.T) {
-	cfg := nixosFixture()
-	if err := SkipNotYet(cfg, "myapp-route", "diff and deploy"); err != nil {
-		t.Errorf("manifest deploy: %v", err)
-	}
-	err := SkipNotYet(cfg, "myapp", "diff and deploy")
-	if !IsSkip(err) || err.Error() != "diff and deploy on a nixos deploy: not implemented yet" {
-		t.Errorf("nixos deploy: %v", err)
-	}
+// kest snapshot skips a nixos deploy in a batch, and the skip leaves out the name RunBatch prints.
+func TestNixos_SnapshotSkip(t *testing.T) {
 	if err := SkipNoSnapshot(); !IsSkip(err) || strings.HasPrefix(err.Error(), "myapp") {
 		t.Errorf("snapshot skip: %v", err)
+	}
+}
+
+// --take-over is a single-deploy mode only a nixos deploy takes.
+func TestNixos_TakeOverFlag(t *testing.T) {
+	cfg := nixosFixture()
+	set := []string{"take-over"}
+	if notes, err := CheckFlags(cfg, []string{"myapp"}, false, set); err != nil || notes != nil {
+		t.Errorf("one nixos deploy: %v %v", notes, err)
+	}
+	if _, err := CheckFlags(cfg, []string{"myapp"}, true, set); err == nil || !strings.Contains(err.Error(), "--take-over needs one named deploy") {
+		t.Errorf("batch: %v", err)
+	}
+	if err := CheckModes(set, true, "", false); err == nil || !strings.Contains(err.Error(), "--take-over needs one named deploy") {
+		t.Errorf("--all: %v", err)
+	}
+	if _, err := CheckFlags(cfg, []string{"myapp-route"}, false, set); err == nil || !strings.HasPrefix(err.Error(), "myapp-route: --take-over does not apply to a manifest deploy; it replaces the owner") {
+		t.Errorf("manifest deploy: %v", err)
 	}
 }

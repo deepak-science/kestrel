@@ -78,12 +78,12 @@ nothing and pass. The helm keys (`repo`, `version`, `release_name`, `set`,
 `values`) are refused on a manifest deploy, since kubectl applies the
 manifests as they are.
 
-### NixOS hosts (`nixos:` and `host:`): config, doctor and diff so far
+### NixOS hosts (`nixos:` and `host:`): config, doctor, diff and deploy so far
 
 A third deploy kind, for a single-use appliance host whose system is a NixOS
 flake, is being built in slices ([nixos-deploys.md](nixos-deploys.md)). Today
 kest reads and checks the config, lists the deploy, checks the host with
-`kest doctor`, and diffs it with `kest diff`, but refuses to deploy it:
+`kest doctor`, diffs it with `kest diff`, and deploys it with `kest deploy`:
 
 ```yaml
 targets:
@@ -100,19 +100,18 @@ deploys:
   `record_namespace` are refused.
 - A `nixos:` deploy accepts `nixos`, `target`, `records`, `deploy_scripts` and
   `post_deploy_scripts`. The cluster defaults `helm.deploy_scripts` and
-  `snapshot:` don't reach it. It takes no executor flag but `--wait`;
+  `snapshot:` don't reach it. It takes no executor flag but `--wait` and
+  `--take-over`;
   `--wait=false`, `--wait-timeout`, `--only`, `--snapshot*` and `-- <args>` are
   refused, naming the reason, and in a batch they are noted as ignored by it.
 - A `nixos:` deploy needs a `host:` target and a `chart:` or `manifests:`
   deploy a cluster one; a host target has one `nixos:` deploy at most.
 - `removed:` and `drift.ignore` refuse a `nixos:` deploy (and `removed:` a
   host target); `drift.exclude_deploys` takes one.
-- `kest list` shows it with KIND `nixos` and RECORD `host`. Named on its own,
-  `deploy` (and `deploy --confirm`) says "not implemented yet" and `snapshot`
-  refuses it. In a batch (`--all`, `--changed`, a glob) both skip it and go
-  on, so the batch still exits 0. A drift sweep marks it skipped; `versions`
-  lists it as not covered. Its record reads as unknown, so `--changed=applied`
-  always selects it, and a deploy batch skips it.
+- `kest list` shows it with KIND `nixos` and RECORD `host`. `snapshot`
+  refuses it, and skips it in a batch. A drift sweep marks it skipped;
+  `versions` lists it as not covered. kest doesn't read its record back yet,
+  so it reads as unknown and `--changed=applied` always selects it.
 - `kest diff` (and `kestci deploy --diff`) on a `nixos:` deploy, alone or in a
   batch:
   1. checks the host's `kest-activate` protocol, and warns when the host's
@@ -131,6 +130,32 @@ deploys:
 
   It exits 0 with or without changes. The copy writes to the host's store but
   changes nothing that runs; the paths are garbage for the host's `nix.gc`.
+- `kest deploy` (and `kestci deploy`) on a `nixos:` deploy, alone or in a
+  batch, after the guards:
+  1. checks the host's `kest-activate` protocol, and refuses while a
+     `kest-switch` unit is already running there;
+  2. reads the host's record and refuses one that names another project or
+     deploy, or can't be read, unless `--take-over` (one named deploy only),
+     which makes the host this deploy's and keeps the previous owner in the
+     record; then marks it `attempting` (or `off` with `records: false`)
+     before anything changes the host;
+  3. runs the deploy's own `deploy_scripts`, with `KEST_HOST` set and no
+     `KUBE_CTX` or `KUBECONFIG`;
+  4. builds and copies the system as `diff` does; under `--confirm`, it
+     switches to the path the diff built instead, without building again,
+     and refuses when the deploy's fingerprint changed after the scripts;
+  5. starts `kest-activate switch` from the new system in the `kest-switch`
+     transient unit and prints its log as it runs; when the switch awaits a
+     confirm, runs `kest-activate confirm` over a new SSH connection, then
+     reads the outcome from `/var/lib/kest/switch.json`. A dropped connection
+     is retried for five minutes, while the host confirms or reverts on its
+     own;
+  6. on `switched`, runs `post_deploy_scripts`, then writes the record `ok`;
+     any other outcome, or a failed script, writes `failed` (`rolled back`
+     when the host went back to its previous system) and exits non-zero.
+
+  The record's fingerprint covers the deploy's config and scripts; the flake's
+  files join it in a later slice.
 - Commands that need a cluster (`exec`, `terraform -e`, `profile use` /
   `set` / `export`, a `roots:` binding) refuse a host target by name, and
   `profile use`'s picker leaves host targets out.

@@ -32,7 +32,7 @@ const NoWaitFlag = "wait=false"
 var TuningFlags = []string{"wait", NoWaitFlag, "wait-timeout", "wait-all", "force-conflicts", "snapshot", "snapshot-timeout", "snapshot-keep", ArgsFlag}
 
 // SingleDeployModes change what a deploy does, and need one named deploy.
-var SingleDeployModes = []string{"only"}
+var SingleDeployModes = []string{"only", "take-over"}
 
 // ExecutorFlags are TuningFlags and SingleDeployModes: the flags a kind's Accepts is checked against.
 func ExecutorFlags() []string {
@@ -53,6 +53,9 @@ var commonDeployKeys = []string{
 
 // The helm deploy keys besides chart: a manifest deploy refuses them.
 var helmChartKeys = []string{"repo", "version", "release_name", "set", "values"}
+
+// takeOverWhy is why a cluster deploy refuses --take-over.
+const takeOverWhy = "it replaces the owner a host's record names, and a cluster deploy's record is its own"
 
 // Tuning flags only the kubectl apply path reads: a helm deploy refuses them.
 var kubectlOnlyFlags = []string{"wait-timeout", "wait-all", "force-conflicts"}
@@ -97,17 +100,18 @@ var deployKinds = map[string]Accepts{
 			"prune_protected":  "helm deletes what a chart stops rendering",
 			"prune_limit":      "helm deletes what a chart stops rendering",
 			"only":             "a chart renders as a whole",
+			"take-over":        takeOverWhy,
 		},
 	},
 	DeployManifest: {
 		Keys: append([]string{
 			"manifests", "server_side", "record_namespace", "inventory", "prune", "prune_protected", "prune_limit",
 		}, commonDeployKeys...),
-		Flags:    append(slices.Clone(TuningFlags), SingleDeployModes...),
+		Flags:    append(slices.Clone(TuningFlags), "only"),
 		Refs:     []string{"removed"},
 		Defaults: clusterDefaults,
 		Why: func() map[string]string {
-			why := map[string]string{"drift.ignore": "a manifest deploy's objects are in git"}
+			why := map[string]string{"drift.ignore": "a manifest deploy's objects are in git", "take-over": takeOverWhy}
 			for _, key := range helmChartKeys {
 				why[key] = "it is a helm chart key, and kubectl applies the manifests as they are"
 			}
@@ -117,7 +121,7 @@ var deployKinds = map[string]Accepts{
 	// Its own deploy_scripts only: helm.deploy_scripts and snapshot: are cluster defaults.
 	DeployNixos: {
 		Keys:  []string{"nixos", "target", "records", "deploy_scripts", "post_deploy_scripts"},
-		Flags: []string{"wait"},
+		Flags: []string{"wait", "take-over"},
 		Why:   hostDeployWhy,
 	},
 }

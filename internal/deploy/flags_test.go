@@ -38,7 +38,7 @@ func flagsFixture() *config.Config {
 
 func TestCheckFlags_ClusterKinds(t *testing.T) {
 	cfg := flagsFixture()
-	all := config.ExecutorFlags()
+	all := slices.DeleteFunc(config.ExecutorFlags(), func(f string) bool { return f == "take-over" })
 	kubectlOnly := []string{"wait-timeout", "wait-all", "force-conflicts"}
 	helmTuning := slices.DeleteFunc(slices.Clone(config.TuningFlags), func(f string) bool { return slices.Contains(kubectlOnly, f) })
 

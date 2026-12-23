@@ -32,6 +32,7 @@ var (
 	// deploySnapKeepSet is whether --snapshot-keep was passed, since 0 is a meaningful value.
 	deploySnapKeepSet bool
 	snapshotTimeout   time.Duration
+	deployTakeOver    bool
 )
 
 var deployCmd = &cobra.Command{
@@ -128,11 +129,11 @@ func deploySingleApp(name string, extra []string) error {
 		return err
 	}
 	if d.Kind() == config.DeployNixos {
-		if !deployDiff || deployConfirm {
-			return deploy.NotYet(name, "deploy")
+		if deployDiff && !deployConfirm {
+			_, err := deploy.NixosDiff(cfg, name, d, deploy.Policy{PrintContext: true})
+			return err
 		}
-		_, err := deploy.NixosDiff(cfg, name, d, deploy.Policy{PrintContext: true})
-		return err
+		return deployNixos(name, d)
 	}
 	// Before the record, snapshot and scripts, so a bad name stops the deploy while nothing has changed.
 	_, only, err := deploy.NarrowManifests(cfg, name, d, deployOnly)
@@ -167,7 +168,7 @@ func deploySingleApp(name string, extra []string) error {
 
 	printContext := true
 	if deployConfirm {
-		if err := diffAndConfirm(name, d, res, only, extra); err != nil {
+		if _, err := diffAndConfirm(name, d, res, only, extra); err != nil {
 			return err
 		}
 		printContext = false
@@ -219,20 +220,42 @@ func deploySingleApp(name string, extra []string) error {
 	return nil
 }
 
-// diffAndConfirm runs the diff and asks before applying.
-// A diff that finds no changes skips the apply; helm's dry-run can't tell, so it always asks.
-// Not applying is a deploy.Skip error.
-func diffAndConfirm(name string, d config.Deploy, res deploy.Resolution, only, extra []string) error {
-	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		return fmt.Errorf("--confirm needs a terminal to ask; run --diff, then deploy without it")
-	}
-	out, err := deploy.Execute(cfg, name, d, res, deploy.ActionDiff, deploy.Policy{PrintContext: true, Only: only}, extra)
+// deployNixos runs a nixos deploy under the guards; under --confirm it diffs and asks first, and switches to the path that diff built.
+func deployNixos(name string, d config.Deploy) error {
+	res, err := deploy.ResolveHost(cfg, d.Target)
 	if err != nil {
 		return err
 	}
+	if err := ensureSSOSession(res.AwsProfile); err != nil {
+		return err
+	}
+	if err := applyGuards(d.Target); err != nil {
+		return err
+	}
+	apply := deploy.NixosApply{TakeOver: deployTakeOver, Who: deploy.RecordWriter{By: "kest", Version: buildVersion}}
+	if deployConfirm {
+		if apply.Diffed, err = diffAndConfirm(name, d, res, nil, nil); err != nil {
+			return err
+		}
+	}
+	slog.Info("deploying app", "app", name, "kind", d.Kind(), "target", d.Target, "action", deploy.ActionApply)
+	return deploy.NixosDeploy(cfg, name, d, res, deploy.Policy{PrintContext: !deployConfirm}, apply)
+}
+
+// diffAndConfirm runs the diff and asks before applying.
+// A diff that finds no changes skips the apply; helm's dry-run can't tell, so it always asks.
+// Not applying is a deploy.Skip error. The result is the diff's, which a nixos deploy switches to.
+func diffAndConfirm(name string, d config.Deploy, res deploy.Resolution, only, extra []string) (*deploy.ExecResult, error) {
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		return nil, fmt.Errorf("--confirm needs a terminal to ask; run --diff, then deploy without it")
+	}
+	out, err := deploy.Execute(cfg, name, d, res, deploy.ActionDiff, deploy.Policy{PrintContext: true, Only: only}, extra)
+	if err != nil {
+		return nil, err
+	}
 	if out.Unchanged {
 		fmt.Fprintf(os.Stderr, "%s: no changes, nothing to apply\n", name)
-		return deploy.Skip("no changes, nothing to apply")
+		return nil, deploy.Skip("no changes, nothing to apply")
 	}
 
 	fmt.Fprintf(os.Stderr, "\nApply %s to %s? [y/N] ", name, d.Target)
@@ -241,10 +264,10 @@ func diffAndConfirm(name string, d config.Deploy, res deploy.Resolution, only, e
 	answer = strings.TrimSpace(strings.ToLower(answer))
 	if answer != "y" && answer != "yes" {
 		fmt.Fprintf(os.Stderr, "%s: not applied\n", name)
-		return deploy.Skip("not applied")
+		return nil, deploy.Skip("not applied")
 	}
 	fmt.Fprintln(os.Stderr)
-	return nil
+	return out, nil
 }
 
 // ensureSSOForRecords signs in to the AWS accounts behind the named deploys' targets, ahead of a read of their records.
@@ -292,11 +315,6 @@ func deployBatch(sel cli.PickedDeploys, extra []string) error {
 		removals = cfg.RemovedFor("", deploySel.Target)
 	}
 	_, err := deploy.RunBatch(os.Stderr, deploy.DeploySteps(names, func(name string) error {
-		if !deployDiff || deployConfirm {
-			if err := deploy.SkipNotYet(cfg, name, "deploy"); err != nil {
-				return err
-			}
-		}
 		return deploySingleApp(name, extra)
 	}), deploy.RemovalSteps(removals, removeEntry))
 	return err
@@ -362,6 +380,7 @@ func init() {
 	deployCmd.Flags().StringSliceVar(&deployOnly, "only", nil, "apply only these files of the app's manifest dir, named with or without the extension (repeatable or comma-separated); the deploy record marks the deploy partial, and nothing is pruned")
 	forceFlag(deployCmd)
 	deployCmd.Flags().BoolVar(&deployConfirm, "confirm", false, "show the diff, ask, then apply in one run (needs a terminal)")
+	deployCmd.Flags().BoolVar(&deployTakeOver, "take-over", false, "nixos deploys: deploy a host whose record names another project or deploy as its owner, and make it this deploy's")
 	deployCmd.Flags().DurationVar(&deployWaitTO, "wait-timeout", 5*time.Minute, "manifest deploys: overall rollout deadline for --wait; refused on a helm deploy (pass -- --timeout <duration> to helm)")
 	deployCmd.Flags().BoolVar(&deployForceConf, "force-conflicts", false, "server_side manifest deploys: take ownership of fields another field manager holds, reverting live edits to them; refused on a helm deploy")
 	deployCmd.Flags().BoolVar(&deploySnapshot, "snapshot", false, "before applying, snapshot every PVC in the app's namespace (see kest snapshot); abort if it fails (default: snapshot_on_deploy / snapshot.on_deploy; --snapshot=false skips)")

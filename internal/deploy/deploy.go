@@ -33,6 +33,8 @@ type Resolution struct {
 	// AwsProfile is injected as AWS_PROFILE under the non-ambient policy. Empty
 	// for non-AWS clusters.
 	AwsProfile string
+	// Host is a host target's SSH destination, and empty for a cluster.
+	Host string
 	// AccountID is the expected AWS account, echoed for legibility.
 	AccountID string
 }
@@ -91,8 +93,9 @@ type ExecResult struct {
 	Prune Pruning
 	// Unchanged is a diff's finding that applying would change nothing. Helm's dry-run can't tell, so it is never set for helm.
 	Unchanged bool
-	// StorePath is the system a nixos diff built.
-	StorePath string
+	// StorePath is the system a nixos diff built, and Fingerprint the deploy's inputs' when it began: deploy --confirm switches to that path only while they are unchanged.
+	StorePath   string
+	Fingerprint string
 }
 
 // Inventory is Applied, or nil for a deploy that ended before it produced a result.
@@ -136,7 +139,7 @@ func Execute(cfg *config.Config, name string, d config.Deploy, res Resolution, a
 		if action == ActionDiff {
 			return NixosDiff(cfg, name, d, pol)
 		}
-		return nil, NotYet(name, "deploy")
+		return nil, fmt.Errorf("%s: a nixos deploy is applied by NixosDeploy, not Execute", name)
 	}
 	d, _, err := NarrowManifests(cfg, name, d, pol.Only)
 	if err != nil {
@@ -310,4 +313,20 @@ func sortedSetArgs(set map[string]string) []string {
 		out = append(out, k+"="+set[k])
 	}
 	return out
+}
+
+// ResolveHost resolves a host target: its SSH destination, and the AWS profile its aws_account names for deploy scripts.
+func ResolveHost(cfg *config.Config, targetName string) (Resolution, error) {
+	t, ok := cfg.Targets[targetName]
+	if !ok {
+		return Resolution{}, fmt.Errorf("target %q not configured (check your .kestconfig targets)", targetName)
+	}
+	if !t.IsHost() {
+		return Resolution{}, fmt.Errorf("target %s is not a host: target", targetName)
+	}
+	res := Resolution{Host: t.Host, AccountID: t.AWSAccount}
+	if t.AWSAccount != "" {
+		res.AwsProfile = cfg.ResolveAccountProfile(t.AWSAccount)
+	}
+	return res, nil
 }

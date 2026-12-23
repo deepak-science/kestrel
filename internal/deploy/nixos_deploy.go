@@ -1,0 +1,352 @@
+package deploy
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/deepak-science/kestrel/internal/activator"
+	"github.com/deepak-science/kestrel/internal/config"
+	"github.com/deepak-science/kestrel/internal/nixhost"
+)
+
+// NixosApply is how one nixos deploy runs beyond its config.
+type NixosApply struct {
+	// Diffed is the diff a --confirm showed: the switch takes its store path, and the fingerprint must still be its own. Nil builds afresh.
+	Diffed *ExecResult
+	// TakeOver replaces the owner the host's record names.
+	TakeOver bool
+	Who      RecordWriter
+}
+
+// How kest follows a switch. Tests shorten them.
+var (
+	switchPoll = time.Second
+	// switchLost is how long the host may stay unreachable before kest stops following the switch; the activator decides on its own meanwhile.
+	switchLost = 5 * time.Minute
+)
+
+// NixosDeploy is kest deploy for a nixos deploy, after the guards: owner check and record mark, deploy scripts, build and copy (or the diffed path),
+// the switch in the kest-switch unit, a confirm over a new connection, post-deploy scripts, and the final record.
+// res is ResolveHost's, for the scripts. Any outcome but switched is an error.
+func NixosDeploy(cfg *config.Config, name string, d config.Deploy, res Resolution, pol Policy, opts NixosApply) error {
+	if err := d.Validate(name); err != nil {
+		return err
+	}
+	ctx := context.Background()
+	h := nixhost.New(res.Host)
+	h.Run = NixosRunner
+	out := pol.out()
+	if pol.PrintContext {
+		_, _ = fmt.Fprintf(out, "%s → %s (%s)\n", name, d.Target, res.Host)
+	}
+	if err := checkActivator(ctx, h); err != nil {
+		return fmt.Errorf("host %s: %w", d.Target, err)
+	}
+	// Before the record mark, so a host busy with another switch is refused while nothing has changed.
+	busy, err := h.PollSwitch(ctx, 0)
+	if err == nil && busy.Running {
+		err = nixhost.ErrSwitchRunning
+	}
+	if err != nil {
+		return fmt.Errorf("host %s: %w", d.Target, err)
+	}
+	rec, err := startHostRecord(ctx, cfg, name, d, h, pol, opts)
+	if err != nil {
+		return err
+	}
+
+	path, err := func() (string, error) {
+		if err := RunScripts(cfg, name, d, res, pol, PhasePre, cfg.EffectiveDeployScriptsForDeploy(d)); err != nil {
+			return "", err
+		}
+		// After the scripts, so the record names the inputs the system was built from.
+		fp, fpErr := nixosFingerprint(cfg, name)
+		if opts.Diffed != nil {
+			switch {
+			case fpErr != nil:
+				return "", fmt.Errorf("%s: can't fingerprint its inputs to check them against the diff: %w", name, fpErr)
+			case fp != opts.Diffed.Fingerprint:
+				return "", fmt.Errorf("%s: its config or scripts changed since the diff (a deploy script wrote into them?), so the reviewed system may no longer be what they build; run the diff again", name)
+			}
+			rec.rec.Fingerprint = fp
+			return opts.Diffed.StorePath, nil
+		}
+		rec.rec.Fingerprint = fp
+		path, err := buildSystem(ctx, cfg, d)
+		if err != nil {
+			return "", err
+		}
+		return path, h.Copy(ctx, path)
+	}()
+	rec.rec.StorePath = path
+	if err != nil {
+		rec.finish(ctx, ResultFailed)
+		return err
+	}
+
+	sw, err := runSwitch(ctx, h, path, out)
+	if err != nil {
+		rec.finish(ctx, ResultFailed)
+		return err
+	}
+	result, err := switchResult(name, d.Target, sw)
+	if result == ResultRolledBack {
+		rec.rec.StorePath = sw.From
+	}
+	if sys, sysErr := h.System(ctx); sysErr == nil && sys.Profile == rec.rec.StorePath {
+		rec.rec.Generation = sys.Generation
+	}
+	if err == nil {
+		if err = RunScripts(cfg, name, d, res, pol, PhasePost, d.PostDeployScripts); err != nil {
+			result, err = ResultFailed, fmt.Errorf("%s switched, but %w", name, err)
+		}
+	}
+	rec.finish(ctx, result)
+	if err == nil {
+		_, _ = fmt.Fprintf(out, "%s: %s switched to %s\n", name, d.Target, path)
+	}
+	return err
+}
+
+// nixosFingerprint is the fingerprint a nixos deploy's record carries.
+func nixosFingerprint(cfg *config.Config, name string) (string, error) {
+	f, err := NewFingerprinter(cfg)
+	if err != nil {
+		return "", err
+	}
+	return f.Of(name)
+}
+
+// buildSystem builds the deploy's toplevel and refuses a system that doesn't import the host module.
+func buildSystem(ctx context.Context, cfg *config.Config, d config.Deploy) (string, error) {
+	flake, attr, _ := strings.Cut(d.Nixos, "#")
+	path, err := nixhost.Build(ctx, NixosRunner, cfg.ProjectDir(), nixhost.Toplevel(cfg.ProjectPath(flake), attr))
+	if err != nil {
+		return "", err
+	}
+	if !importsHostModule(path) {
+		return "", fmt.Errorf("%s doesn't import kest.nixosModules.host, so kest couldn't deploy it or revert the next one", path)
+	}
+	return path, nil
+}
+
+// switchResult is the record result and the error for a switch's outcome.
+func switchResult(name, target string, sw activator.SwitchRecord) (string, error) {
+	fail := func(format string, a ...any) error {
+		return fmt.Errorf("%s: %s", name, fmt.Sprintf(format, a...))
+	}
+	const dataNote = "a rollback never restores data: if the new system changed state (a migration on start), restore it from what kest-pre-switch.target took"
+	switch sw.Outcome {
+	case activator.OutcomeSwitched:
+		return ResultOK, nil
+	case activator.OutcomePreSwitchFailed:
+		return ResultFailed, fail("kest-pre-switch.target failed on %s, so nothing was switched", target)
+	case activator.OutcomeSwitchFailed:
+		return ResultFailed, fail("switch-to-configuration failed on %s (see the log above); the host is on %s unless the profile couldn't be set", target, sw.To)
+	case activator.OutcomeChecksFailed:
+		return ResultFailed, fail("kest-healthy.service failed on %s; the new system stays live (rollbackOnFailure is off)", target)
+	case activator.OutcomeRolledBack:
+		return ResultRolledBack, fail("the new system failed on %s, and rollbackOnFailure switched it back to %s; %s", target, sw.From, dataNote)
+	case activator.OutcomeReverted:
+		return ResultRolledBack, fail("no confirm reached %s in time, so it reverted to %s; %s", target, sw.From, dataNote)
+	case activator.OutcomeRollbackFailed:
+		return ResultFailed, fail("switching %s back to %s failed, so it may be on either system; look at it from a console", target, sw.From)
+	}
+	return ResultFailed, fail("the switch ended with an outcome this kest doesn't know: %q", sw.Outcome)
+}
+
+// runSwitch starts the activator on the host, streams its log, confirms over a new connection when it awaits one, and returns its final record.
+func runSwitch(ctx context.Context, h nixhost.Host, path string, out io.Writer) (activator.SwitchRecord, error) {
+	before, err := h.PollSwitch(ctx, 0)
+	if err != nil {
+		return activator.SwitchRecord{}, err
+	}
+	if before.Running {
+		return activator.SwitchRecord{}, nixhost.ErrSwitchRunning
+	}
+	if err := h.StartSwitch(ctx, path); err != nil {
+		return activator.SwitchRecord{}, err
+	}
+	w := switchWatch{h: h, path: path, out: out}
+	if before.Record != nil {
+		w.prior = before.Record.Started
+	}
+	confirmed := false
+	for {
+		s, err := w.poll(ctx)
+		if err != nil {
+			return activator.SwitchRecord{}, err
+		}
+		rec := s.Record
+		mine := rec != nil && rec.To == path && !rec.Started.Equal(w.prior)
+		switch {
+		case !s.Running && mine && rec.State == activator.StateDone:
+			return *rec, nil
+		case !s.Running:
+			if !mine {
+				return activator.SwitchRecord{}, fmt.Errorf("kest-activate switch %s ended without switching (see the log above)", path)
+			}
+			return activator.SwitchRecord{}, fmt.Errorf("kest-activate switch ended in state %s, without an outcome; %s says no more", rec.State, nixhost.SwitchLog)
+		case mine && rec.State == activator.StateAwaitingConfirm && !confirmed:
+			if _, err := h.Confirm(ctx, path); err != nil {
+				// Unreachable, or the revert timer won: either way the outcome is the host's, in switch.json.
+				_, _ = fmt.Fprintf(out, "warning: confirm: %v\n", err)
+			}
+			confirmed = true
+		}
+	}
+}
+
+// switchWatch follows one switch's log and state.
+type switchWatch struct {
+	h     nixhost.Host
+	path  string
+	out   io.Writer
+	prior time.Time
+	// offset is how much of the log has been printed.
+	offset int
+	polled bool
+}
+
+// poll waits a poll interval (none the first time), reads the switch, and prints the log that is new. An unreachable host is retried for switchLost.
+func (w *switchWatch) poll(ctx context.Context) (nixhost.SwitchStatus, error) {
+	var since time.Time
+	for {
+		if w.polled {
+			time.Sleep(switchPoll)
+		}
+		w.polled = true
+		s, err := w.h.PollSwitch(ctx, w.offset)
+		if err == nil {
+			_, _ = io.WriteString(w.out, s.Log)
+			w.offset += len(s.Log)
+			return s, nil
+		}
+		if since.IsZero() {
+			since = time.Now()
+			_, _ = fmt.Fprintf(w.out, "warning: lost the host while it switches (%v); retrying\n", err)
+		}
+		if time.Since(since) >= switchLost {
+			return nixhost.SwitchStatus{}, fmt.Errorf("lost the host for %s while it switched to %s; it confirms or reverts on its own, and %s will say which: %w", switchLost, w.path, "/var/lib/kest/switch.json", err)
+		}
+	}
+}
+
+// hostRecord carries a nixos deploy's record on the host from the mark before anything changes to the final write.
+type hostRecord struct {
+	h   nixhost.Host
+	out io.Writer
+	// on is records on: the final write happens.
+	on  bool
+	rec Record
+	// hash is the record file's after kest's last write to it, "" for no file.
+	hash string
+}
+
+// startHostRecord reads the host's record, refuses one another deploy owns (unless TakeOver), and marks it attempting, or off with records off.
+func startHostRecord(ctx context.Context, cfg *config.Config, name string, d config.Deploy, h nixhost.Host, pol Policy, opts NixosApply) (*hostRecord, error) {
+	r := &hostRecord{h: h, out: pol.out(), on: cfg.RecordsOn(d)}
+	read, err := h.ReadRecord(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%s: can't read the host's record, so the deploy stops before changing anything: %w", name, err)
+	}
+	r.hash = read.Hash
+	var prior *Record
+	// replacing is a --take-over of a record that is another deploy's, or unreadable.
+	replacing := false
+	if read.Hash != "" {
+		owner, mine, err := HostOwner(cfg, name, read.Content)
+		switch {
+		case err != nil && !opts.TakeOver:
+			return nil, fmt.Errorf("%s: the host's record is unreadable (%v), so it can't tell who owns %s; --take-over replaces it", name, err, d.Target)
+		case err == nil && !mine && !opts.TakeOver:
+			return nil, fmt.Errorf("%s: host %s is deployed by %s/%s; --take-over makes it this deploy's", name, d.Target, owner.Project, owner.Deploy)
+		case err != nil:
+			replacing = true
+		case err == nil && !mine:
+			replacing = true
+			r.rec.PreviousOwner = &RecordOwner{Project: owner.Project, Deploy: owner.Deploy}
+		case err == nil:
+			prior = &owner
+		}
+	}
+
+	if !r.on {
+		var off Record
+		switch {
+		case replacing:
+			// The host is this deploy's from now on, so the off record names it: left naming the old owner, it would let that owner back in without --take-over.
+			previous := r.rec.PreviousOwner
+			off = newRecord(cfg, name, d, pol, nil, opts.Who, r.out)
+			off.PreviousOwner = previous
+		case prior != nil:
+			off = *prior
+		default:
+			return r, nil
+		}
+		off.Result = ResultOff
+		if err := r.write(ctx, off); err != nil {
+			return nil, fmt.Errorf("%s: records are off, and the host's record can't be marked off, so the deploy stops before changing anything: %w", name, err)
+		}
+		return r, nil
+	}
+
+	previous := r.rec.PreviousOwner
+	r.rec = newRecord(cfg, name, d, pol, nil, opts.Who, r.out)
+	r.rec.Activation = "switch"
+	r.rec.PreviousOwner = previous
+	if prior != nil && !replacing {
+		// The same owner as before: its last good deploy and the owner it took over from carry on.
+		r.rec.PreviousOwner = prior.PreviousOwner
+		r.rec.LastOK = prior.LastOK
+		if prior.Result == ResultOK {
+			last := *prior
+			last.LastOK = nil
+			r.rec.LastOK = &last
+		}
+	}
+	attempt := r.rec
+	attempt.Result = ResultAttempting
+	if err := r.write(ctx, attempt); err != nil {
+		return nil, fmt.Errorf("%s: the host's record can't be marked as in progress, so the deploy stops before changing anything: %w", name, err)
+	}
+	return r, nil
+}
+
+func (r *hostRecord) write(ctx context.Context, rec Record) error {
+	body, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	hash, err := r.h.WriteRecord(ctx, r.hash, append(body, '\n'))
+	if err != nil {
+		return err
+	}
+	r.hash = hash
+	return nil
+}
+
+// finish writes how the deploy ended. A failed write is a warning: the deploy is done, and a record left attempting reads as unknown.
+func (r *hostRecord) finish(ctx context.Context, result string) {
+	if !r.on {
+		return
+	}
+	rec := r.rec
+	rec.Result = result
+	rec.At = recordNow().UTC().Format(time.RFC3339)
+	if result == ResultOK {
+		rec.LastOK = nil
+	}
+	if err := r.write(ctx, rec); err != nil {
+		if errors.Is(err, nixhost.ErrRecordChanged) {
+			_, _ = fmt.Fprintf(r.out, "warning: %s: the host's record changed while this deploy ran, so another deploy overtook it; its %s result isn't written\n", rec.Deploy, result)
+			return
+		}
+		_, _ = fmt.Fprintf(r.out, "warning: %s: the host's record wasn't written, so it reads as unknown: %v\n", rec.Deploy, err)
+	}
+}

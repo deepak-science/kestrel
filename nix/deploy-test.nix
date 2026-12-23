@@ -1,0 +1,142 @@
+# VM test for `kest deploy` on a nixos: deploy: a client builds a system, copies
+# it to a host over SSH, switches the host through the activator, confirms over
+# a new connection and writes the record; a deploy of another name is refused
+# until --take-over.
+{
+  pkgs,
+  hostModule,
+  kest,
+}:
+let
+  keys = import (pkgs.path + "/nixos/tests/ssh-keys.nix") pkgs;
+in
+pkgs.testers.runNixOSTest (
+  { nodes, ... }:
+  let
+    next = "${nodes.host.system.build.toplevel}/specialisation/next";
+    # As in the diff test: a flake with no inputs, whose system wraps `next`, so
+    # the copy, the switch and the checks are real and only the build stands in.
+    flake = pkgs.writeText "flake.nix" ''
+      {
+        outputs = { self }: {
+          nixosConfigurations.app.config.system.build.toplevel = derivation {
+            name = "nixos-system-app";
+            system = "${pkgs.stdenv.hostPlatform.system}";
+            builder = "${pkgs.busybox}/bin/sh";
+            args = [ "-c" '''
+              PATH=${pkgs.busybox}/bin
+              mkdir -p $out/bin $out/etc/kest
+              cp ${next}/etc/kest/host.json $out/etc/kest/host.json
+              ln -s ${next}/sw $out/sw
+              printf '#!/bin/sh\nexec ${next}/bin/switch-to-configuration "$@"\n' > $out/bin/switch-to-configuration
+              chmod +x $out/bin/switch-to-configuration
+            ''' ];
+          };
+        };
+      }
+    '';
+    kestconfig =
+      name:
+      pkgs.writeText "kestconfig-${name}" ''
+        project: shop
+        targets:
+          app-vm:
+            host: host
+        deploys:
+          ${name}:
+            nixos: nixos#app
+            target: app-vm
+      '';
+  in
+  {
+    name = "kest-deploy";
+    nodes = {
+      client = {
+        environment.systemPackages = [
+          kest
+          pkgs.busybox
+        ];
+        nix.settings.sandbox = false;
+        nix.settings.experimental-features = [
+          "nix-command"
+          "flakes"
+        ];
+        system.extraDependencies = [ next ];
+        programs.ssh.extraConfig = ''
+          Host host
+            User kest
+            IdentityFile /root/key
+            StrictHostKeyChecking no
+            UserKnownHostsFile /dev/null
+        '';
+      };
+      host = {
+        imports = [ hostModule ];
+        services.openssh.enable = true;
+        users.users.kest.openssh.authorizedKeys.keys = [ keys.snakeOilPublicKey ];
+        kest.checks.units = [ "app.service" ];
+        systemd.services.app = {
+          wantedBy = [ "multi-user.target" ];
+          serviceConfig.ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
+        };
+        specialisation.next.configuration.systemd.services.app.serviceConfig.ExecStart =
+          pkgs.lib.mkForce "${pkgs.coreutils}/bin/sleep 1000000";
+      };
+    };
+    testScript = ''
+      import json
+
+      start_all()
+      host.wait_for_unit("sshd.service")
+      client.wait_for_unit("multi-user.target")
+      client.succeed("install -m 600 ${keys.snakeOilPrivateKey} /root/key")
+      client.succeed("mkdir -p /root/proj/nixos")
+      client.succeed("cp ${flake} /root/proj/nixos/flake.nix")
+      host.wait_for_unit("app.service")
+      nxt = host.succeed("readlink -f ${next}").strip()
+
+      def deploy(name, *flags):
+          client.succeed("cp ${kestconfig "app"} /root/proj/.kestconfig")
+          if name != "app":
+              client.succeed(f"sed -i 's/^  app:$/  {name}:/' /root/proj/.kestconfig")
+          cmd = " ".join(["kest deploy", name, "--force", *flags])
+          return client.execute(f"cd /root/proj && HOME=/root {cmd} 2>&1")
+
+      def record():
+          return json.loads(host.succeed("cat /var/lib/kest/record.json"))
+
+      with subtest("deploy switches the host, confirms, and records ok"):
+          status, out = deploy("app")
+          assert status == 0, out
+          assert "app → app-vm (host)" in out, out
+          assert "kest-activate: confirmed" in out, out
+          assert host.succeed("readlink -f /run/current-system").strip() == nxt
+          host.succeed("systemctl cat app.service | grep -q 'sleep 1000000'")
+          sw = json.loads(host.succeed("cat /var/lib/kest/switch.json"))
+          assert sw["state"] == "done" and sw["outcome"] == "switched", sw
+          new = sw["to"]
+          assert f"app: app-vm switched to {new}" in out, out
+          assert host.succeed("readlink -f /nix/var/nix/profiles/system").strip() == new
+          rec = record()
+          assert rec["result"] == "ok" and rec["deploy"] == "app" and rec["project"] == "shop", rec
+          assert rec["store_path"] == new and rec["activation"] == "switch" and rec["generation"] >= 1, rec
+          host.fail("systemctl status kest-switch.service")
+          assert host.succeed("stat -c %a /var/lib/kest/record.json").strip() == "600"
+
+      with subtest("another deploy name is refused before anything changes"):
+          before = host.succeed("cat /var/lib/kest/record.json")
+          status, out = deploy("renamed")
+          assert status != 0, out
+          assert "host app-vm is deployed by shop/app; --take-over makes it this deploy's" in out, out
+          assert host.succeed("cat /var/lib/kest/record.json") == before
+
+      with subtest("--take-over makes it that deploy's"):
+          status, out = deploy("renamed", "--take-over")
+          assert status == 0, out
+          rec = record()
+          assert rec["result"] == "ok" and rec["deploy"] == "renamed", rec
+          assert rec["previous_owner"] == {"project": "shop", "deploy": "app"}, rec
+          assert rec["last_ok"] is None, rec
+    '';
+  }
+)
