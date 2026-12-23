@@ -20,7 +20,8 @@ revert. Helm deploys: release status and chart version, then the same two
 checks on the chart as a dry-run upgrade renders it, less what drift.ignore
 leaves out. Going by deploy records: objects a deploy with an inventory dropped from
 git that are still on the cluster, and deploys removed from .kestconfig that
-left a record behind.
+left a record behind. NixOS deploys: the flake's system, evaluated without a
+build, against the system the host runs and the one its profile boots.
 
 Exits 0 when everything is clean, 2 when anything drifted, 1 when a check failed.`
 

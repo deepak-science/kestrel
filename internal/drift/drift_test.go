@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -491,21 +490,5 @@ func TestIgnoreRules_Kinds(t *testing.T) {
 		case want != "" && (err == nil || !strings.Contains(err.Error(), want)):
 			t.Errorf("%s: %v, want %q", deploy, err, want)
 		}
-	}
-}
-
-// A nixos deploy is skipped, not run against a cluster, and its host is not swept for orphans.
-func TestSweep_Nixos(t *testing.T) {
-	cfg := &config.Config{
-		Targets: map[string]config.TargetConfig{"app-vm": {Host: "myapp-vm"}},
-		Deploys: map[string]config.Deploy{"myapp": {Nixos: "nixos#myapp-vm", Target: "app-vm"}},
-	}
-	orphans := func(target string) (deploy.OrphanReport, error) {
-		t.Errorf("orphans looked for on host target %q", target)
-		return deploy.OrphanReport{}, nil
-	}
-	items := Sweep{Cfg: cfg, Progress: io.Discard, Orphans: orphans}.Run(nil, []string{"myapp"})
-	if len(items) != 1 || items[0].Status != Skipped || !strings.Contains(items[0].Summary, "not implemented yet") {
-		t.Errorf("items = %+v", items)
 	}
 }

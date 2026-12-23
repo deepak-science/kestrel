@@ -18,10 +18,12 @@ import (
 // DriftReport is the read-only drift check for one deploy.
 type DriftReport struct {
 	Drift bool
-	// Details lists what drifted, one line each.
+	// Details lists what drifted, one line each; a clean nixos deploy may note what its profile boots.
 	Details []string
 	// Ignored lists what drift.ignore left out of a helm deploy's check, whether or not it differed, and any rule that matched nothing.
 	Ignored []string
+	// RebootPending is a clean nixos deploy whose system the profile boots but the host doesn't run yet.
+	RebootPending bool
 }
 
 // Drift checks a deploy against the live cluster without changing anything.
@@ -32,7 +34,7 @@ func Drift(cfg *config.Config, name string, d config.Deploy, res Resolution, pol
 		return DriftReport{}, err
 	}
 	if d.Kind() == config.DeployNixos {
-		return DriftReport{}, NotYet(name, "drift")
+		return NixosDrift(cfg, name, d)
 	}
 	opts := runner.Options{
 		Dir:           projectRoot(cfg),
