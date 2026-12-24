@@ -2,8 +2,8 @@
   description = "myapp appliance host";
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
-    # Pin a release that ships kest.nixosModules.host, e.g. github:deepak-science/kestrel/vX.Y.Z.
-    kest.url = "github:deepak-science/kestrel";
+    # Pin a release; kest.nixosModules.host ships from v1.8.0.
+    kest.url = "github:deepak-science/kestrel/v1.8.0";
   };
   outputs =
     {
