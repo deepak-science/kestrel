@@ -106,7 +106,7 @@ func TestLoadSaved_Refused(t *testing.T) {
 		"not json":     {garbage, "is not a saved diff"},
 		"no id":        {write(partial), "lacks a store path, fingerprint or machine-id"},
 		"other deploy": {write(other), "is the saved diff of deploy web"},
-		"other target": {write(target), "was saved for target other-vm"},
+		"other target": {write(target), "was saved for target other-vm, and the deploy's target is app-vm; run kest diff myapp --save again"},
 	} {
 		if _, err := LoadSaved(cfg, "myapp", d, tc.file); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %v", name, err)

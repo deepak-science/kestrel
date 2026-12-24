@@ -129,7 +129,7 @@ func LoadSaved(cfg *config.Config, name string, d config.Deploy, file string) (*
 	case s.Deploy != name:
 		return nil, fmt.Errorf("%s: %s is the saved diff of deploy %s", name, path, s.Deploy)
 	case s.Target != d.Target:
-		return nil, fmt.Errorf("%s: %s was saved for target %s, and the deploy's target is %s; run the diff again", name, path, s.Target, d.Target)
+		return nil, fmt.Errorf("%s: %s was saved for target %s, and the deploy's target is %s; run kest diff %s --save again", name, path, s.Target, d.Target, name)
 	}
 	return &s, nil
 }
