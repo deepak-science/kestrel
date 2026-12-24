@@ -44,8 +44,7 @@ concurrency:
   cancel-in-progress: false
 env:
   APP: myapp
-  # Needs the first release after v1.7.0: earlier kestci has no nixos: deploys.
-  KESTREL_VERSION: vX.Y.Z
+  KESTREL_VERSION: v1.8.0
 jobs:
   diff:
     runs-on: [self-hosted, lan]

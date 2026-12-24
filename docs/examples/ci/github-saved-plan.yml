@@ -72,8 +72,7 @@ env:
   ROOT: public/cloudflare
   ROOT_DIR: iac-live/public/cloudflare
   # Read by install.sh; plan and apply must agree on both.
-  # Needs the first release after v1.7.0: earlier kestci has no plan --save / apply --saved.
-  KESTREL_VERSION: vX.Y.Z
+  KESTREL_VERSION: v1.8.0
   TOFU_VERSION: 1.13.12
 jobs:
   plan:
