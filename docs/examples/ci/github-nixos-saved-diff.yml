@@ -1,0 +1,94 @@
+# Example: diff a NixOS appliance once, approve, deploy exactly the system that
+# diff built, for one kestci nixos: deploy (docs/examples/nixos-appliance).
+# The diff job builds the system, copies it to the host and saves its store
+# path; the deploy job waits on a protected GitHub Environment, then switches
+# the host to that saved path without evaluating the flake again.
+#
+# Runners: a self-hosted runner on the network that reaches the host. Both
+# jobs SSH to it, so a hosted runner can't reach a LAN-only VM.
+#
+# Prereqs on the runner:
+#   - Nix with flakes on, and fetch access to every flake input.
+#   - SSH as the host's kest.user: a key in the runner's ssh-agent
+#     (SSH_AUTH_SOCK) or ~/.ssh/config, and the host key in known_hosts.
+#     kestci reads no key path from config and never prompts.
+#   - The aws CLI and credentials for the deploy script, if the deploy has one
+#     (kestci keeps ambient credentials; it never sets AWS_PROFILE).
+# Prereqs in the repo:
+#   - nixos/flake.lock committed, so the build doesn't write one.
+#   - A protected Environment "production" with required reviewers, limited
+#     to master.
+#
+# What deploy --saved checks against the saved file, and how this workflow
+# keeps each one equal across the two jobs:
+#   - The deploy's fingerprint (the flake's tracked files, its .kestconfig
+#     entries and its deploy scripts): both jobs check out github.sha.
+#   - The host's /etc/machine-id: both jobs reach the same host.
+#   - The store path on the host: diff --save roots it there, and only the
+#     next diff --save replaces that root. The concurrency group keeps a later
+#     run's diff from replacing it while this run waits for approval.
+# The saved file holds a store path, a commit, a fingerprint and a machine-id,
+# nothing secret, so it can be an ordinary artifact.
+#
+# Both jobs must run the same kestci: the fingerprint is kestci's.
+name: nixos-saved-diff
+on:
+  push:
+    branches: [master]
+    paths: ["nixos/**", "scripts/myapp-secrets.sh", ".kestconfig"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: nixos-myapp
+  cancel-in-progress: false
+env:
+  APP: myapp
+  # Needs the first release after v1.7.0: earlier kestci has no nixos: deploys.
+  KESTREL_VERSION: vX.Y.Z
+jobs:
+  diff:
+    runs-on: [self-hosted, lan]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+      - name: Install kestci
+        run: |
+          curl -fsSL "https://github.com/deepak-science/kestrel/releases/download/${KESTREL_VERSION}/install.sh" | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      # Outside the work tree, so the checkout stays clean and the file uploads without include-hidden-files.
+      - name: Diff
+        run: |
+          kestci diff "$APP" --save="$RUNNER_TEMP/$APP.json" | tee "$RUNNER_TEMP/diff.txt"
+          {
+            echo "### NixOS diff: $APP"
+            echo '```'
+            cat "$RUNNER_TEMP/diff.txt"
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kest-saved-${{ env.APP }}
+          path: ${{ runner.temp }}/${{ env.APP }}.json
+          if-no-files-found: error
+          retention-days: 7
+  deploy:
+    needs: diff
+    runs-on: [self-hosted, lan]
+    # Required reviewers on this Environment are the approval gate; review the diff job's summary first.
+    environment: production
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+      - name: Install kestci
+        run: |
+          curl -fsSL "https://github.com/deepak-science/kestrel/releases/download/${KESTREL_VERSION}/install.sh" | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kest-saved-${{ env.APP }}
+          path: ${{ runner.temp }}
+      # Refuses if the inputs, the host or the store path no longer match the saved file.
+      - run: kestci deploy "$APP" --saved="$RUNNER_TEMP/$APP.json"

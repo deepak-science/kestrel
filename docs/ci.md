@@ -122,6 +122,11 @@ summary is headed `━━━ <root> ━━━` on stdout; the rest of the output
   `.terraform/kest.tfplan` and its `.json` sidecar as an artifact; a second job
   behind a protected Environment checks out the same commit, inits, downloads
   them back into `.terraform/` and runs `kestci apply --saved`.
+- **Approve a NixOS host's diff, then deploy it** — [`examples/ci/github-nixos-saved-diff.yml`](examples/ci/github-nixos-saved-diff.yml).
+  The same shape for a `nixos:` deploy, on a self-hosted runner that reaches
+  the host: `kestci diff <app> --save=<file>`, the file as an artifact, then
+  `kestci deploy <app> --saved=<file>` behind a protected Environment. See
+  [deploy.md](deploy.md#in-ci-kestci).
 - **Scheduled drift detection** — [`examples/ci/github-drift-detection.yml`](examples/ci/github-drift-detection.yml).
   Cron `kestci plan -- -detailed-exitcode` and alert on exit 2.
 - **Drift sweep** — `kestci drift --init` checks every root and deploy in one

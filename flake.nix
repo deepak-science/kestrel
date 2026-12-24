@@ -237,6 +237,19 @@
                 touch $out
               '';
         }
+        # Evaluates the example appliance's system against this checkout's host module, without building it.
+        // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          example-appliance =
+            let
+              example = (import ./docs/examples/nixos-appliance/nixos/flake.nix).outputs {
+                self = { };
+                inherit nixpkgs;
+                kest = self;
+              };
+              toplevel = example.nixosConfigurations.myapp-vm.config.system.build.toplevel;
+            in
+            pkgs.writeText "kest-example-appliance" (builtins.unsafeDiscardStringContext toplevel.drvPath);
+        }
         # NixOS VM tests need KVM, which CI has on its x86_64 Linux runners.
         // nixpkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
           host-module = import ./nix/host-module-test.nix {

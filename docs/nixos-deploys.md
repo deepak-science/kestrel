@@ -1,13 +1,15 @@
 # NixOS host deploys — design
 
-Status: **agreed in scope, details open.** The config side, the host side,
-`kest doctor` for a host and `kest diff` are built (slices 1–8 under [Order of
-work](#order-of-work)); kest can't deploy a host yet. It describes
+Status: **built.** Every slice under [Order of work](#order-of-work) is done:
+kest diffs, deploys, rolls back and checks drift on a host, and the user guide
+is [NixOS appliance hosts](deploy.md#nixos-appliance-hosts) in deploy.md, with
+an example appliance in
+[examples/nixos-appliance](examples/nixos-appliance/). This doc describes
 how kest deploys an app that ships as a NixOS host configuration instead of as
 Kubernetes objects, for the [scope](#scope) below. [How deep the problem
 is](#how-deep-the-problem-is) and [The deeper shape](#the-deeper-shape) carry
 the argument; the sections after them are detail. What was decided is under
-[Decisions](#decisions), the details still open under [Details
+[Decisions](#decisions), the details each slice settled under [Details
 open](#details-open), and the build order under [Order of
 work](#order-of-work).
 
@@ -1535,6 +1537,15 @@ to end until slice 9, and confirm-or-revert (slice 5) lands before it.
     `kest-activate save` makes the root, and a switch to the saved path
     drops it. The deploy VM test saves a diff, refuses it on a changed
     machine-id and a missing path, deploys it, and checks the root is gone.
-14. **User guide and example.** A section in [deploy.md](deploy.md) (scope,
-    bootstrapping, secrets, CI) and an example appliance under
-    [examples/](examples/).
+14. **Done. User guide and example.** [NixOS appliance
+    hosts](deploy.md#nixos-appliance-hosts) in deploy.md (scope,
+    bootstrapping, checks and the pre-switch unit, secrets, rollback,
+    `--boot`, `--take-over`, drift, versions, status, CI), and
+    [examples/nixos-appliance](examples/nixos-appliance/): a `.kestconfig`
+    with a host target, the `nixos:` deploy and a manifest route, and a flake
+    whose host imports the module, with `kest.checks.*` and a pre-switch
+    backup unit. [examples/ci/github-nixos-saved-diff.yml](examples/ci/github-nixos-saved-diff.yml)
+    carries `diff --save` to `deploy --saved` as an artifact between jobs. A
+    Go test loads the example's `.kestconfig` with the validator, and the
+    `example-appliance` flake check evaluates its system against the host
+    module.

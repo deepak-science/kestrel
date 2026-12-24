@@ -1,4 +1,4 @@
-# `kest deploy` — app deploys (helm charts + raw manifests)
+# `kest deploy` — app deploys (helm charts, raw manifests, NixOS hosts)
 
 `kest deploy` applies an **app** to a resolved cluster, picking its executor
 automatically: a helm chart (`helm upgrade --install`) or a directory of raw
@@ -8,7 +8,9 @@ stack, and ambient-vs-profile policy that `kest swoop` uses for terraform.
 
 It's built for "a bunch of apps, each its own chart or manifest set, on whatever
 cluster" — each `deploys:` entry names one app and one source. For the design
-rationale see [deploy-routines.md](deploy-routines.md).
+rationale see [deploy-routines.md](deploy-routines.md). A third kind, a
+`nixos:` deploy, ships a single-use appliance host's NixOS system over SSH;
+its guide is [NixOS appliance hosts](#nixos-appliance-hosts).
 
 ## Config
 
@@ -78,12 +80,13 @@ nothing and pass. The helm keys (`repo`, `version`, `release_name`, `set`,
 `values`) are refused on a manifest deploy, since kubectl applies the
 manifests as they are.
 
-### NixOS hosts (`nixos:` and `host:`): config, doctor, diff and deploy so far
+### NixOS hosts (`nixos:` and `host:`)
 
 A third deploy kind, for a single-use appliance host whose system is a NixOS
-flake, is being built in slices ([nixos-deploys.md](nixos-deploys.md)). Today
-kest reads and checks the config, lists the deploy, checks the host with
-`kest doctor`, diffs it with `kest diff`, and deploys it with `kest deploy`:
+flake. This is the reference: the keys, the flags, and the steps `doctor`,
+`diff` and `deploy` take. How to use it (scope, bootstrapping a host,
+secrets, CI) is the guide under [NixOS appliance hosts](#nixos-appliance-hosts),
+and the design is [nixos-deploys.md](nixos-deploys.md).
 
 ```yaml
 targets:
@@ -706,7 +709,298 @@ earlier job step), or — for EKS — a step that writes a kubeconfig for the
 cluster before `kestci deploy`. See [ci.md](ci.md) for the blast-radius tiering
 that decides
 *which* clusters should be driven from CI at all (Tier-2 platform/SSO stacks
-usually shouldn't).
+usually shouldn't). A `nixos:` deploy needs SSH and Nix on the runner instead
+of a kubeconfig; see [In CI (`kestci`)](#in-ci-kestci) under NixOS appliance
+hosts.
+
+## NixOS appliance hosts
+
+A `nixos:` deploy ships a host's whole NixOS system, built from a flake, to a
+`host:` target over SSH. This section is the guide; the keys, flags and
+steps are listed under [NixOS hosts](#nixos-hosts-nixos-and-host) above, and
+the design is [nixos-deploys.md](nixos-deploys.md). A worked project is
+[examples/nixos-appliance](examples/nixos-appliance/): a `.kestconfig` with a
+host target, the `nixos:` deploy and its manifest route, and a flake whose
+host imports the module, declares its checks and backs up before each switch.
+
+### Scope: one host, one app
+
+It is for **single-use appliance hosts**: one NixOS VM or machine that runs
+one application, such as a media server, a job server or an app VM. The host
+exists for the app, so the host's system is the app's deploy: one `nixos:`
+deploy per host (kest refuses a second on the same target), the host's checks
+are the app's checks, one pre-switch unit backs up the app's state, and one
+rollback policy covers both.
+
+It isn't for a NixOS host that runs a hypervisor, since a switch there
+restarts every guest with it (the guests can each be an appliance of their
+own), or for a box shared by several apps, which would share one switch, one
+set of checks and one rollback. kest can't tell what a system runs, so
+nothing stops a host growing a second app; when one does, give it a second
+appliance.
+
+What kest enforces is ownership: the host's record names the project and
+deploy that deploy it, and a deploy from another project, or under another
+name, is refused until it passes `--take-over`.
+
+A typical appliance is three pieces, each owned where it fits:
+
+| Piece | Owned by | Run as |
+|---|---|---|
+| The VM shell, its first disk | a terraform root | `kest plan` / `kest apply` |
+| Everything inside the guest | the flake's `nixosConfigurations.<host>` | `kest deploy <app>` (a `nixos:` deploy) |
+| The route in from the cluster's ingress | a manifest deploy | `kest deploy <app>-route` |
+
+### Bootstrapping a host onto `kest.nixosModules.host`
+
+kest's flake exports a NixOS module that every host it deploys imports:
+
+```nix
+# flake.nix
+inputs.kest.url = "github:deepak-science/kestrel";
+outputs = { self, nixpkgs, kest }: {
+  nixosConfigurations.myapp-vm = nixpkgs.lib.nixosSystem {
+    modules = [
+      kest.nixosModules.host
+      ./configuration.nix
+      {
+        nixpkgs.hostPlatform = "x86_64-linux";
+        system.configurationRevision = self.rev or self.dirtyRev or null;
+      }
+    ];
+  };
+};
+```
+
+The module creates the deploy user `kest` (`kest.user`; `kest.createUser =
+false` uses one the host already declares), gives it passwordless sudo for
+`systemd-run` and `kest-activate` only, makes it a Nix trusted user (which
+`nix copy` needs), and installs `kest-activate`, the activator that runs the
+switch on the host. It adds no SSH key option: set
+`users.users.kest.openssh.authorizedKeys.keys` in the host's config.
+`system.configurationRevision` is not kest's, but it puts the commit on the
+system itself, readable with `nixos-version --configuration-revision`.
+
+kest can deploy a host only once its running system imports the module:
+
+- **A new host** gets it from its first image or install, built from the
+  same flake (for a VM, the terraform root creates it from an image the flake
+  builds).
+- **An existing NixOS host** gets one switch by hand that adds the import, as
+  a user that can already `sudo` there:
+
+  ```sh
+  nixos-rebuild switch --flake ./nixos#myapp-vm --target-host admin@myapp-vm --sudo
+  ```
+
+Then `kest doctor` checks what a deploy needs: SSH reaches the host
+non-interactively, the SSH user is Nix-trusted, the running system has a
+`kest-activate` this kest speaks, the record's owner, the flake path holds a
+`flake.nix`, and `.kest/saved/` is git-ignored. Commit the flake's
+`flake.lock`; a build without one writes it. `nixos-rebuild` stays the
+break-glass path afterwards: a host kest deployed can be rebuilt by hand, and
+`status --records` and `--changed=applied` then read the deploy as changed
+until kest deploys it again.
+
+### Checks and the pre-switch unit
+
+kest's whole idea of healthy is `kest-healthy.service`, which the module
+generates from the host's config, and its one hook is
+`kest-pre-switch.target`:
+
+```nix
+kest = {
+  checks.units = [ "myapp.service" ];            # Requisite= and After=: must already be active
+  checks.http = "http://127.0.0.1:8080/health";  # polled from the host until it answers 2xx
+  checks.timeout = "2min";                       # the check's TimeoutStartSec=
+  confirmTimeout = "2min";                       # time to confirm once the checks are done
+  rollbackOnFailure = false;                     # the default
+};
+systemd.services.myapp-pre-switch-backup = {
+  serviceConfig.Type = "oneshot";
+  script = "myapp-admin --backup";
+  requiredBy = [ "kest-pre-switch.target" ];
+  before = [ "kest-pre-switch.target" ];
+};
+```
+
+- `checks.units` is only as good as the unit's readiness signal. A
+  `Type=notify` unit that signals ready after its migrations, or an
+  `ExecStartPost=` probe, makes "active" mean ready. A `Type=simple` unit is
+  active as soon as it starts, even if it crashes a second later, so for it
+  `checks.http` is the check. `checks.http` runs on the host, so it can reach
+  a port the firewall keeps closed.
+- The checks ship in the closure they check, so a change to one shows in
+  `diff` and `drift` like any other change. `--wait-timeout` and
+  `--wait=false` are refused for a named `nixos:` deploy, and ignored for it
+  in a batch, with a note: the timeout is the host's.
+- Units `requiredBy` `kest-pre-switch.target` run on the current system before
+  each switch: the app's backup command, a filesystem snapshot from an
+  existing module, or nothing. If one fails, the deploy stops with nothing
+  changed. kest takes no snapshots and never restores one.
+- `rollbackOnFailure = true` switches back when the switch or the checks fail.
+  Leave it off for an app that migrates its data on start: the old system
+  against the new schema can pass its checks and be worse than the failed
+  deploy.
+
+Whatever `rollbackOnFailure` says, the host reverts a switch kest doesn't
+confirm. The activator arms a timer straight after the switch, for
+`checks.timeout` plus `confirmTimeout`, and kest confirms over a new SSH
+connection once the checks are done. A change that cuts SSH, the network or
+the firewall is reverted on its own, with no connection needed; the deploy
+records `rolled back`. A reboot inside that window boots the new system and
+nothing reverts it.
+
+### Secrets
+
+Nothing secret goes in the flake: the Nix store is world-readable on the host
+and in every cache the closure passes through, and `kest doctor` can't check
+for it. kest moves no secrets itself. Two ways to get them there:
+
+**In the closure, with sops-nix or agenix.** The ciphertext is part of the
+system and the host decrypts it at activation with its own key (by default
+its SSH host key, which must be a recipient before the first deploy that needs
+it). A rotated secret is a new store path: `diff` shows it, the switch
+installs it, and `--rollback` takes the old secret back with the old system.
+kest needs nothing more.
+
+```nix
+# with sops-nix's module imported
+sops.defaultSopsFile = ./secrets.yaml;
+sops.secrets.myapp-env.restartUnits = [ "myapp.service" ];
+systemd.services.myapp.serviceConfig.EnvironmentFile = config.sops.secrets.myapp-env.path;
+```
+
+**Out of band, through `deploy_scripts`.** A deploy script runs before the
+switch with the client's credentials, so it can read a parameter store and
+write root-only files over SSH:
+
+```yaml
+deploys:
+  myapp:
+    nixos: nixos#myapp-vm
+    target: app-vm
+    deploy_scripts: [scripts/myapp-secrets.sh]
+```
+
+- Scripts get `KEST_HOST` (the target's `host:`), `KEST_DEPLOY`,
+  `KEST_TARGET`, `KEST_SCRIPT_PHASE`, and the target's AWS profile under
+  kest (kestci keeps ambient credentials). They get no `KUBE_CTX` or
+  `KUBECONFIG`; a script that calls `kubectl` anyway acts on the current
+  context.
+- Before the switch is the only order that works: a version that needs a new
+  secret would fail its checks before a post-deploy script could write it.
+- It isn't enough on its own: the switch restarts only units whose definition
+  changed, so an unchanged unit keeps the old secret. Have the script restart
+  the units whose file it changed, or set `restartTriggers` on a rotation
+  counter kept in git (never the secret or its hash), so a rotation changes
+  the unit and the switch restarts it.
+- The script is a deploy input: an edit to it marks the deploy changed. What
+  it reads isn't.
+- Work that runs on the host and needs no client credentials belongs in a
+  unit on `kest-pre-switch.target`, not in a script.
+
+The example's [`myapp-secrets.sh`](examples/nixos-appliance/scripts/myapp-secrets.sh)
+writes the file as root through the `systemd-run` the module's sudo rule
+allows, and restarts the app only when the content changed.
+
+### Deploying, rolling back, `--boot` and `--take-over`
+
+```sh
+kest diff myapp                    # build, copy, dry-activate, closure diff; changes nothing that runs
+kest deploy myapp --confirm        # diff, ask, switch to the path the diff built
+kest deploy myapp                  # build and switch; checks; record
+kest deploy --target app-vm        # the host's one nixos deploy
+kest deploy --changed              # nixos deploys among the rest
+```
+
+The build runs on the machine running kest, never on the host. `diff`
+copies the closure to the host to dry-activate it there; paths that are never
+deployed are garbage for the host's `nix.gc`. `diff` reports **no changes**
+when the built system is the one the host runs and boots, and
+`deploy --confirm` then switches nothing.
+
+- **`--rollback`** switches to the previous generation of the host's system
+  profile, `--rollback=<n>` to generation `n`, through the same owner check,
+  checks, confirm and record. It builds nothing and runs no deploy scripts.
+  It never restores data: after a bad migration, roll the system back, then
+  restore from what the pre-switch unit took. The profile moves back rather
+  than gaining a generation, so a second `--rollback` goes further back.
+  `--changed=applied` and `status --records` show the deploy changed until a
+  deploy from git replaces it. Generations `nix.gc` deleted are out of reach.
+- **`--boot`** installs the system for the next boot without activating it
+  (`switch-to-configuration boot`), for a kernel change or a unit that
+  mustn't restart under load. The pre-switch unit runs; there are no checks,
+  revert timer or confirm, since nothing new runs. kest doesn't reboot the
+  host; until it is rebooted, `drift` reads `CLEAN (reboot pending)`. It
+  combines with `--rollback`.
+- **`--take-over`** deploys a host whose record names another project or
+  deploy, or can't be read, and makes it this deploy's; the record keeps the
+  previous owner. Use it once after renaming the deploy or moving the host to
+  another project. `diff` only warns about another owner.
+
+`--rollback`, `--boot`, `--take-over`, `diff --save` and `deploy --saved` each
+need one named deploy and are refused in a batch.
+
+### Drift, versions and status
+
+```sh
+kest drift                         # evaluated system vs the host's running system and boot profile
+kest versions myapp                # NixOS release and nixpkgs revision: running vs evaluated
+kest status --records              # last deploy, read from the host's record
+kest deploy --changed=applied      # deploys whose record doesn't match their inputs
+```
+
+- `drift` evaluates the flake's system (no build) and compares its store path
+  with the host's: `CLEAN` when the host runs it, `CLEAN (reboot pending)`
+  when only the boot profile has it, `DRIFT` otherwise. On drift it says
+  whether the record names the running system (git moved on) or not
+  (changed outside kest). See [drift.md](drift.md#nixos-deploys).
+- `versions` prints the NixOS release, version and nixpkgs revision the host
+  runs and the flake evaluates to, and notes a deploy whose two differ.
+- `status --records` and `--changed=applied` read the record over SSH: a
+  deploy is changed when its record is missing, isn't an `ok` one of this
+  deploy, has another fingerprint, or names a store path the system profile
+  no longer holds (a hand `nixos-rebuild`).
+
+Evaluating fetches every flake input, so `drift` and `versions` need the same
+fetch access a build does.
+
+### In CI (`kestci`)
+
+`kestci diff` and `kestci deploy` run a `nixos:` deploy as they run any other:
+guards always on, ambient credentials, no prompts. The runner needs:
+
+- **Nix** with flakes on, and **fetch access to every flake input**,
+  including private ones.
+- **SSH to the host** as the deploy user: a key from `SSH_AUTH_SOCK` or
+  `~/.ssh/config`, and the host key in `known_hosts`. kestci reads no key
+  path from config, and SSH never prompts.
+- **Network reach to the host.** For a LAN-only VM that means a self-hosted
+  runner on that network. It may run on the host it deploys: the switch runs
+  in a transient unit on the host, not in kestci's process.
+
+A runner that can switch a host's system is root on that host. Give each host
+its own SSH key, and treat who can push to the default branch as the real
+gate. Put deploys of one app in one concurrency group, as for any deploy.
+
+**Diff once, deploy that diff.** `kestci diff <app> --save=<file>` builds the
+system, copies it to the host, roots it there so `nix.gc` keeps it, and writes
+the store path, commit, fingerprint and the host's machine-id to the file.
+Upload the file as an artifact; a later job, after an approval, downloads it
+and runs `kestci deploy <app> --saved=<file>`, which switches to that path
+without evaluating again. It refuses a file saved for another deploy or
+target, inputs whose fingerprint changed since the save, another host, or a
+path the host no longer has, all before the record is marked or a script runs,
+and checks the fingerprint again after the deploy scripts. Both jobs check out
+the same commit and run the same kestci. The next `diff --save` replaces the
+host's root, so keep a later run from saving while one waits for approval. The
+file holds nothing secret. A complete workflow is
+[examples/ci/github-nixos-saved-diff.yml](examples/ci/github-nixos-saved-diff.yml).
+
+Without `--save=<file>`, the file is `.kest/saved/<app>.json` in the project,
+which should be git-ignored; a path outside the checkout, such as
+`$RUNNER_TEMP`, keeps the work tree clean.
 
 ## What `deploy` is not
 
