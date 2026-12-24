@@ -20,6 +20,8 @@ import (
 type NixosApply struct {
 	// Diffed is the diff a --confirm showed: the switch takes its store path, and the fingerprint must still be its own. Nil builds afresh.
 	Diffed *ExecResult
+	// Saved is the saved diff deploy --saved switches to, as Diffed, once the host is the one it was saved on and still has its path.
+	Saved *SavedDiff
 	// TakeOver replaces the owner the host's record names.
 	TakeOver bool
 	// Boot makes the system the one the host boots next, without activating it: no health unit, revert timer or confirm.
@@ -43,6 +45,7 @@ var (
 
 // NixosDeploy is kest deploy for a nixos deploy, after the guards: owner check and record mark, deploy scripts, build and copy (or the diffed path),
 // the switch in the kest-switch unit, a confirm over a new connection, post-deploy scripts, and the final record.
+// A saved diff is checked against the host before the mark, then switched to as a diffed path is.
 // A rollback picks a generation before the mark and then only switches to it: no scripts, build or copy.
 // res is ResolveHost's, for the scripts. Any outcome but switched is an error.
 func NixosDeploy(cfg *config.Config, name string, d config.Deploy, res Resolution, pol Policy, opts NixosApply) error {
@@ -66,6 +69,13 @@ func NixosDeploy(cfg *config.Config, name string, d config.Deploy, res Resolutio
 	}
 	if err != nil {
 		return fmt.Errorf("host %s: %w", d.Target, err)
+	}
+	if opts.Saved != nil {
+		if err := checkSaved(ctx, h, *opts.Saved); err != nil {
+			return fmt.Errorf("host %s: %w", d.Target, err)
+		}
+		_, _ = io.WriteString(out, savedCommitNote(cfg, name, *opts.Saved))
+		opts.Diffed = &ExecResult{StorePath: opts.Saved.StorePath, Fingerprint: opts.Saved.Fingerprint}
 	}
 	sw := nixhost.SwitchArgs{Boot: opts.Boot}
 	var back nixhost.Generation

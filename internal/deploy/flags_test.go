@@ -38,7 +38,9 @@ func flagsFixture() *config.Config {
 
 func TestCheckFlags_ClusterKinds(t *testing.T) {
 	cfg := flagsFixture()
-	all := slices.DeleteFunc(config.ExecutorFlags(), func(f string) bool { return slices.Contains([]string{"take-over", "rollback", "boot"}, f) })
+	all := slices.DeleteFunc(config.ExecutorFlags(), func(f string) bool {
+		return slices.Contains([]string{"take-over", "rollback", "boot", "save", "saved"}, f)
+	})
 	kubectlOnly := []string{"wait-timeout", "wait-all", "force-conflicts"}
 	helmTuning := slices.DeleteFunc(slices.Clone(config.TuningFlags), func(f string) bool { return slices.Contains(kubectlOnly, f) })
 
@@ -121,5 +123,25 @@ func TestCheckRollback(t *testing.T) {
 	}
 	if err := CheckRollback(0, true); err == nil || !strings.Contains(err.Error(), "no diff to show") {
 		t.Errorf("--rollback with a diff: %v", err)
+	}
+}
+
+func TestCheckSaved(t *testing.T) {
+	for _, tc := range []struct {
+		name                                  string
+		save, saved, diffOnly, diffing, rollb bool
+		want                                  string
+	}{
+		{"diff --save", true, false, true, true, false, ""},
+		{"deploy --saved", false, true, false, false, false, ""},
+		{"deploy --save", true, false, false, false, false, "run kest diff <app> --save"},
+		{"deploy --confirm --save", true, false, false, true, false, "run kest diff <app> --save"},
+		{"diff --saved", false, true, true, true, false, "without --diff or --confirm"},
+		{"--saved --rollback", false, true, false, false, true, "pass one of them"},
+	} {
+		err := CheckSaved(tc.save, tc.saved, tc.diffOnly, tc.diffing, tc.rollb)
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: %v", tc.name, err)
+		}
 	}
 }

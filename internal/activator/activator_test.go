@@ -11,7 +11,7 @@ func TestVersion(t *testing.T) {
 	if code := Run([]string{"version"}, nil, &out, &errOut); code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, errOut.String())
 	}
-	if got, want := out.String(), "{\"protocol\":1,\"features\":[\"switch-boot\",\"switch-generation\"]}\n"; got != want {
+	if got, want := out.String(), "{\"protocol\":1,\"features\":[\"switch-boot\",\"switch-generation\",\"save\"]}\n"; got != want {
 		t.Errorf("stdout = %q, want %q", got, want)
 	}
 }

@@ -72,8 +72,8 @@ func TestNixosDeploy_FlakeRef(t *testing.T) {
 
 func TestNixosDeploy_Flags(t *testing.T) {
 	nixos, _ := DeployAccepts(DeployNixos)
-	if !nixos.TakesFlag("take-over") || !nixos.TakesFlag("rollback") || !nixos.TakesFlag("boot") {
-		t.Error("nixos deploy refuses a host-only mode (--take-over, --rollback, --boot)")
+	if !nixos.TakesFlag("take-over") || !nixos.TakesFlag("rollback") || !nixos.TakesFlag("boot") || !nixos.TakesFlag("save") || !nixos.TakesFlag("saved") {
+		t.Error("nixos deploy refuses a host-only mode (--take-over, --rollback, --boot, --save, --saved)")
 	}
 	if !nixos.TakesFlag("wait") {
 		t.Error("--wait (true) is a nixos deploy's default and does nothing")
@@ -84,7 +84,7 @@ func TestNixosDeploy_Flags(t *testing.T) {
 		}
 	}
 	err := nixos.FlagRefusal("myapp", "wait-timeout", DeployNixos)
-	if want := "myapp: --wait-timeout does not apply to a nixos deploy; the checks and their timeout are the host's (kest.checks in its config) (accepted: --wait, --take-over, --rollback, --boot)"; err.Error() != want {
+	if want := "myapp: --wait-timeout does not apply to a nixos deploy; the checks and their timeout are the host's (kest.checks in its config) (accepted: --wait, --take-over, --rollback, --boot, --save, --saved)"; err.Error() != want {
 		t.Errorf("refusal = %q", err)
 	}
 	if nixos.TakesRef("drift.ignore") || nixos.TakesRef("removed") {

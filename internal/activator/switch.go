@@ -88,6 +88,8 @@ type Host struct {
 	CurrentSystem string
 	Profile       string
 	StateDir      string
+	// GCRootDir holds the GC roots kest keeps, such as the saved root; empty keeps none.
+	GCRootDir string
 	// Run runs one command, with its output on the activator's stderr.
 	Run func(name string, args ...string) error
 	Now func() time.Time
@@ -99,6 +101,7 @@ func defaultHost(stderr io.Writer) Host {
 		CurrentSystem: "/run/current-system",
 		Profile:       "/nix/var/nix/profiles/system",
 		StateDir:      "/var/lib/kest",
+		GCRootDir:     "/nix/var/nix/gcroots/kest",
 		Run: func(name string, args ...string) error {
 			cmd := exec.Command(name, args...)
 			cmd.Stdout = stderr
@@ -166,6 +169,14 @@ func (h Host) Switch(to string, opts SwitchOptions, log io.Writer) (SwitchRecord
 	}
 
 	done := func(outcome string) (SwitchRecord, error) {
+		// A --rollback leaves the saved root alone, so the saved system stays deployable.
+		if outcome == OutcomeSwitched && opts.Generation == 0 {
+			if dropped, err := h.dropSaved(to); err != nil {
+				step("dropping the saved root: " + err.Error())
+			} else if dropped {
+				step("dropped the saved root: the system profile holds " + to + " now")
+			}
+		}
 		step("outcome " + outcome)
 		rec.State, rec.Outcome, rec.Finished = StateDone, outcome, h.Now()
 		return rec, h.write(rec)

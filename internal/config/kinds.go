@@ -32,7 +32,7 @@ const NoWaitFlag = "wait=false"
 var TuningFlags = []string{"wait", NoWaitFlag, "wait-timeout", "wait-all", "force-conflicts", "snapshot", "snapshot-timeout", "snapshot-keep", ArgsFlag}
 
 // SingleDeployModes change what a deploy does, and need one named deploy.
-var SingleDeployModes = []string{"only", "take-over", "rollback", "boot"}
+var SingleDeployModes = []string{"only", "take-over", "rollback", "boot", "save", "saved"}
 
 // ExecutorFlags are TuningFlags and SingleDeployModes: the flags a kind's Accepts is checked against.
 func ExecutorFlags() []string {
@@ -58,6 +58,8 @@ var helmChartKeys = []string{"repo", "version", "release_name", "set", "values"}
 const (
 	rollbackWhy = "helm has helm rollback, and a manifest deploy is rolled back by a revert in git"
 	bootWhy     = "it installs a host's system for its next boot"
+	saveWhy     = "it keeps the system a host's diff built, for deploy --saved; a cluster deploy's diff builds nothing to keep"
+	savedWhy    = "it switches a host to the system a diff --save kept"
 )
 
 // takeOverWhy is why a cluster deploy refuses --take-over.
@@ -109,6 +111,8 @@ var deployKinds = map[string]Accepts{
 			"take-over":        takeOverWhy,
 			"rollback":         rollbackWhy,
 			"boot":             bootWhy,
+			"save":             saveWhy,
+			"saved":            savedWhy,
 		},
 	},
 	DeployManifest: {
@@ -119,7 +123,7 @@ var deployKinds = map[string]Accepts{
 		Refs:     []string{"removed"},
 		Defaults: clusterDefaults,
 		Why: func() map[string]string {
-			why := map[string]string{"drift.ignore": "a manifest deploy's objects are in git", "take-over": takeOverWhy, "rollback": rollbackWhy, "boot": bootWhy}
+			why := map[string]string{"drift.ignore": "a manifest deploy's objects are in git", "take-over": takeOverWhy, "rollback": rollbackWhy, "boot": bootWhy, "save": saveWhy, "saved": savedWhy}
 			for _, key := range helmChartKeys {
 				why[key] = "it is a helm chart key, and kubectl applies the manifests as they are"
 			}
@@ -129,7 +133,7 @@ var deployKinds = map[string]Accepts{
 	// Its own deploy_scripts only: helm.deploy_scripts and snapshot: are cluster defaults.
 	DeployNixos: {
 		Keys:  []string{"nixos", "target", "records", "deploy_scripts", "post_deploy_scripts"},
-		Flags: []string{"wait", "take-over", "rollback", "boot"},
+		Flags: []string{"wait", "take-over", "rollback", "boot", "save", "saved"},
 		Why:   hostDeployWhy,
 	},
 }
