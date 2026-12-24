@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -202,6 +204,9 @@ func TestSwitchOutcomes(t *testing.T) {
 
 			res := startSwitch(h, to)
 			wantRec := SwitchRecord{From: from, To: to, State: StateDone, Outcome: tt.outcome, Started: h.Now(), Finished: h.Now()}
+			if tt.outcome == OutcomeRolledBack || tt.outcome == OutcomeReverted || tt.outcome == OutcomeRollbackFailed {
+				wantRec.RevertedTo = from
+			}
 			if tt.confirm {
 				awaiting := awaitingConfirm(t, h)
 				if wantAwaiting := (SwitchRecord{From: from, To: to, State: StateAwaitingConfirm, Started: h.Now()}); awaiting != wantAwaiting {
@@ -274,6 +279,9 @@ func TestSwitchRevertsWithoutConfirm(t *testing.T) {
 				t.Errorf("calls:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 			}
 			wantRec := SwitchRecord{From: from, To: to, State: StateDone, Outcome: tt.outcome, Started: h.Now(), Finished: h.Now()}
+			if tt.outcome == OutcomeRolledBack || tt.outcome == OutcomeReverted || tt.outcome == OutcomeRollbackFailed {
+				wantRec.RevertedTo = from
+			}
 			if written := readSwitchJSON(t, h); written != wantRec {
 				t.Errorf("written %+v, want %+v", written, wantRec)
 			}
@@ -408,7 +416,7 @@ func TestSwitchResolvesSymlink(t *testing.T) {
 	}
 	res := make(chan SwitchRecord, 1)
 	go func() {
-		rec, err := h.Switch(link, &bytes.Buffer{})
+		rec, err := h.Switch(link, SwitchOptions{}, &bytes.Buffer{})
 		if err != nil {
 			t.Error(err)
 		}
@@ -442,5 +450,170 @@ func TestParseTimespan(t *testing.T) {
 		if got, err := parseTimespan(in); err == nil {
 			t.Errorf("parseTimespan(%q) = %v, want an error", in, got)
 		}
+	}
+}
+
+// withProfile gives the fake host a system profile with these generations, pointing at current.
+func withProfile(t *testing.T, h *fakeHost, gens map[int]string, current int) {
+	t.Helper()
+	dir := filepath.Join(filepath.Dir(h.CurrentSystem), "profiles")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.Profile = filepath.Join(dir, "system")
+	for n, path := range gens {
+		if err := os.Symlink(path, h.generationLink(n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(fmt.Sprintf("system-%d-link", current), h.Profile); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSwitchBoot(t *testing.T) {
+	const (
+		bootSTC    = "bbb-new/bin/switch-to-configuration boot"
+		bootSTCOld = "aaa-old/bin/switch-to-configuration boot"
+	)
+	tests := []struct {
+		name     string
+		rollback bool
+		fail     []string
+		outcome  string
+		calls    []string
+	}{
+		{"switched", false, nil, OutcomeSwitched, []string{callPre, callSetNew, bootSTC}},
+		{"pre-switch fails", false, []string{callPre}, OutcomePreSwitchFailed, []string{callPre}},
+		{"boot fails", false, []string{bootSTC}, OutcomeSwitchFailed, []string{callPre, callSetNew, bootSTC}},
+		{"boot fails, rollbackOnFailure", true, []string{bootSTC}, OutcomeRolledBack, []string{callPre, callSetNew, bootSTC, callSetOld, bootSTCOld}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// A confirm window this short would revert a live switch before the test could confirm it.
+			h, from, to := newFakeHost(t, hostConfig(tt.rollback, "1min", "1ms"))
+			expand := strings.NewReplacer("{to}", to, "{from}", from).Replace
+			for _, f := range tt.fail {
+				h.fail = append(h.fail, expand(f))
+			}
+			var want []string
+			for _, c := range tt.calls {
+				want = append(want, expand(c))
+			}
+			var stdout, stderr bytes.Buffer
+			code := h.run([]string{"switch", "--boot", to}, nil, &stdout, &stderr)
+			if wantCode := map[bool]int{true: 0, false: 1}[tt.outcome == OutcomeSwitched]; code != wantCode {
+				t.Errorf("exit %d, want %d; stderr:\n%s", code, wantCode, stderr.String())
+			}
+			if got := h.Calls(); !reflect.DeepEqual(got, want) {
+				t.Errorf("calls:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+			}
+			wantRec := SwitchRecord{From: from, To: to, State: StateDone, Outcome: tt.outcome, Started: h.Now(), Finished: h.Now(), Activation: ActivationBoot}
+			if tt.outcome == OutcomeRolledBack || tt.outcome == OutcomeReverted || tt.outcome == OutcomeRollbackFailed {
+				wantRec.RevertedTo = from
+			}
+			if written := readSwitchJSON(t, h); written != wantRec {
+				t.Errorf("written %+v, want %+v", written, wantRec)
+			}
+		})
+	}
+}
+
+func TestSwitchGeneration(t *testing.T) {
+	h, from, to := newFakeHost(t, hostConfig(false, "1min", "1min"))
+	withProfile(t, h, map[int]string{40: to, 41: from}, 41)
+	res := make(chan switchResult, 1)
+	go func() {
+		var stdout, stderr bytes.Buffer
+		code := h.run([]string{"switch", "--generation", "40", to}, nil, &stdout, &stderr)
+		res <- switchResult{code, stdout.String(), stderr.String()}
+	}()
+	awaitingConfirm(t, h)
+	if code := h.run([]string{"confirm", to}, nil, &bytes.Buffer{}, &bytes.Buffer{}); code != 0 {
+		t.Errorf("confirm exit %d", code)
+	}
+	if r := waitSwitch(t, res); r.code != 0 {
+		t.Errorf("exit %d; stderr:\n%s", r.code, r.stderr)
+	}
+	want := []string{callPre, "bbb-new/sw/bin/nix-env -p " + h.Profile + " --switch-generation 40", callSTC, callHealthy}
+	if got := h.Calls(); !reflect.DeepEqual(got, want) {
+		t.Errorf("calls:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+}
+
+func TestSwitchRevertMovesProfileBack(t *testing.T) {
+	for name, args := range map[string][]string{"new path": {"switch"}, "generation": {"switch", "--generation", "42"}} {
+		t.Run(name, func(t *testing.T) {
+			h, from, to := newFakeHost(t, hostConfig(false, "1min", "20ms"))
+			withProfile(t, h, map[int]string{41: from, 42: to}, 41)
+			var stderr bytes.Buffer
+			if code := h.run(append(args, to), nil, &bytes.Buffer{}, &stderr); code != 1 {
+				t.Errorf("exit %d, want 1; stderr:\n%s", code, stderr.String())
+			}
+			set := "bbb-new/sw/bin/nix-env -p " + h.Profile + " --set " + to
+			if len(args) > 1 {
+				set = "bbb-new/sw/bin/nix-env -p " + h.Profile + " --switch-generation 42"
+			}
+			want := []string{callPre, set, callSTC, callHealthy, "bbb-new/sw/bin/nix-env -p " + h.Profile + " --switch-generation 41", callSTCOld}
+			if got := h.Calls(); !reflect.DeepEqual(got, want) {
+				t.Errorf("calls:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+			}
+			if rec := readSwitchJSON(t, h); rec.Outcome != OutcomeReverted {
+				t.Errorf("outcome %q, want reverted", rec.Outcome)
+			}
+		})
+	}
+}
+
+func TestSwitchRevertAddsGenerationWhenProfileIsElsewhere(t *testing.T) {
+	h, from, to := newFakeHost(t, hostConfig(false, "1min", "20ms"))
+	// The profile boots another system than the running one, as after a --boot.
+	withProfile(t, h, map[int]string{41: from, 42: to}, 42)
+	if code := h.run([]string{"switch", to}, nil, &bytes.Buffer{}, &bytes.Buffer{}); code != 1 {
+		t.Errorf("exit %d, want 1", code)
+	}
+	if got := h.Calls(); !slices.Contains(got, "bbb-new/sw/bin/nix-env -p "+h.Profile+" --set "+from) {
+		t.Errorf("calls %q: want the revert to --set the running system", got)
+	}
+}
+
+func TestSwitchGenerationRefused(t *testing.T) {
+	h, from, to := newFakeHost(t, hostConfig(false, "1min", "1min"))
+	withProfile(t, h, map[int]string{41: from}, 41)
+	for _, gen := range []string{"41", "7"} {
+		var stdout, stderr bytes.Buffer
+		if code := h.run([]string{"switch", "--generation", gen, to}, nil, &stdout, &stderr); code != 1 {
+			t.Errorf("generation %s: exit %d, want 1", gen, code)
+		}
+		if !strings.Contains(stderr.String(), "generation "+gen+" of "+h.Profile+" is not "+to) {
+			t.Errorf("generation %s: stderr %q", gen, stderr.String())
+		}
+	}
+	if len(h.calls) != 0 {
+		t.Errorf("calls %q; want none", h.calls)
+	}
+	if _, err := os.Stat(filepath.Join(h.StateDir, "switch.json")); !os.IsNotExist(err) {
+		t.Errorf("switch.json written for a refused switch: %v", err)
+	}
+}
+
+// A failed --boot under rollbackOnFailure puts back the system the profile boots, which isn't the running one while an earlier --boot is pending.
+func TestSwitchBootRevertsToPendingBoot(t *testing.T) {
+	h, from, to := newFakeHost(t, hostConfig(true, "1min", "1min"))
+	pending := filepath.Join(h.StoreDir, "ccc-plain")
+	withProfile(t, h, map[int]string{41: from, 42: pending}, 42)
+	h.fail = []string{"bbb-new/bin/switch-to-configuration boot"}
+	if code := h.run([]string{"switch", "--boot", to}, nil, &bytes.Buffer{}, &bytes.Buffer{}); code != 1 {
+		t.Errorf("exit %d, want 1", code)
+	}
+	want := []string{
+		callPre, "bbb-new/sw/bin/nix-env -p " + h.Profile + " --set " + to, "bbb-new/bin/switch-to-configuration boot",
+		"bbb-new/sw/bin/nix-env -p " + h.Profile + " --switch-generation 42", "ccc-plain/bin/switch-to-configuration boot",
+	}
+	if got := h.Calls(); !reflect.DeepEqual(got, want) {
+		t.Errorf("calls:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+	if rec := readSwitchJSON(t, h); rec.Outcome != OutcomeRolledBack || rec.From != from || rec.RevertedTo != pending || rec.Restored() != pending {
+		t.Errorf("record %+v", rec)
 	}
 }

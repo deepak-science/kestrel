@@ -219,18 +219,31 @@ const notFound = 127
 
 // ActivatorProtocol runs `kest-activate version` from the host's current system and returns its protocol.
 func (h Host) ActivatorProtocol(ctx context.Context) (int, error) {
-	out, err := h.SSH(ctx, Activator, "version")
+	v, err := h.ActivatorVersion(ctx, "")
+	return v.Protocol, err
+}
+
+// ActivatorVersion runs `kest-activate version` from a system on the host: system's, or the current system's when system is "".
+func (h Host) ActivatorVersion(ctx context.Context, system string) (activator.VersionOutput, error) {
+	bin := Activator
+	if system != "" {
+		if !IsStorePath(system) {
+			return activator.VersionOutput{}, fmt.Errorf("%q is not a store path", system)
+		}
+		bin = system + "/sw/bin/kest-activate"
+	}
+	out, err := h.SSH(ctx, bin, "version")
 	if err != nil {
 		if out.ExitCode == notFound {
-			return 0, ErrNoActivator
+			return activator.VersionOutput{}, ErrNoActivator
 		}
-		return 0, err
+		return activator.VersionOutput{}, err
 	}
 	var v activator.VersionOutput
 	if err := json.Unmarshal([]byte(out.Stdout), &v); err != nil || v.Protocol == 0 {
-		return 0, fmt.Errorf("kest-activate version: unreadable output %q", strings.TrimSpace(out.Stdout))
+		return activator.VersionOutput{}, fmt.Errorf("kest-activate version: unreadable output %q", strings.TrimSpace(out.Stdout))
 	}
-	return v.Protocol, nil
+	return v, nil
 }
 
 // KnownProtocol reports whether this kest speaks protocol p.

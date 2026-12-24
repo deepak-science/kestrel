@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -38,6 +40,30 @@ type SwitchRecord struct {
 	Outcome  string    `json:"outcome,omitempty"`
 	Started  time.Time `json:"started"`
 	Finished time.Time `json:"finished,omitzero"`
+	// Activation is "boot" for a --boot switch, which leaves the running system as it is; empty for a live switch.
+	Activation string `json:"activation,omitempty"`
+	// RevertedTo is the system a revert set the host back to: From, or for a --boot the system the profile held before.
+	RevertedTo string `json:"reverted_to,omitempty"`
+}
+
+// Restored is the system a revert put back: RevertedTo, or From from an activator that doesn't write it.
+func (r SwitchRecord) Restored() string {
+	if r.RevertedTo != "" {
+		return r.RevertedTo
+	}
+	return r.From
+}
+
+// ActivationBoot is SwitchRecord.Activation for a --boot switch.
+const ActivationBoot = "boot"
+
+// SwitchOptions are the switch verb's flags.
+type SwitchOptions struct {
+	// Boot installs the system as the next boot's, with switch-to-configuration boot: no health unit, revert timer or confirm.
+	Boot bool
+	// Generation, when set, is the system profile's existing generation that holds the path; the profile moves back to it
+	// instead of gaining a new generation, so the one before it stays the previous one.
+	Generation int
 }
 
 // HostConfig is etc/kest/host.json in a system closure, written by the host module.
@@ -86,19 +112,42 @@ func defaultHost(stderr io.Writer) Host {
 // Switch moves the host to the system at to and runs its checks. A failure
 // under rollbackOnFailure switches back at once; every other branch that
 // leaves the new system live waits for `confirm` and switches back if none
-// arrives in time. An error means the switch was refused before anything ran;
-// every other result is in the returned record, which is also written to
-// switch.json.
-func (h Host) Switch(to string, log io.Writer) (SwitchRecord, error) {
+// arrives in time. With opts.Boot it only makes to the system the next boot
+// runs: nothing new runs, so there are no checks and no confirm. An error
+// means the switch was refused before anything ran; every other result is in
+// the returned record, which is also written to switch.json.
+func (h Host) Switch(to string, opts SwitchOptions, log io.Writer) (SwitchRecord, error) {
 	to, cfg, err := h.checkSystem(to)
 	if err != nil {
 		return SwitchRecord{}, err
+	}
+	if opts.Generation > 0 {
+		if held, err := filepath.EvalSymlinks(h.generationLink(opts.Generation)); err != nil || held != to {
+			return SwitchRecord{}, fmt.Errorf("generation %d of %s is not %s", opts.Generation, h.Profile, to)
+		}
 	}
 	from, err := filepath.EvalSymlinks(h.CurrentSystem)
 	if err != nil {
 		return SwitchRecord{}, fmt.Errorf("reading the current system: %w", err)
 	}
+	// A revert puts back what the switch replaced: the running system for a live switch, the profile's system for a boot,
+	// which differ while an earlier --boot is pending. It moves the profile back to backGen when that generation holds it,
+	// rather than adding a generation, so the system that failed stays out of the way of a later --rollback.
+	back, backGen := from, h.profileGeneration()
+	held, err := filepath.EvalSymlinks(h.generationLink(backGen))
+	switch {
+	case backGen == 0 || err != nil:
+		backGen = 0
+	case opts.Boot:
+		back = held
+	case held != from:
+		backGen = 0
+	}
+	verb := "switch"
 	rec := SwitchRecord{From: from, To: to, State: StateSwitching, Started: h.Now()}
+	if opts.Boot {
+		verb, rec.Activation = "boot", ActivationBoot
+	}
 	if err := h.write(rec); err != nil {
 		return SwitchRecord{}, err
 	}
@@ -107,6 +156,14 @@ func (h Host) Switch(to string, log io.Writer) (SwitchRecord, error) {
 	systemctl := filepath.Join(to, "sw/bin/systemctl")
 	nixEnv := filepath.Join(to, "sw/bin/nix-env")
 	step := func(msg string) { _, _ = fmt.Fprintf(log, "kest-activate: %s\n", msg) }
+	setProfile := func(path string, gen int) error {
+		if gen > 0 {
+			step(fmt.Sprintf("setting the system profile to generation %d (%s)", gen, path))
+			return h.Run(nixEnv, "-p", h.Profile, "--switch-generation", strconv.Itoa(gen))
+		}
+		step("setting the system profile to " + path)
+		return h.Run(nixEnv, "-p", h.Profile, "--set", path)
+	}
 
 	done := func(outcome string) (SwitchRecord, error) {
 		step("outcome " + outcome)
@@ -114,12 +171,13 @@ func (h Host) Switch(to string, log io.Writer) (SwitchRecord, error) {
 		return rec, h.write(rec)
 	}
 	revert := func(outcome string) (SwitchRecord, error) {
-		step("reverting to " + from)
-		if err := h.Run(nixEnv, "-p", h.Profile, "--set", from); err != nil {
+		step("reverting to " + back)
+		rec.RevertedTo = back
+		if err := setProfile(back, backGen); err != nil {
 			step("setting the profile back: " + err.Error())
 			return done(OutcomeRollbackFailed)
 		}
-		if err := h.Run(filepath.Join(from, "bin/switch-to-configuration"), "switch"); err != nil {
+		if err := h.Run(filepath.Join(back, "bin/switch-to-configuration"), verb); err != nil {
 			step("switching back: " + err.Error())
 			return done(OutcomeRollbackFailed)
 		}
@@ -131,13 +189,26 @@ func (h Host) Switch(to string, log io.Writer) (SwitchRecord, error) {
 		step("kest-pre-switch.target: " + err.Error())
 		return done(OutcomePreSwitchFailed)
 	}
-	step("setting the system profile to " + to)
-	if err := h.Run(nixEnv, "-p", h.Profile, "--set", to); err != nil {
+	if err := setProfile(to, opts.Generation); err != nil {
 		step("setting the profile: " + err.Error())
 		return done(OutcomeSwitchFailed)
 	}
-	step("switch-to-configuration switch")
-	switchErr := h.Run(filepath.Join(to, "bin/switch-to-configuration"), "switch")
+	step("switch-to-configuration " + verb)
+	switchErr := h.Run(filepath.Join(to, "bin/switch-to-configuration"), verb)
+
+	if opts.Boot {
+		switch {
+		case switchErr == nil:
+			return done(OutcomeSwitched)
+		case cfg.rollbackOnFailure:
+			step("switch-to-configuration: " + switchErr.Error())
+			step("rollbackOnFailure")
+			return revert(OutcomeRolledBack)
+		default:
+			step("switch-to-configuration: " + switchErr.Error())
+			return done(OutcomeSwitchFailed)
+		}
+	}
 
 	window := cfg.checksTimeout + cfg.confirmTimeout
 	step(fmt.Sprintf("revert timer armed: %s", window))
@@ -203,6 +274,29 @@ func (h Host) Switch(to string, log io.Writer) (SwitchRecord, error) {
 			return final, err
 		}
 	}
+}
+
+// generationLink is the system profile's link for generation n, as nix-env names it.
+func (h Host) generationLink(n int) string {
+	return filepath.Join(filepath.Dir(h.Profile), fmt.Sprintf("%s-%d-link", filepath.Base(h.Profile), n))
+}
+
+// profileGeneration is the generation the system profile points at, 0 when there is no profile or it isn't a generation link.
+func (h Host) profileGeneration() int {
+	link, err := os.Readlink(h.Profile)
+	if err != nil {
+		return 0
+	}
+	num, prefixed := strings.CutPrefix(filepath.Base(link), filepath.Base(h.Profile)+"-")
+	num, suffixed := strings.CutSuffix(num, "-link")
+	if !prefixed || !suffixed {
+		return 0
+	}
+	n, err := strconv.Atoi(num)
+	if err != nil || n < 1 {
+		return 0
+	}
+	return n
 }
 
 // checkSystem resolves to to a store path and reads its host config; a

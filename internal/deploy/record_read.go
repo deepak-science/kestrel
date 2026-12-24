@@ -406,6 +406,8 @@ func (r *recordReader) judge(name string, rec Record) string {
 	case rec.Flags.ExtraArgs:
 		// Passthrough arguments change what is applied and aren't in the fingerprint.
 		return "last deployed with passthrough arguments"
+	case rec.Flags.Rollback > 0:
+		return fmt.Sprintf("last deploy rolled back to generation %d, not what git builds", rec.Flags.Rollback)
 	case r.fpErr != nil:
 		return "can't fingerprint: " + firstLine(r.fpErr.Error())
 	}

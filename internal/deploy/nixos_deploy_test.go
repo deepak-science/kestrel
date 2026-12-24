@@ -36,8 +36,16 @@ type fakeHost struct {
 	// timerAfter is how many awaiting-confirm polls pass before the revert timer wins; 0 is never.
 	timerAfter int
 	// overtake is another deploy writing the record while this one runs.
-	overtake    bool
-	buildFails  bool
+	overtake   bool
+	buildFails bool
+	// oldActivator is an activator that lists no features; noModule is a rollback target without the host module.
+	oldActivator bool
+	noModule     bool
+	// to is the path the switch goes to: builtSys unless a rollback sets it. startLine is the command that started it.
+	to        string
+	startLine string
+	// systems are what successive reads of the host's system print, the last one repeated; empty is liveSys running, builtSys at generation 42.
+	systems     []string
 	recordFails bool
 
 	steps     []string
@@ -61,7 +69,15 @@ func (f *fakeHost) fail(step string, code int, stderr string) (nixhost.Output, e
 }
 
 func (f *fakeHost) switchRecord(state, outcome string) string {
-	b, _ := json.Marshal(activator.SwitchRecord{From: liveSys, To: builtSys, State: state, Outcome: outcome, Started: f.started})
+	to := f.to
+	if to == "" {
+		to = builtSys
+	}
+	rec := activator.SwitchRecord{From: liveSys, To: to, State: state, Outcome: outcome, Started: f.started}
+	if strings.Contains(f.startLine, " --boot ") {
+		rec.Activation = activator.ActivationBoot
+	}
+	b, _ := json.Marshal(rec)
 	return string(b)
 }
 
@@ -71,7 +87,10 @@ func (f *fakeHost) Run(_ context.Context, c nixhost.Cmd) (nixhost.Output, error)
 	line := c.Name + " " + strings.Join(c.Args, " ")
 	switch {
 	case strings.Contains(line, "kest-activate version"):
-		return f.reply("version", `{"protocol":1}`)
+		if f.oldActivator {
+			return f.reply("version", `{"protocol":1}`)
+		}
+		return f.reply("version", `{"protocol":1,"features":["switch-boot","switch-generation"]}`)
 	case strings.Contains(line, "record --read"):
 		if f.recordFails {
 			return f.fail("read", 1, "sudo: a password is required")
@@ -105,7 +124,7 @@ func (f *fakeHost) Run(_ context.Context, c nixhost.Cmd) (nixhost.Output, error)
 	case c.Name == "nix" && strings.Contains(line, " copy "):
 		return f.reply("copy", "")
 	case strings.Contains(line, "systemd-run") && strings.Contains(line, "kest-switch"):
-		f.phase, f.started = 1, time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+		f.phase, f.started, f.startLine = 1, time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC), line
 		return f.reply("start", "")
 	case strings.Contains(line, "systemctl show"):
 		return f.poll()
@@ -119,8 +138,22 @@ func (f *fakeHost) Run(_ context.Context, c nixhost.Cmd) (nixhost.Output, error)
 		}
 		f.phase, f.confirmed = 3, true
 		return f.reply("confirm", f.switchRecord(activator.StateDone, f.outcome))
+	case strings.Contains(line, "-*-link"):
+		return f.reply("generations", "system-40-link "+oldSys+"\nsystem-41-link "+liveSys+"\nsystem-42-link "+builtSys+"\n")
+	case strings.Contains(line, "test -e"):
+		if f.noModule {
+			return f.fail("module", 1, "")
+		}
+		return f.reply("module", "")
 	case strings.Contains(line, "readlink"):
-		return f.reply("system", liveSys+"\n"+builtSys+"\nsystem-42-link\n")
+		if len(f.systems) == 0 {
+			return f.reply("system", liveSys+"\n"+builtSys+"\nsystem-42-link\n")
+		}
+		out := f.systems[0]
+		if len(f.systems) > 1 {
+			f.systems = f.systems[1:]
+		}
+		return f.reply("system", out)
 	}
 	return nixhost.Output{ExitCode: 1}, fmt.Errorf("unexpected command %s", line)
 }
@@ -611,5 +644,156 @@ func TestNixosDeploy_RecordsOffTakeOver(t *testing.T) {
 				t.Error("the old owner still passes the owner check")
 			}
 		})
+	}
+}
+
+// rollbackHost is a host running liveSys at generation 41, with oldSys at 40 and builtSys, abandoned, at 42.
+func rollbackHost() *fakeHost {
+	return &fakeHost{awaits: true, to: oldSys, systems: []string{
+		liveSys + "\n" + liveSys + "\nsystem-41-link\n",
+		oldSys + "\n" + oldSys + "\nsystem-40-link\n",
+	}}
+}
+
+func TestNixosDeploy_Rollback(t *testing.T) {
+	f := rollbackHost()
+	cfg := hostProject(t, "    deploy_scripts: [scripts/pre.sh]\n    post_deploy_scripts: [scripts/post.sh]\n")
+	writeScript(t, cfg, "scripts/pre.sh", "#!/bin/sh\nexit 1\n")
+	writeScript(t, cfg, "scripts/post.sh", "#!/bin/sh\nexit 1\n")
+	out, err := runNixosDeploy(t, f, cfg, NixosApply{Rollback: true})
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	want := "version,poll,system,generations,module,version,read,write:attempting,poll,start,poll,poll,confirm,poll,poll,system,write:ok"
+	if got := strings.Join(f.steps, ","); got != want {
+		t.Errorf("steps\n got %s\nwant %s", got, want)
+	}
+	if want := "-- " + liveSys + "/sw/bin/kest-activate switch --generation 40 " + oldSys; !strings.HasSuffix(f.startLine, want) {
+		t.Errorf("started %q, want it to end %q", f.startLine, want)
+	}
+	for _, s := range []string{
+		"myapp: rolling app-vm back to generation 40 (" + oldSys + "); a rollback never restores data",
+		"myapp: app-vm rolled back to generation 40 (" + oldSys + "); a rollback never restores data",
+	} {
+		if !strings.Contains(out, s) {
+			t.Errorf("output lacks %q:\n%s", s, out)
+		}
+	}
+	final := f.writes[len(f.writes)-1]
+	if final.StorePath != oldSys || final.Generation != 40 || final.Flags.Rollback != 40 || final.Fingerprint != "" || final.Commit != "" || final.Activation != "switch" {
+		t.Errorf("final record %+v", final)
+	}
+}
+
+func TestNixosDeploy_RollbackTo(t *testing.T) {
+	f := rollbackHost()
+	f.to = builtSys
+	if _, err := runNixosDeploy(t, f, hostProject(t, ""), NixosApply{Rollback: true, RollbackTo: 42}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(f.startLine, "switch --generation 42 "+builtSys) {
+		t.Errorf("started %q", f.startLine)
+	}
+}
+
+// A rollback that can't go ahead stops before the record is marked.
+func TestNixosDeploy_RollbackRefused(t *testing.T) {
+	for name, tc := range map[string]struct {
+		f    func() *fakeHost
+		to   int
+		want string
+	}{
+		"no such generation": {rollbackHost, 7, "the host has no generation 7 (it has 40, 41, 42)"},
+		"no profile": {func() *fakeHost {
+			f := rollbackHost()
+			f.systems = []string{liveSys + "\n\n\n"}
+			return f
+		}, 0, "can't tell which generation the system profile is on"},
+		"nothing before": {func() *fakeHost {
+			f := rollbackHost()
+			f.systems = []string{oldSys + "\n" + oldSys + "\nsystem-40-link\n"}
+			return f
+		}, 0, "no generation before 40 holds another system"},
+		"no module": {func() *fakeHost {
+			f := rollbackHost()
+			f.noModule = true
+			return f
+		}, 0, "generation 40 (" + oldSys + ") doesn't import kest.nixosModules.host"},
+		"old activator": {func() *fakeHost {
+			f := rollbackHost()
+			f.oldActivator = true
+			return f
+		}, 0, "kest-activate in " + liveSys + " is from before --rollback"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := tc.f()
+			_, err := runNixosDeploy(t, f, hostProject(t, ""), NixosApply{Rollback: true, RollbackTo: tc.to})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want %q", err, tc.want)
+			}
+			if len(f.writes) != 0 || f.startLine != "" {
+				t.Errorf("writes %v, start %q; want none", f.writes, f.startLine)
+			}
+		})
+	}
+}
+
+func TestNixosDeploy_Boot(t *testing.T) {
+	f := &fakeHost{}
+	cfg := hostProject(t, "")
+	out, err := runNixosDeploy(t, f, cfg, NixosApply{Boot: true})
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	want := "version,poll,read,write:attempting,build,copy,version,poll,start,poll,poll,system,write:ok"
+	if got := strings.Join(f.steps, ","); got != want {
+		t.Errorf("steps\n got %s\nwant %s", got, want)
+	}
+	if want := "-- " + builtSys + "/sw/bin/kest-activate switch --boot " + builtSys; !strings.HasSuffix(f.startLine, want) {
+		t.Errorf("started %q, want it to end %q", f.startLine, want)
+	}
+	if !strings.Contains(out, "myapp: app-vm boots "+builtSys+" from its next reboot, and runs "+liveSys+" until then\n") {
+		t.Errorf("output:\n%s", out)
+	}
+	final := f.writes[len(f.writes)-1]
+	if final.Activation != "boot" || final.StorePath != builtSys || final.Generation != 42 || !strings.HasPrefix(final.Fingerprint, "v1-") {
+		t.Errorf("final record %+v", final)
+	}
+}
+
+func TestNixosDeploy_BootFails(t *testing.T) {
+	f := &fakeHost{outcome: activator.OutcomeSwitchFailed}
+	_, err := runNixosDeploy(t, f, hostProject(t, ""), NixosApply{Boot: true})
+	if err == nil || !strings.Contains(err.Error(), "switch-to-configuration boot failed on app-vm") || !strings.Contains(err.Error(), "still runs "+liveSys) {
+		t.Errorf("err = %v", err)
+	}
+	if final := f.writes[len(f.writes)-1]; final.Result != ResultFailed || final.Activation != "boot" {
+		t.Errorf("final record %+v", final)
+	}
+}
+
+// A built system whose activator predates --boot is refused before the switch starts.
+func TestNixosDeploy_BootOldActivator(t *testing.T) {
+	f := &fakeHost{oldActivator: true}
+	_, err := runNixosDeploy(t, f, hostProject(t, ""), NixosApply{Boot: true})
+	if err == nil || !strings.Contains(err.Error(), "kest-activate in "+builtSys+" is from before --boot") {
+		t.Errorf("err = %v", err)
+	}
+	if f.startLine != "" || results(f.writes) != "attempting,failed" {
+		t.Errorf("start %q, writes %s", f.startLine, results(f.writes))
+	}
+}
+
+func TestNixosDeploy_RollbackBoot(t *testing.T) {
+	f := rollbackHost()
+	f.awaits = false
+	if _, err := runNixosDeploy(t, f, hostProject(t, ""), NixosApply{Rollback: true, Boot: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(f.startLine, liveSys+"/sw/bin/kest-activate switch --boot --generation 40 "+oldSys) {
+		t.Errorf("started %q", f.startLine)
+	}
+	if final := f.writes[len(f.writes)-1]; final.Activation != "boot" || final.Flags.Rollback != 40 {
+		t.Errorf("final record %+v", final)
 	}
 }

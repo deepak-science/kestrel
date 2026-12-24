@@ -123,6 +123,23 @@ func TestDryActivate(t *testing.T) {
 	}
 }
 
+func TestGenerations(t *testing.T) {
+	f := ok("system-9-link " + sysA + "\nsystem-10-link " + sysB + "\n")
+	gens, err := Host{Dest: "myapp-vm", Run: f}.Generations(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []Generation{{9, sysA}, {10, sysB}}; !slices.Equal(gens, want) {
+		t.Errorf("generations %v, want %v", gens, want)
+	}
+	if gens, err := (Host{Dest: "myapp-vm", Run: ok("")}).Generations(context.Background()); err != nil || len(gens) != 0 {
+		t.Errorf("no profile: %v, %v", gens, err)
+	}
+	if _, err := (Host{Dest: "myapp-vm", Run: ok("system-x-link " + sysA + "\n")}).Generations(context.Background()); err == nil {
+		t.Error("garbage: no error")
+	}
+}
+
 func TestEvalOutPath(t *testing.T) {
 	f := ok(sysB)
 	got, err := EvalOutPath(context.Background(), f, "/src/proj", "/src/proj/nixos", "myapp-vm")

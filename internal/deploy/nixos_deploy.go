@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,8 +22,17 @@ type NixosApply struct {
 	Diffed *ExecResult
 	// TakeOver replaces the owner the host's record names.
 	TakeOver bool
-	Who      RecordWriter
+	// Boot makes the system the one the host boots next, without activating it: no health unit, revert timer or confirm.
+	Boot bool
+	// Rollback switches to an existing generation of the host's system profile instead of building: RollbackTo, or with 0 the previous one.
+	// It builds nothing and runs no deploy scripts, and never restores data.
+	Rollback   bool
+	RollbackTo int
+	Who        RecordWriter
 }
+
+// rollbackDataNote is said by every rollback, asked for or automatic.
+const rollbackDataNote = "a rollback never restores data: if the new system changed state (a migration on start), restore it from what kest-pre-switch.target took"
 
 // How kest follows a switch. Tests shorten them.
 var (
@@ -32,6 +43,7 @@ var (
 
 // NixosDeploy is kest deploy for a nixos deploy, after the guards: owner check and record mark, deploy scripts, build and copy (or the diffed path),
 // the switch in the kest-switch unit, a confirm over a new connection, post-deploy scripts, and the final record.
+// A rollback picks a generation before the mark and then only switches to it: no scripts, build or copy.
 // res is ResolveHost's, for the scripts. Any outcome but switched is an error.
 func NixosDeploy(cfg *config.Config, name string, d config.Deploy, res Resolution, pol Policy, opts NixosApply) error {
 	if err := d.Validate(name); err != nil {
@@ -55,12 +67,29 @@ func NixosDeploy(cfg *config.Config, name string, d config.Deploy, res Resolutio
 	if err != nil {
 		return fmt.Errorf("host %s: %w", d.Target, err)
 	}
+	sw := nixhost.SwitchArgs{Boot: opts.Boot}
+	var back nixhost.Generation
+	if opts.Rollback {
+		var sys nixhost.System
+		if back, sys, err = rollbackGeneration(ctx, h, opts.RollbackTo); err != nil {
+			return fmt.Errorf("host %s: %w", d.Target, err)
+		}
+		// The current system's activator runs it: the generation's own may predate the flags this kest passes.
+		sw.ActivatorFrom, sw.Generation, opts.RollbackTo = sys.Current, back.Number, back.Number
+		if err := activatorTakes(ctx, h, sys.Current, sw); err != nil {
+			return fmt.Errorf("host %s: %w", d.Target, err)
+		}
+		_, _ = fmt.Fprintf(out, "%s: rolling %s back to generation %d (%s); %s\n", name, d.Target, back.Number, back.Path, rollbackDataNote)
+	}
 	rec, err := startHostRecord(ctx, cfg, name, d, h, pol, opts)
 	if err != nil {
 		return err
 	}
 
 	path, err := func() (string, error) {
+		if opts.Rollback {
+			return back.Path, nil
+		}
 		if err := RunScripts(cfg, name, d, res, pol, PhasePre, cfg.EffectiveDeployScriptsForDeploy(d)); err != nil {
 			return "", err
 		}
@@ -89,28 +118,115 @@ func NixosDeploy(cfg *config.Config, name string, d config.Deploy, res Resolutio
 		return err
 	}
 
-	sw, err := runSwitch(ctx, h, path, out)
+	if opts.Boot && !opts.Rollback {
+		// The built system's activator runs the switch, and one from before --boot would refuse it.
+		if err := activatorTakes(ctx, h, path, sw); err != nil {
+			rec.finish(ctx, ResultFailed)
+			return fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	final, err := runSwitch(ctx, h, path, sw, out)
 	if err != nil {
 		rec.finish(ctx, ResultFailed)
 		return err
 	}
-	result, err := switchResult(name, d.Target, sw)
+	result, err := switchResult(name, d.Target, final)
 	if result == ResultRolledBack {
-		rec.rec.StorePath = sw.From
+		rec.rec.StorePath = final.Restored()
 	}
 	if sys, sysErr := h.System(ctx); sysErr == nil && sys.Profile == rec.rec.StorePath {
 		rec.rec.Generation = sys.Generation
 	}
-	if err == nil {
+	// A rollback's post-deploy scripts would be the ones for the system git builds now, not the generation's.
+	if err == nil && !opts.Rollback {
 		if err = RunScripts(cfg, name, d, res, pol, PhasePost, d.PostDeployScripts); err != nil {
 			result, err = ResultFailed, fmt.Errorf("%s switched, but %w", name, err)
 		}
 	}
 	rec.finish(ctx, result)
-	if err == nil {
+	switch {
+	case err != nil:
+	case opts.Boot:
+		_, _ = fmt.Fprintf(out, "%s: %s boots %s from its next reboot, and runs %s until then\n", name, d.Target, path, final.From)
+	case opts.Rollback:
+		_, _ = fmt.Fprintf(out, "%s: %s rolled back to generation %d (%s); %s\n", name, d.Target, opts.RollbackTo, path, rollbackDataNote)
+	default:
 		_, _ = fmt.Fprintf(out, "%s: %s switched to %s\n", name, d.Target, path)
 	}
 	return err
+}
+
+// rollbackGeneration is the generation --rollback switches to, with the host's system: generation n, or with n 0 the newest before the
+// profile's own that holds another system. It refuses a generation whose system doesn't import the host module.
+func rollbackGeneration(ctx context.Context, h nixhost.Host, n int) (nixhost.Generation, nixhost.System, error) {
+	sys, err := h.System(ctx)
+	if err != nil {
+		return nixhost.Generation{}, sys, err
+	}
+	gens, err := h.Generations(ctx)
+	if err != nil {
+		return nixhost.Generation{}, sys, err
+	}
+	if len(gens) == 0 {
+		return nixhost.Generation{}, sys, errors.New("the host's system profile has no generations to roll back to")
+	}
+	var back nixhost.Generation
+	switch {
+	case n > 0:
+		i := slices.IndexFunc(gens, func(g nixhost.Generation) bool { return g.Number == n })
+		if i < 0 {
+			var have []string
+			for _, g := range gens {
+				have = append(have, strconv.Itoa(g.Number))
+			}
+			return nixhost.Generation{}, sys, fmt.Errorf("the host has no generation %d (it has %s)", n, strings.Join(have, ", "))
+		}
+		back = gens[i]
+	case sys.Generation == 0:
+		return nixhost.Generation{}, sys, errors.New("can't tell which generation the system profile is on, so there is no previous one; name one with --rollback=<n>")
+	default:
+		for _, g := range slices.Backward(gens) {
+			if g.Number < sys.Generation && g.Path != sys.Profile {
+				back = g
+				break
+			}
+		}
+		if back.Number == 0 {
+			return nixhost.Generation{}, sys, fmt.Errorf("no generation before %d holds another system", sys.Generation)
+		}
+	}
+	if _, err := h.SSH(ctx, "test", "-e", back.Path+"/etc/kest/host.json"); err != nil {
+		if errors.Is(err, nixhost.ErrUnreachable) {
+			return nixhost.Generation{}, sys, err
+		}
+		return nixhost.Generation{}, sys, fmt.Errorf("generation %d (%s) doesn't import kest.nixosModules.host, so kest can't switch to it; roll it back by hand", back.Number, back.Path)
+	}
+	return back, sys, nil
+}
+
+// activatorTakes refuses a switch whose flags the kest-activate of system doesn't take.
+func activatorTakes(ctx context.Context, h nixhost.Host, system string, sw nixhost.SwitchArgs) error {
+	var want []string
+	if sw.Boot {
+		want = append(want, activator.FeatureBoot)
+	}
+	if sw.Generation > 0 {
+		want = append(want, activator.FeatureGeneration)
+	}
+	if len(want) == 0 {
+		return nil
+	}
+	v, err := h.ActivatorVersion(ctx, system)
+	if err != nil {
+		return fmt.Errorf("kest-activate in %s: %w", system, err)
+	}
+	flag := map[string]string{activator.FeatureBoot: "--boot", activator.FeatureGeneration: "--rollback"}
+	for _, f := range want {
+		if !slices.Contains(v.Features, f) {
+			return fmt.Errorf("kest-activate in %s is from before %s; deploy a system built with a newer kest flake input first", system, flag[f])
+		}
+	}
+	return nil
 }
 
 // nixosFingerprint is the fingerprint a nixos deploy's record carries.
@@ -140,28 +256,30 @@ func switchResult(name, target string, sw activator.SwitchRecord) (string, error
 	fail := func(format string, a ...any) error {
 		return fmt.Errorf("%s: %s", name, fmt.Sprintf(format, a...))
 	}
-	const dataNote = "a rollback never restores data: if the new system changed state (a migration on start), restore it from what kest-pre-switch.target took"
 	switch sw.Outcome {
 	case activator.OutcomeSwitched:
 		return ResultOK, nil
 	case activator.OutcomePreSwitchFailed:
 		return ResultFailed, fail("kest-pre-switch.target failed on %s, so nothing was switched", target)
 	case activator.OutcomeSwitchFailed:
+		if sw.Activation == activator.ActivationBoot {
+			return ResultFailed, fail("switch-to-configuration boot failed on %s (see the log above); it still runs %s, and its profile points at %s unless that couldn't be set, so check its bootloader before a reboot", target, sw.From, sw.To)
+		}
 		return ResultFailed, fail("switch-to-configuration failed on %s (see the log above); the host is on %s unless the profile couldn't be set", target, sw.To)
 	case activator.OutcomeChecksFailed:
 		return ResultFailed, fail("kest-healthy.service failed on %s; the new system stays live (rollbackOnFailure is off)", target)
 	case activator.OutcomeRolledBack:
-		return ResultRolledBack, fail("the new system failed on %s, and rollbackOnFailure switched it back to %s; %s", target, sw.From, dataNote)
+		return ResultRolledBack, fail("the new system failed on %s, and rollbackOnFailure switched it back to %s; %s", target, sw.Restored(), rollbackDataNote)
 	case activator.OutcomeReverted:
-		return ResultRolledBack, fail("no confirm reached %s in time, so it reverted to %s; %s", target, sw.From, dataNote)
+		return ResultRolledBack, fail("no confirm reached %s in time, so it reverted to %s; %s", target, sw.Restored(), rollbackDataNote)
 	case activator.OutcomeRollbackFailed:
-		return ResultFailed, fail("switching %s back to %s failed, so it may be on either system; look at it from a console", target, sw.From)
+		return ResultFailed, fail("switching %s back to %s failed, so it may be on either system; look at it from a console", target, sw.Restored())
 	}
 	return ResultFailed, fail("the switch ended with an outcome this kest doesn't know: %q", sw.Outcome)
 }
 
 // runSwitch starts the activator on the host, streams its log, confirms over a new connection when it awaits one, and returns its final record.
-func runSwitch(ctx context.Context, h nixhost.Host, path string, out io.Writer) (activator.SwitchRecord, error) {
+func runSwitch(ctx context.Context, h nixhost.Host, path string, args nixhost.SwitchArgs, out io.Writer) (activator.SwitchRecord, error) {
 	before, err := h.PollSwitch(ctx, 0)
 	if err != nil {
 		return activator.SwitchRecord{}, err
@@ -169,7 +287,7 @@ func runSwitch(ctx context.Context, h nixhost.Host, path string, out io.Writer) 
 	if before.Running {
 		return activator.SwitchRecord{}, nixhost.ErrSwitchRunning
 	}
-	if err := h.StartSwitch(ctx, path); err != nil {
+	if err := h.StartSwitch(ctx, path, args); err != nil {
 		return activator.SwitchRecord{}, err
 	}
 	w := switchWatch{h: h, path: path, out: out}
@@ -309,6 +427,14 @@ func startHostRecord(ctx context.Context, cfg *config.Config, name string, d con
 	previous := r.rec.PreviousOwner
 	r.rec = newRecord(cfg, name, d, pol, nil, opts.Who, r.out)
 	r.rec.Activation = "switch"
+	if opts.Boot {
+		r.rec.Activation = activator.ActivationBoot
+	}
+	if opts.Rollback {
+		// The system is a generation already on the host, not what git builds now, so the record names no commit or fingerprint.
+		r.rec.Commit, r.rec.Dirty, r.rec.Fingerprint = "", false, ""
+		r.rec.Flags.Rollback = opts.RollbackTo
+	}
 	r.rec.PreviousOwner = previous
 	if prior != nil && !replacing {
 		// The same owner as before: its last good deploy and the owner it took over from carry on.

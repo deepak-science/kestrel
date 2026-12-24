@@ -38,7 +38,7 @@ func flagsFixture() *config.Config {
 
 func TestCheckFlags_ClusterKinds(t *testing.T) {
 	cfg := flagsFixture()
-	all := slices.DeleteFunc(config.ExecutorFlags(), func(f string) bool { return f == "take-over" })
+	all := slices.DeleteFunc(config.ExecutorFlags(), func(f string) bool { return slices.Contains([]string{"take-over", "rollback", "boot"}, f) })
 	kubectlOnly := []string{"wait-timeout", "wait-all", "force-conflicts"}
 	helmTuning := slices.DeleteFunc(slices.Clone(config.TuningFlags), func(f string) bool { return slices.Contains(kubectlOnly, f) })
 
@@ -106,5 +106,20 @@ func TestCheckFlags_TuningPerKind(t *testing.T) {
 	}
 	if notes, err := checkFlags(cfg, []string{"web", "api"}, true, set, accepts); err != nil || notes != nil {
 		t.Errorf("batch every deploy takes: %v %v", notes, err)
+	}
+}
+
+func TestCheckRollback(t *testing.T) {
+	if err := CheckRollback(0, false); err != nil {
+		t.Errorf("--rollback: %v", err)
+	}
+	if err := CheckRollback(39, false); err != nil {
+		t.Errorf("--rollback=39: %v", err)
+	}
+	if err := CheckRollback(-1, false); err == nil {
+		t.Error("--rollback=-1: no error")
+	}
+	if err := CheckRollback(0, true); err == nil || !strings.Contains(err.Error(), "no diff to show") {
+		t.Errorf("--rollback with a diff: %v", err)
 	}
 }

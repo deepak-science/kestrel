@@ -98,3 +98,32 @@ func TestNixos_TakeOverFlag(t *testing.T) {
 		t.Errorf("manifest deploy: %v", err)
 	}
 }
+
+// --rollback and --boot are single-deploy modes only a nixos deploy takes.
+func TestNixos_RollbackBootFlags(t *testing.T) {
+	cfg := nixosFixture()
+	for _, f := range []string{"rollback", "boot"} {
+		set := []string{f}
+		if notes, err := CheckFlags(cfg, []string{"myapp"}, false, set); err != nil || notes != nil {
+			t.Errorf("--%s on one nixos deploy: %v %v", f, notes, err)
+		}
+		if _, err := CheckFlags(cfg, []string{"myapp"}, true, set); err == nil || !strings.Contains(err.Error(), "--"+f+" needs one named deploy") {
+			t.Errorf("--%s in a batch: %v", f, err)
+		}
+		for _, run := range []struct {
+			all     bool
+			changed string
+			list    bool
+		}{{true, "", false}, {false, "HEAD", false}, {false, "", true}} {
+			if err := CheckModes(set, run.all, run.changed, run.list); err == nil || !strings.Contains(err.Error(), "--"+f+" needs one named deploy") {
+				t.Errorf("--%s with %+v: %v", f, run, err)
+			}
+		}
+		if _, err := CheckFlags(cfg, []string{"myapp-route"}, false, set); err == nil || !strings.HasPrefix(err.Error(), "myapp-route: --"+f+" does not apply to a manifest deploy") {
+			t.Errorf("--%s on a manifest deploy: %v", f, err)
+		}
+	}
+	if notes, err := CheckFlags(cfg, []string{"myapp"}, false, []string{"rollback", "boot", "take-over"}); err != nil || notes != nil {
+		t.Errorf("modes together on one nixos deploy: %v %v", notes, err)
+	}
+}

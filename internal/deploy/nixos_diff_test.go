@@ -14,6 +14,7 @@ import (
 const (
 	liveSys  = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-myapp-vm-26.11.20261201.abc1234"
 	builtSys = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-myapp-vm-26.11.20261210.def5678"
+	oldSys   = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-myapp-vm-26.11.20261120.0123456"
 )
 
 type nixReply struct {

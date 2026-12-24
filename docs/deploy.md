@@ -100,8 +100,9 @@ deploys:
   `record_namespace` are refused.
 - A `nixos:` deploy accepts `nixos`, `target`, `records`, `deploy_scripts` and
   `post_deploy_scripts`. The cluster defaults `helm.deploy_scripts` and
-  `snapshot:` don't reach it. It takes no executor flag but `--wait` and
-  `--take-over`;
+  `snapshot:` don't reach it. It takes no executor flag but `--wait`,
+  `--take-over`, `--rollback` and `--boot`, and the last three need one
+  named deploy;
   `--wait=false`, `--wait-timeout`, `--only`, `--snapshot*` and `-- <args>` are
   refused, naming the reason, and in a batch they are noted as ignored by it.
 - A `nixos:` deploy needs a `host:` target and a `chart:` or `manifests:`
@@ -158,8 +159,29 @@ deploys:
      any other outcome, or a failed script, writes `failed` (`rolled back`
      when the host went back to its previous system) and exits non-zero.
 
-  The record's fingerprint covers the deploy's config and scripts; the flake's
-  files join it in a later slice.
+  The record's fingerprint covers the deploy's config and scripts and the
+  flake's files.
+- `kest deploy <name> --boot` makes the new system the one the host boots
+  next, with `switch-to-configuration boot`, and leaves the running system as
+  it is: the pre-switch target still runs, but there is no health unit,
+  revert timer or confirm, since nothing new runs until a reboot. The record
+  says `activation: boot`. A host whose built system's `kest-activate` is
+  older than `--boot` is refused before the switch.
+- `kest deploy <name> --rollback` switches the host to the previous
+  generation of its system profile, and `--rollback=<n>` to generation `n`,
+  through the same guards, owner check, record, health unit and
+  confirm-or-revert. "Previous" is the newest generation before the
+  profile's own that holds another system. The profile moves back to that
+  generation rather than gaining a new one, and so does an automatic revert,
+  so a second `--rollback` goes further back instead of returning to the
+  system that failed. A rollback builds nothing and runs no deploy scripts;
+  the current system's `kest-activate` runs the switch, since the
+  generation's own may be older. It never restores data, and its output says
+  so: restore from what `kest-pre-switch.target` took. The record names the
+  generation (`flags.rollback`) and no commit or fingerprint, so
+  `--changed=applied` selects the deploy until the next deploy from git.
+  `--rollback` with `--diff` or `--confirm` is refused, since there is
+  nothing to diff; it combines with `--boot` and `--take-over`.
 - Commands that need a cluster (`exec`, `terraform -e`, `profile use` /
   `set` / `export`, a `roots:` binding) refuse a host target by name, and
   `profile use`'s picker leaves host targets out.

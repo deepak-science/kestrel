@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -121,6 +122,36 @@ func (h Host) DryActivate(ctx context.Context, storePath string) (string, error)
 		return "", fmt.Errorf("switch-to-configuration dry-activate: %w", err)
 	}
 	return out.Stdout, nil
+}
+
+// Generation is one of the system profile's generations.
+type Generation struct {
+	Number int
+	Path   string
+}
+
+// Generations lists the system profile's generations, oldest first; a host with no profile has none.
+func (h Host) Generations(ctx context.Context) ([]Generation, error) {
+	script := fmt.Sprintf(`for l in %s-*-link; do [ -L "$l" ] && printf '%%s %%s\n' "${l##*/}" "$(readlink -f "$l")"; done; true`, systemProfile)
+	out, err := h.SSH(ctx, "sh", "-c", script)
+	if err != nil {
+		return nil, err
+	}
+	var gens []Generation
+	for _, line := range strings.Split(strings.TrimSpace(out.Stdout), "\n") {
+		if line == "" {
+			continue
+		}
+		name, path, _ := strings.Cut(line, " ")
+		m := generationLink.FindStringSubmatch(name)
+		if m == nil || !IsStorePath(path) {
+			return nil, fmt.Errorf("reading the system generations: unexpected line %q", line)
+		}
+		n, _ := strconv.Atoi(m[1])
+		gens = append(gens, Generation{Number: n, Path: path})
+	}
+	slices.SortFunc(gens, func(a, b Generation) int { return a.Number - b.Number })
+	return gens, nil
 }
 
 // configAttr is the installable for an attribute of a nixosConfiguration: <flake dir>#nixosConfigurations."<name>".config.<attr>.
