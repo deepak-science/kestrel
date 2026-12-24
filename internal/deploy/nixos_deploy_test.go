@@ -41,6 +41,8 @@ type fakeHost struct {
 	// oldActivator is an activator that lists no features; noModule is a rollback target without the host module.
 	oldActivator bool
 	noModule     bool
+	// pathGone is a host whose store no longer has builtSys.
+	pathGone bool
 	// to is the path the switch goes to: builtSys unless a rollback sets it. startLine is the command that started it.
 	to        string
 	startLine string
@@ -140,6 +142,13 @@ func (f *fakeHost) Run(_ context.Context, c nixhost.Cmd) (nixhost.Output, error)
 		return f.reply("confirm", f.switchRecord(activator.StateDone, f.outcome))
 	case strings.Contains(line, "-*-link"):
 		return f.reply("generations", "system-40-link "+oldSys+"\nsystem-41-link "+liveSys+"\nsystem-42-link "+builtSys+"\n")
+	case strings.Contains(line, "cat /etc/machine-id"):
+		return f.reply("machine-id", testMachineID+"\n")
+	case strings.HasSuffix(line, "test -e "+builtSys):
+		if f.pathGone {
+			return f.fail("has-path", 1, "")
+		}
+		return f.reply("has-path", "")
 	case strings.Contains(line, "test -e"):
 		if f.noModule {
 			return f.fail("module", 1, "")

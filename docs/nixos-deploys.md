@@ -298,7 +298,7 @@ groups:
   `--wait-timeout`, `--wait-all`, `--snapshot*`, `--force-conflicts`,
   `-- <args>`.
 - **Single-deploy modes** change what the deploy does: `--only`, and the new
-  `--rollback`, `--boot`, `--saved` and `--take-over`. Each needs one named
+  `--rollback`, `--boot`, `--save`, `--saved` and `--take-over`. Each needs one named
   deploy; a generation number, a saved file or a takeover means something for
   one deploy, not for a batch.
 
@@ -580,10 +580,13 @@ evaluation is needed to tell.
     since the system profile roots that path from then on. A deploy of
     another path, or a `--rollback`, leaves it alone, so the saved path stays
     deployable.
-  - `deploy --saved` reads the file and refuses when the host's machine-id
-    differs, or with "saved path is gone from the host, run diff --save
-    again" when the store path is missing there. Otherwise it runs the deploy
-    scripts, checks the fingerprint as above, and switches to that path.
+  - `deploy --saved` reads the file and refuses when the deploy's
+    fingerprint already differs from the saved one, when the host's
+    machine-id differs, or with "saved path is gone from the host, run diff
+    --save again" when the store path is missing there, all before the
+    record mark and the deploy scripts. Otherwise it runs the deploy
+    scripts, checks the fingerprint again as above, and switches to that
+    path.
 
 ### `kest deploy myapp` (the apply)
 
@@ -818,7 +821,7 @@ refused, naming the kind.
 | `--confirm` | diff, ask, then switch to the store path the diff built, without evaluating again; refuses if the fingerprint changed after the deploy scripts |
 | `--target`, `--all`, `--changed=<ref>` | as for any deploy |
 | `--changed=applied` | reads the record on the host instead of the cluster |
-| new: `--boot`, `--rollback[=<n>]`, `diff --save`, `deploy --saved`, `--take-over` | `nixos:` only; single-deploy modes (`--boot`, `--rollback`, `--saved`, `--take-over`) need one named deploy and are refused in any batch (`--all`, `--changed`, or a glob that matches more than one deploy) |
+| new: `--boot`, `--rollback[=<n>]`, `diff --save`, `deploy --saved`, `--take-over` | `nixos:` only; single-deploy modes (`--boot`, `--rollback`, `--save`, `--saved`, `--take-over`) need one named deploy and are refused in any batch (`--all`, `--changed`, or a glob that matches more than one deploy) |
 
 Selection, output, guard and global flags (`--list`, `--json`, `--force`,
 `-e`, `--config`, `-v`, …) are kind-independent and work as for any deploy.
@@ -1429,6 +1432,45 @@ Settled by the slice that built them:
     deploy from git replaces it.
   - *The output* says the rollback never restores data, when it starts and
     when it ends, naming the generation and path.
+- **How `diff --save` and `deploy --saved` run** (slice 13), through the
+  same `internal/nixhost`.
+  - *The flags* are `--save[=<file>]` on `diff` (and `deploy --diff`) and
+    `--saved[=<file>]` on `deploy`, on both binaries; with no file, each is
+    `.kest/saved/<deploy>.json` under the project, and a file given is read
+    as a path from the working directory. Both are single-deploy modes and
+    `nixos:` only, so they are refused in any batch and on a cluster deploy.
+    `--save` on a run that doesn't only diff is refused, as is `--saved`
+    with `--diff`, `--confirm` or `--rollback`.
+  - *The saved file* is JSON: `deploy`, `target`, `store_path`, `commit`
+    (HEAD, for the reader), `fingerprint`, `machine_id` and `saved_at`
+    (UTC, RFC 3339). `--saved` refuses one that names another deploy or
+    target, or lacks a store path, fingerprint or machine-id, before
+    anything reaches the host. A commit other than HEAD is only a note,
+    since the fingerprint is the check.
+  - *The root* is made by a new verb, `sudo -n kest-activate save <path>`,
+    from the current system, since the GC-root directory is root's. It
+    resolves the path, refuses one that isn't a system importing the host
+    module (as `switch` does), and replaces
+    `/nix/var/nix/gcroots/kest/saved` with a symlink to it through a rename.
+    `version` lists `save` for it; `diff --save` checks that before the
+    build, and refuses an older activator. The machine-id is read and the
+    root made after the diff, then the file is written, so a failed root
+    leaves no file to deploy.
+  - *`deploy --saved`* checks the fingerprint twice. After the activator
+    probe and the busy check, and before the record mark, it fingerprints
+    the inputs and refuses a mismatch ("run kest diff <app> --save again"),
+    since a saved diff may be days old and an edit since the save is the
+    common way it goes stale; then it reads `/etc/machine-id` and runs
+    `test -e <path>`. After the deploy scripts it goes on as `--confirm`
+    does, with the saved path and fingerprint in place of the diff's, so a
+    script that writes into the inputs still fails the deploy, its advice
+    naming `diff --save`.
+  - *Dropping the root.* When a switch ends `switched` (live or `--boot`),
+    the activator removes the root if it points at the path it switched to;
+    `switch --generation` (a `--rollback`) never does. A lock file in
+    `/var/lib/kest` serialises the drop with `save`, so a drop never removes
+    a newer save's root. An activator from before slice 13 doesn't drop it,
+    and the next `--save` replaces it.
 
 ## Order of work
 
@@ -1488,8 +1530,11 @@ to end until slice 9, and confirm-or-revert (slice 5) lands before it.
     `version`; a revert moves the profile back to its generation. The VM test
     deploys with `--boot`, then rolls back through the profile's generations,
     once cancelling the pending boot and once switching a live system back.
-13. **`diff --save` / `deploy --saved`**, with the GC root. (The
+13. **Done. `diff --save` / `deploy --saved`**, with the GC root. (The
     `kest doctor` check that `.kest/saved/` is git-ignored landed in slice 7.)
+    `kest-activate save` makes the root, and a switch to the saved path
+    drops it. The deploy VM test saves a diff, refuses it on a changed
+    machine-id and a missing path, deploys it, and checks the root is gone.
 14. **User guide and example.** A section in [deploy.md](deploy.md) (scope,
     bootstrapping, secrets, CI) and an example appliance under
     [examples/](examples/).

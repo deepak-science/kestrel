@@ -106,3 +106,17 @@ func CheckRollback(n int, diff bool) error {
 	}
 	return nil
 }
+
+// CheckSaved refuses --save on a run that doesn't only diff, and --saved with a diff (--diff, --confirm) or a --rollback:
+// --save keeps what a diff built, and --saved switches to that without diffing or choosing a system again.
+func CheckSaved(save, saved, diffOnly, diffing, rollback bool) error {
+	switch {
+	case save && !diffOnly:
+		return fmt.Errorf("--save keeps the system a diff builds; run kest diff <app> --save, then kest deploy <app> --saved")
+	case saved && diffing:
+		return fmt.Errorf("--saved switches to the system a diff --save kept, without diffing again; run it without --diff or --confirm")
+	case saved && rollback:
+		return fmt.Errorf("--saved and --rollback each name the system to switch to; pass one of them")
+	}
+	return nil
+}

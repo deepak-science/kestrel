@@ -34,6 +34,9 @@ var (
 	deployRollback    int
 	// deployRollbackSet is whether --rollback was passed; its value 0 is the previous generation.
 	deployRollbackSet bool
+	// deploySave and deploySaved are the files --save and --saved name; deploySaveSet and deploySavedSet are whether each was passed.
+	deploySave, deploySaved       string
+	deploySaveSet, deploySavedSet bool
 )
 
 var deployCmd = &cobra.Command{
@@ -56,6 +59,10 @@ and exits non-zero if any failed.`,
 			if err := deploy.CheckRollback(deployRollback, deployDiff); err != nil {
 				return err
 			}
+		}
+		deploySaveSet, deploySavedSet = cmd.Flags().Changed("save"), cmd.Flags().Changed("saved")
+		if err := deploy.CheckSaved(deploySaveSet, deploySavedSet, deployDiff, deployDiff, deployRollbackSet); err != nil {
+			return err
 		}
 		if err := deploy.CheckBatchFlags(deploySel.Changed, deployList, deployJSON, len(args), cmd.ArgsLenAtDash()); err != nil {
 			return err
@@ -128,6 +135,10 @@ func ciDeploySingleApp(name string, extra []string) error {
 	}
 	if d.Kind() == config.DeployNixos {
 		if deployDiff {
+			if deploySaveSet {
+				_, err := deploy.NixosDiffSave(cfg, name, d, deploy.Policy{Ambient: true, PrintContext: true}, deploySave)
+				return err
+			}
 			_, err := deploy.NixosDiff(cfg, name, d, deploy.Policy{Ambient: true, PrintContext: true})
 			return err
 		}
@@ -280,6 +291,8 @@ func init() {
 	deployCmd.Flags().BoolVar(&deployBoot, "boot", false, "nixos deploys: install the system for the host's next boot without activating it (switch-to-configuration boot): no health checks, revert timer or confirm")
 	deployCmd.Flags().IntVar(&deployRollback, "rollback", 0, "nixos deploys: switch the host back to its previous system generation, or --rollback=<n> to generation n, through the same guards, checks and record; builds nothing, runs no deploy scripts, and never restores data")
 	deployCmd.Flags().Lookup("rollback").NoOptDefVal = "0"
+	cli.SaveFlag(deployCmd, &deploySave)
+	cli.SavedFlag(deployCmd, &deploySaved)
 	deployCmd.Flags().DurationVar(&deployWaitTO, "wait-timeout", 5*time.Minute, "manifest deploys: overall rollout deadline for --wait; refused on a helm deploy (pass -- --timeout <duration> to helm)")
 	deployCmd.Flags().BoolVar(&deployForceConf, "force-conflicts", false, "server_side manifest deploys: take ownership of fields another field manager holds, reverting live edits to them; refused on a helm deploy")
 	deployCmd.Flags().BoolVar(&deploySnapshot, "snapshot", false, "before applying, snapshot every PVC in the app's namespace; abort if it fails (default: snapshot_on_deploy / snapshot.on_deploy; --snapshot=false skips)")
@@ -304,8 +317,15 @@ func waitTimeout() time.Duration {
 	return deployWaitTO
 }
 
-// ciDeployNixos runs a nixos deploy under the guards, which CI always enforces.
+// ciDeployNixos runs a nixos deploy under the guards, which CI always enforces; under --saved it switches to the path a diff --save kept.
 func ciDeployNixos(name string, d config.Deploy) error {
+	var saved *deploy.SavedDiff
+	if deploySavedSet {
+		var err error
+		if saved, err = deploy.LoadSaved(cfg, name, d, deploySaved); err != nil {
+			return err
+		}
+	}
 	res, err := deploy.ResolveHost(cfg, d.Target)
 	if err != nil {
 		return err
@@ -316,6 +336,6 @@ func ciDeployNixos(name string, d config.Deploy) error {
 	if err := guard.CheckBranch(d.Target); err != nil {
 		return err
 	}
-	apply := deploy.NixosApply{TakeOver: deployTakeOver, Boot: deployBoot, Rollback: deployRollbackSet, RollbackTo: deployRollback, Who: deploy.RecordWriter{By: "kestci", Version: buildVersion}}
+	apply := deploy.NixosApply{Saved: saved, TakeOver: deployTakeOver, Boot: deployBoot, Rollback: deployRollbackSet, RollbackTo: deployRollback, Who: deploy.RecordWriter{By: "kestci", Version: buildVersion}}
 	return deploy.NixosDeploy(cfg, name, d, res, deploy.Policy{Ambient: true, PrintContext: true}, apply)
 }

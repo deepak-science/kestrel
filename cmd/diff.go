@@ -26,5 +26,6 @@ Args after -- are passed through to helm/kubectl.`,
 func init() {
 	posture.SelectorFlags(diffCmd, &deploySel, cli.KindDeploys)
 	diffCmd.Flags().BoolVar(&deployForceConf, "force-conflicts", false, "server_side deploys: preview taking ownership of fields another field manager holds")
+	cli.SaveFlag(diffCmd, &deploySave)
 	rootCmd.AddCommand(diffCmd)
 }

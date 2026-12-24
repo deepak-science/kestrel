@@ -2,7 +2,8 @@
 # it to a host over SSH, switches the host through the activator, confirms over
 # a new connection and writes the record; a deploy of another name is refused
 # until --take-over. Then --boot installs a system for the next boot only, and
-# --rollback moves the host back through its profile's generations.
+# --rollback moves the host back through its profile's generations, and diff
+# --save keeps a system that deploy --saved switches to.
 {
   pkgs,
   hostModule,
@@ -112,12 +113,13 @@ pkgs.testers.runNixOSTest (
       host.wait_for_unit("app.service")
       nxt = host.succeed("readlink -f ${next}").strip()
 
-      def deploy(name, *flags, attr="app"):
+      def deploy(name, *flags, attr="app", verb="deploy"):
           client.succeed("cp ${kestconfig "app"} /root/proj/.kestconfig")
           if name != "app":
               client.succeed(f"sed -i 's/^  app:$/  {name}:/' /root/proj/.kestconfig")
           client.succeed(f"sed -i 's/nixos#app$/nixos#{attr}/' /root/proj/.kestconfig")
-          cmd = " ".join(["timeout 300 kest deploy", name, "--force", *flags])
+          force = ["--force"] if verb == "deploy" else []
+          cmd = " ".join(["timeout 300 kest", verb, name, *force, *flags])
           status, out = client.execute(f"cd /root/proj && HOME=/root {cmd} 2>&1")
           if status == 124:
               print(host.execute("cat /var/lib/kest/switch.log; systemctl status kest-switch.service; ps -ef")[1])
@@ -253,6 +255,45 @@ pkgs.testers.runNixOSTest (
           assert status != 0 and "--rollback needs one named deploy" in out, out
           status, out = client.execute("cd /root/proj && HOME=/root kest deploy --all --force --boot 2>&1")
           assert status != 0 and "--boot needs one named deploy" in out, out
+
+      saved_root = "/nix/var/nix/gcroots/kest/saved"
+      saved_file = "/root/proj/.kest/saved/renamed.json"
+
+      with subtest("diff --save writes the saved diff and roots its path on the host"):
+          status, out = deploy("renamed", "--save", attr="base", verb="diff")
+          assert status == 0, out
+          saved = json.loads(client.succeed(f"cat {saved_file}"))
+          assert saved["store_path"] == boot_path and saved["deploy"] == "renamed", saved
+          assert saved["machine_id"] == host.succeed("cat /etc/machine-id").strip(), saved
+          assert saved["fingerprint"].startswith("v1-"), saved
+          assert host.succeed(f"readlink {saved_root}").strip() == boot_path
+          assert "kest deploy renamed --saved switches to it" in out, out
+
+      with subtest("deploy --saved refuses another host's saved diff, or one whose path is gone"):
+          before = host.succeed("cat /var/lib/kest/record.json")
+          other_id = "f" * 32
+          client.succeed(f"sed 's/\"machine_id\": \"[^\"]*\"/\"machine_id\": \"{other_id}\"/' {saved_file} > /root/other.json")
+          status, out = deploy("renamed", "--saved=/root/other.json", attr="base")
+          assert status != 0 and "the saved diff is for the host with machine-id" in out, out
+          gone = "/nix/store/" + "a" * 32 + "-nixos-system-gone"
+          client.succeed(f"sed 's|\"store_path\": \"[^\"]*\"|\"store_path\": \"{gone}\"|' {saved_file} > /root/gone.json")
+          status, out = deploy("renamed", "--saved=/root/gone.json", attr="base")
+          assert status != 0 and "saved path is gone from the host, run diff --save again" in out, out
+          assert host.succeed("cat /var/lib/kest/record.json") == before
+          assert host.succeed(f"readlink {saved_root}").strip() == boot_path
+
+      with subtest("deploy --saved switches to the saved path without building, and the activator drops the root"):
+          status, out = deploy("renamed", "--saved", attr="base")
+          assert status == 0, out
+          assert "kest-activate: dropped the saved root" in out, out
+          host.fail(f"test -L {saved_root}")
+          rec = record()
+          assert rec["result"] == "ok" and rec["store_path"] == boot_path, rec
+          assert rec["fingerprint"] == saved["fingerprint"], rec
+
+      with subtest("--saved is refused in a batch"):
+          status, out = client.execute("cd /root/proj && HOME=/root kest deploy --all --force --saved 2>&1")
+          assert status != 0 and "--saved needs one named deploy" in out, out
     '';
   }
 )

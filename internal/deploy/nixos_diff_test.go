@@ -24,8 +24,8 @@ type nixReply struct {
 
 // fakeNix answers each step of a nixos diff by what the command is; a step left unset succeeds.
 type fakeNix struct {
-	version, record, build, system, copy, closures, activate *nixReply
-	steps                                                    []string
+	version, record, build, system, copy, closures, activate, machineID, save *nixReply
+	steps                                                                     []string
 }
 
 func (f *fakeNix) Run(_ context.Context, c nixhost.Cmd) (nixhost.Output, error) {
@@ -46,6 +46,10 @@ func (f *fakeNix) Run(_ context.Context, c nixhost.Cmd) (nixhost.Output, error) 
 		step, r = "copy", f.copy
 	case strings.Contains(line, "diff-closures"):
 		step, r, def = "closures", f.closures, "myapp: 1.6.0 → 1.7.0\nopenssl: 3.5.1 → 3.5.2\n"
+	case strings.Contains(line, "cat /etc/machine-id"):
+		step, r, def = "machine-id", f.machineID, testMachineID+"\n"
+	case strings.Contains(line, "kest-activate save"):
+		step, r, def = "save", f.save, builtSys+"\n"
 	case strings.Contains(line, "dry-activate"):
 		step, r, def = "activate", f.activate, "would restart the following units: myapp.service\n"
 	default:
