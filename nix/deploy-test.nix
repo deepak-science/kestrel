@@ -267,7 +267,7 @@ pkgs.testers.runNixOSTest (
           assert saved["machine_id"] == host.succeed("cat /etc/machine-id").strip(), saved
           assert saved["fingerprint"].startswith("v1-"), saved
           assert host.succeed(f"readlink {saved_root}").strip() == boot_path
-          assert f"kest deploy renamed --saved switches to it" in out, out
+          assert "kest deploy renamed --saved switches to it" in out, out
 
       with subtest("deploy --saved refuses another host's saved diff, or one whose path is gone"):
           before = host.succeed("cat /var/lib/kest/record.json")

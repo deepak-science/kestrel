@@ -101,8 +101,8 @@ deploys:
 - A `nixos:` deploy accepts `nixos`, `target`, `records`, `deploy_scripts` and
   `post_deploy_scripts`. The cluster defaults `helm.deploy_scripts` and
   `snapshot:` don't reach it. It takes no executor flag but `--wait`,
-  `--take-over`, `--rollback` and `--boot`, and the last three need one
-  named deploy;
+  `--take-over`, `--rollback`, `--boot`, and `diff --save` and
+  `deploy --saved`, and all but `--wait` need one named deploy;
   `--wait=false`, `--wait-timeout`, `--only`, `--snapshot*` and `-- <args>` are
   refused, naming the reason, and in a batch they are noted as ignored by it.
 - A `nixos:` deploy needs a `host:` target and a `chart:` or `manifests:`
@@ -146,9 +146,10 @@ deploys:
      before anything changes the host;
   3. runs the deploy's own `deploy_scripts`, with `KEST_HOST` set and no
      `KUBE_CTX` or `KUBECONFIG`;
-  4. builds and copies the system as `diff` does; under `--confirm`, it
-     switches to the path the diff built instead, without building again,
-     and refuses when the deploy's fingerprint changed after the scripts;
+  4. builds and copies the system as `diff` does; under `--confirm` (or
+     `--saved`), it switches to the path the diff built (or saved) instead,
+     without building again, and refuses when the deploy's fingerprint
+     changed after the scripts;
   5. starts `kest-activate switch` from the new system in the `kest-switch`
      transient unit and prints its log as it runs; when the switch awaits a
      confirm, runs `kest-activate confirm` over a new SSH connection, then
@@ -182,6 +183,28 @@ deploys:
   `--changed=applied` selects the deploy until the next deploy from git.
   `--rollback` with `--diff` or `--confirm` is refused, since there is
   nothing to diff; it combines with `--boot` and `--take-over`.
+- `kest diff <name> --save` (and `kestci diff <name> --save`) keeps the
+  system the diff built for a later `deploy --saved`, the way `plan --save`
+  keeps a plan for `apply --saved`. It writes the store path, the commit, the
+  deploy's fingerprint and the host's `/etc/machine-id` to
+  `.kest/saved/<name>.json` in the project (git-ignore it; `kest doctor`
+  warns when it isn't), or to `--save=<file>`, which a CI plan job can upload
+  as an artifact. It also roots the path on the host at
+  `/nix/var/nix/gcroots/kest/saved`, so `nix.gc` can't collect it before the
+  deploy; there is one such root per host, and the next `--save` replaces it.
+  A host whose `kest-activate` is older than `--save` is refused before the
+  build.
+- `kest deploy <name> --saved` (or `--saved=<file>`) switches to the saved
+  path without evaluating the flake again. It refuses a file saved for
+  another deploy or target, a host whose machine-id differs, and a path the
+  host no longer has ("saved path is gone from the host, run diff --save
+  again"), all before the record is marked; then it runs the deploy scripts
+  and refuses when the deploy's fingerprint no longer matches the saved one,
+  as `--confirm` does. The activator drops the saved root once it has
+  switched to that very path, which the system profile then holds; a deploy
+  of another path or a `--rollback` leaves it. `--saved` with `--diff`,
+  `--confirm` or `--rollback` is refused; it combines with `--boot` and
+  `--take-over`.
 - Commands that need a cluster (`exec`, `terraform -e`, `profile use` /
   `set` / `export`, a `roots:` binding) refuse a host target by name, and
   `profile use`'s picker leaves host targets out.

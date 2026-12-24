@@ -17,6 +17,9 @@ const (
 
 // Save makes the GC root in GCRootDir point at the system path, replacing the one an earlier save made, and returns the resolved path.
 func (h Host) Save(path string) (string, error) {
+	if h.GCRootDir == "" {
+		return "", errors.New("no GC-root directory to keep the saved root in")
+	}
 	resolved, _, err := h.checkSystem(path)
 	if err != nil {
 		return "", err
