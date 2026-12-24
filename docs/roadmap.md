@@ -185,6 +185,14 @@ The original use case, one app on several clusters across accounts, wants a grid
 - **Finding keys and a versioned `--json` schema** before anything stores drift results.
 - **Multi-target deploys** before any grid.
 
+## Deploy timestamps in `kest list`
+
+`kest list` shows roots' `LAST ACTIVITY` offline ("plan (no changes) 2h ago", from local state), but a plain list gives deploys no time at all. `LAST DEPLOY` appears only with `--records`, which reads every deploy's cluster (or host), and prints the record's raw RFC 3339 `at`.
+
+- **Offline by default.** A local record of this machine's deploys, like roots' state, would give a time with no cluster call; it says nothing of CI's deploys, so the cell needs its source (`local` vs `record`), as `status` does.
+- **Same rendering as roots.** An age ("3d ago"), with the absolute time in `--json`.
+- **Failed and partial deploys.** A record that is `failed`, `attempting` or `--only` should say so beside the time, not read as a clean last deploy.
+
 ## Small fixes shipped alongside
 
 - **Version-pin warnings name a fix.** A root's pin is rewritten with `kest swoop pin [target] [--version V]`, which defaults to the active binary's version and to every root when no target is given. The mismatch warning suggests `swoop pin` when the active binary is newer than the pin, or installing the pinned version otherwise, instead of "install manually". kestci checks the pin too (see the parity section).
