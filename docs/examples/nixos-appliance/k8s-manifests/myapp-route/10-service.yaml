@@ -1,0 +1,26 @@
+# A Service with no selector, and an EndpointSlice naming the VM, so the
+# cluster's ingress can route to an app that runs outside the cluster.
+apiVersion: v1
+kind: Service
+metadata:
+  name: myapp
+  namespace: myapp
+spec:
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: myapp-vm
+  namespace: myapp
+  labels:
+    kubernetes.io/service-name: myapp
+addressType: IPv4
+ports:
+  - name: http
+    port: 8080
+endpoints:
+  - addresses: ["192.0.2.10"]

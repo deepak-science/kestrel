@@ -1,0 +1,2 @@
+# kest diff --save writes here; kest doctor warns while it isn't ignored.
+.kest/

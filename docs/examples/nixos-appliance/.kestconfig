@@ -1,0 +1,30 @@
+# Example .kestconfig for a single-use NixOS appliance: one host running one
+# app, and the route into it from a cluster's ingress. The VM shell itself is a
+# terraform root, not shown here.
+
+targets:
+  # The appliance: an SSH destination, a ~/.ssh/config Host or user@host.
+  app-vm:
+    host: myapp-vm
+    # Optional: the AWS profile the deploy scripts get (kest only; kestci
+    # keeps ambient credentials).
+    aws_account: "111122223333"
+    region: us-east-2
+
+  # The cluster whose ingress routes to the appliance.
+  homelab:
+    cluster: my-cluster
+
+deploys:
+  # The host's whole system: <flake path>#<nixosConfigurations name>.
+  myapp:
+    nixos: nixos#myapp-vm
+    target: app-vm
+    # Out-of-band secret copy, before the switch. Work on the host itself
+    # belongs in a unit on kest-pre-switch.target instead.
+    deploy_scripts: [scripts/myapp-secrets.sh]
+
+  # The route in: a selector-less Service pointing at the VM, and an Ingress.
+  myapp-route:
+    manifests: k8s-manifests/myapp-route
+    target: homelab
