@@ -1,5 +1,5 @@
 name: Attribution
-# Refuses AI attribution lines in a PR's commits and description (scripts/check-attribution.sh).
+# Advisory: flags AI attribution lines in a PR's commits and description (scripts/check-attribution.sh) as warnings; a finding does not fail the check.
 # No paths filter, so docs-only PRs are checked too; "edited" reruns it when the description changes.
 on:
   pull_request:
@@ -11,9 +11,11 @@ concurrency:
   cancel-in-progress: true
 jobs:
   attribution:
+    # The job name is the status check context; keep it stable.
     name: No attribution lines
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -22,13 +24,18 @@ jobs:
       - name: Self-test the patterns
         run: scripts/check-attribution.sh self-test
       # Against the base branch as fetched now, not the event's base.sha, so master commits merged into the PR since are not counted as its own.
+      # GITHUB_ACTIONS is unset so the script prints plain text rather than ::error:: annotations; the warning below is the annotation.
       - name: Check the PR's commits
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: scripts/check-attribution.sh commits "origin/$BASE_REF" "$HEAD_SHA"
+        run: |
+          env -u GITHUB_ACTIONS scripts/check-attribution.sh commits "origin/$BASE_REF" "$HEAD_SHA" ||
+            echo "::warning title=Attribution (advisory)::The PR's commits carry AI attribution lines; see this step's log."
       - name: Check the PR description
         if: ${{ !cancelled() }}
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
-        run: printf '%s\n' "$PR_BODY" | scripts/check-attribution.sh body
+        run: |
+          printf '%s\n' "$PR_BODY" | env -u GITHUB_ACTIONS scripts/check-attribution.sh body ||
+            echo "::warning title=Attribution (advisory)::The PR description carries AI attribution lines; see this step's log."

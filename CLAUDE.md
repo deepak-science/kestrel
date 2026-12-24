@@ -43,4 +43,4 @@ Bad: `// We run kubectl diff here, added for the Talos homelab; it exits 1 when 
 
 ## Commits and PRs
 
-No AI attribution lines (`Co-Authored-By: Claude…`, "Generated with Claude Code", session links) in commits or PR descriptions; CI refuses them via `scripts/check-attribution.sh`.
+No AI attribution lines (`Co-Authored-By: Claude…`, "Generated with Claude Code", session links) in commits or PR descriptions; CI flags them via `scripts/check-attribution.sh` as an advisory warning that does not fail the PR.
