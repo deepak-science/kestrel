@@ -152,7 +152,7 @@ func TestNixosDeploy_SavedRefused(t *testing.T) {
 	}{
 		"another host": {&fakeHost{}, SavedDiff{StorePath: builtSys, Fingerprint: fp, MachineID: "ffffffffffffffffffffffffffffffff"}, "the saved diff is for the host with machine-id ffffffffffffffffffffffffffffffff", ""},
 		"path gone":    {&fakeHost{pathGone: true}, SavedDiff{StorePath: builtSys, Fingerprint: fp, MachineID: testMachineID}, "saved path is gone from the host, run diff --save again", ""},
-		"inputs moved": {&fakeHost{}, SavedDiff{StorePath: builtSys, Fingerprint: "v1-other", MachineID: testMachineID}, "its inputs changed since the diff", "attempting,failed"},
+		"inputs moved": {&fakeHost{}, SavedDiff{StorePath: builtSys, Fingerprint: "v1-other", MachineID: testMachineID}, "its inputs changed since the diff --save, so the saved system may no longer be what they build; run kest diff myapp --save again", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := runNixosDeploy(t, tc.f, cfg, NixosApply{Saved: &tc.saved})
@@ -166,5 +166,23 @@ func TestNixosDeploy_SavedRefused(t *testing.T) {
 				t.Errorf("steps %s", steps)
 			}
 		})
+	}
+}
+
+// A deploy script that writes into the inputs is caught after the scripts, with the record failed.
+func TestNixosDeploy_SavedScriptChangesInputs(t *testing.T) {
+	cfg := hostProject(t, "    deploy_scripts: [scripts/pre.sh]\n")
+	writeScript(t, cfg, "scripts/pre.sh", "echo '# changed' >> nixos/flake.nix\n")
+	fp, err := nixosFingerprint(cfg, "myapp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeHost{}
+	_, err = runNixosDeploy(t, f, cfg, NixosApply{Saved: &SavedDiff{StorePath: builtSys, Fingerprint: fp, MachineID: testMachineID}})
+	if err == nil || !strings.Contains(err.Error(), "a deploy script changed its inputs") || !strings.Contains(err.Error(), "run kest diff myapp --save again") {
+		t.Errorf("err = %v", err)
+	}
+	if steps := strings.Join(f.steps, ","); strings.Contains(steps, "start") || results(f.writes) != "attempting,failed" {
+		t.Errorf("steps %s, writes %s", steps, results(f.writes))
 	}
 }

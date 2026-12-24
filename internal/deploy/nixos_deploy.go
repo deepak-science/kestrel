@@ -71,6 +71,14 @@ func NixosDeploy(cfg *config.Config, name string, d config.Deploy, res Resolutio
 		return fmt.Errorf("host %s: %w", d.Target, err)
 	}
 	if opts.Saved != nil {
+		// Checked again after the deploy scripts, which may write into the inputs.
+		fp, err := nixosFingerprint(cfg, name)
+		switch {
+		case err != nil:
+			return fmt.Errorf("%s: can't fingerprint its inputs to check them against the saved diff: %w", name, err)
+		case fp != opts.Saved.Fingerprint:
+			return fmt.Errorf("%s: its inputs changed since the diff --save, so the saved system may no longer be what they build; run kest diff %s --save again", name, name)
+		}
 		if err := checkSaved(ctx, h, *opts.Saved); err != nil {
 			return fmt.Errorf("host %s: %w", d.Target, err)
 		}
@@ -109,6 +117,8 @@ func NixosDeploy(cfg *config.Config, name string, d config.Deploy, res Resolutio
 			switch {
 			case fpErr != nil:
 				return "", fmt.Errorf("%s: can't fingerprint its inputs to check them against the diff: %w", name, fpErr)
+			case fp != opts.Diffed.Fingerprint && opts.Saved != nil:
+				return "", fmt.Errorf("%s: a deploy script changed its inputs (it wrote into the flake or the config), so the saved system may no longer be what they build; run kest diff %s --save again", name, name)
 			case fp != opts.Diffed.Fingerprint:
 				return "", fmt.Errorf("%s: its inputs changed since the diff (a deploy script wrote into the flake or the config?), so the reviewed system may no longer be what they build; run the diff again", name)
 			}

@@ -196,11 +196,13 @@ deploys:
   build.
 - `kest deploy <name> --saved` (or `--saved=<file>`) switches to the saved
   path without evaluating the flake again. It refuses a file saved for
-  another deploy or target, a host whose machine-id differs, and a path the
-  host no longer has ("saved path is gone from the host, run diff --save
-  again"), all before the record is marked; then it runs the deploy scripts
-  and refuses when the deploy's fingerprint no longer matches the saved one,
-  as `--confirm` does. The activator drops the saved root once it has
+  another deploy or target, a deploy whose fingerprint no longer matches the
+  saved one (the config or flake changed since the save), a host whose
+  machine-id differs, and a path the host no longer has ("saved path is gone
+  from the host, run diff --save again"), all before the record is marked
+  or a deploy script runs. It checks the fingerprint again after the deploy
+  scripts, as `--confirm` does, and refuses when a script wrote into the
+  inputs. The activator drops the saved root once it has
   switched to that very path, which the system profile then holds; a deploy
   of another path or a `--rollback` leaves it. `--saved` with `--diff`,
   `--confirm` or `--rollback` is refused; it combines with `--boot` and

@@ -580,10 +580,13 @@ evaluation is needed to tell.
     since the system profile roots that path from then on. A deploy of
     another path, or a `--rollback`, leaves it alone, so the saved path stays
     deployable.
-  - `deploy --saved` reads the file and refuses when the host's machine-id
-    differs, or with "saved path is gone from the host, run diff --save
-    again" when the store path is missing there. Otherwise it runs the deploy
-    scripts, checks the fingerprint as above, and switches to that path.
+  - `deploy --saved` reads the file and refuses when the deploy's
+    fingerprint already differs from the saved one, when the host's
+    machine-id differs, or with "saved path is gone from the host, run diff
+    --save again" when the store path is missing there, all before the
+    record mark and the deploy scripts. Otherwise it runs the deploy
+    scripts, checks the fingerprint again as above, and switches to that
+    path.
 
 ### `kest deploy myapp` (the apply)
 
@@ -1453,10 +1456,15 @@ Settled by the slice that built them:
     build, and refuses an older activator. The machine-id is read and the
     root made after the diff, then the file is written, so a failed root
     leaves no file to deploy.
-  - *`deploy --saved`*, after the activator probe and the busy check and
-    before the record mark, reads `/etc/machine-id` and runs `test -e
-    <path>`; then it goes on as `--confirm` does, with the saved path and
-    fingerprint in place of the diff's.
+  - *`deploy --saved`* checks the fingerprint twice. After the activator
+    probe and the busy check, and before the record mark, it fingerprints
+    the inputs and refuses a mismatch ("run kest diff <app> --save again"),
+    since a saved diff may be days old and an edit since the save is the
+    common way it goes stale; then it reads `/etc/machine-id` and runs
+    `test -e <path>`. After the deploy scripts it goes on as `--confirm`
+    does, with the saved path and fingerprint in place of the diff's, so a
+    script that writes into the inputs still fails the deploy, its advice
+    naming `diff --save`.
   - *Dropping the root.* When a switch ends `switched` (live or `--boot`),
     the activator removes the root if it points at the path it switched to;
     `switch --generation` (a `--rollback`) never does. A lock file in
