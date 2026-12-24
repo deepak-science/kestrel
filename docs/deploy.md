@@ -763,7 +763,10 @@ outputs = { self, nixpkgs, kest }: {
     modules = [
       kest.nixosModules.host
       ./configuration.nix
-      { system.configurationRevision = self.rev or self.dirtyRev or null; }
+      {
+        nixpkgs.hostPlatform = "x86_64-linux";
+        system.configurationRevision = self.rev or self.dirtyRev or null;
+      }
     ];
   };
 };
@@ -796,7 +799,8 @@ non-interactively, the SSH user is Nix-trusted, the running system has a
 `flake.nix`, and `.kest/saved/` is git-ignored. Commit the flake's
 `flake.lock`; a build without one writes it. `nixos-rebuild` stays the
 break-glass path afterwards: a host kest deployed can be rebuilt by hand, and
-`drift` and `status` then read it as changed outside kest.
+`status --records` and `--changed=applied` then read the deploy as changed
+until kest deploys it again.
 
 ### Checks and the pre-switch unit
 
@@ -828,7 +832,8 @@ systemd.services.myapp-pre-switch-backup = {
   a port the firewall keeps closed.
 - The checks ship in the closure they check, so a change to one shows in
   `diff` and `drift` like any other change. `--wait-timeout` and
-  `--wait=false` are refused on a `nixos:` deploy: the timeout is the host's.
+  `--wait=false` are refused for a named `nixos:` deploy, and ignored for it
+  in a batch, with a note: the timeout is the host's.
 - Units `requiredBy` `kest-pre-switch.target` run on the current system before
   each switch: the app's backup command, a filesystem snapshot from an
   existing module, or nothing. If one fails, the deploy stops with nothing
